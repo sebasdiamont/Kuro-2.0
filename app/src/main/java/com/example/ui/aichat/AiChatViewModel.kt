@@ -59,6 +59,15 @@ data class AiChatModelImportState(
         get() = if (totalBytes > 0L) (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
 }
 
+data class AiChatMessageTranslation(
+    val originalContent: String,
+    val translatedText: String = "",
+    val targetLang: String = "Español",
+    val isLoading: Boolean = false,
+    val error: String? = null,
+    val isVisible: Boolean = true
+)
+
 data class AiChatUiState(
     val isLoaded: Boolean = false,
     val globalConfig: AiChatGlobalConfig = AiChatGlobalConfig(),
@@ -67,6 +76,7 @@ data class AiChatUiState(
     val conversationSummaries: List<AiChatConversationSummary> = emptyList(),
     val activeConversation: AiChatConversation? = null,
     val streamingByConversation: Map<String, AiChatStreamingState> = emptyMap(),
+    val translationsByMessageId: Map<String, AiChatMessageTranslation> = emptyMap(),
     val isSummarizing: Boolean = false,
     val isTestingConnection: Boolean = false,
     val modelImportState: AiChatModelImportState? = null,
@@ -132,6 +142,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val activeTranslationJobs = ConcurrentHashMap<String, Job>()
     private var modelImportJob: Job? = null
 
     init {
@@ -696,11 +707,13 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             }
         )
         viewModelScope.launch {
+            activeTranslationJobs.remove(messageId)?.cancel()
             val summaries = store.saveConversation(updated)
             _uiState.update {
                 it.copy(
                     conversationSummaries = summaries,
-                    activeConversation = if (it.activeConversation?.id == updated.id) updated else it.activeConversation
+                    activeConversation = if (it.activeConversation?.id == updated.id) updated else it.activeConversation,
+                    translationsByMessageId = it.translationsByMessageId - messageId
                 )
             }
         }
@@ -715,13 +728,160 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             messages = conversation.messages.filterNot { it.id == messageId }
         )
         viewModelScope.launch {
+            activeTranslationJobs.remove(messageId)?.cancel()
             val summaries = store.saveConversation(updated)
             _uiState.update {
                 it.copy(
                     conversationSummaries = summaries,
-                    activeConversation = if (it.activeConversation?.id == updated.id) updated else it.activeConversation
+                    activeConversation = if (it.activeConversation?.id == updated.id) updated else it.activeConversation,
+                    translationsByMessageId = it.translationsByMessageId - messageId
                 )
             }
+        }
+    }
+
+    fun translateMessage(messageId: String, targetLang: String = "Español") {
+        val state = _uiState.value
+        val conversation = state.activeConversation ?: return
+        val character = state.activeCharacter
+        val message = conversation.messages.firstOrNull { it.id == messageId } ?: return
+        val renderedSource = AiChatPromptBuilder.replacePlaceholders(
+            message.content,
+            character?.name ?: "Asistente",
+            state.globalConfig.userDisplayName
+        ).trim()
+        if (renderedSource.isEmpty()) return
+
+        val existing = state.translationsByMessageId[messageId]
+        if (existing != null &&
+            existing.translatedText.isNotBlank() &&
+            existing.originalContent == renderedSource &&
+            existing.targetLang == targetLang &&
+            existing.error == null &&
+            !existing.isLoading
+        ) {
+            _uiState.update {
+                it.copy(
+                    translationsByMessageId = it.translationsByMessageId +
+                        (messageId to existing.copy(isVisible = !existing.isVisible))
+                )
+            }
+            return
+        }
+
+        val effective = AiChatPromptBuilder.resolveEffectiveConfig(state.globalConfig, character)
+        val global = state.globalConfig
+        val apiKey = vault.getApiKey(effective.provider.id)
+        val proxyPassword = vault.getProxyPassword()
+
+        activeTranslationJobs.remove(messageId)?.cancel()
+        val job = viewModelScope.launch {
+            _uiState.update { current ->
+                current.copy(
+                    translationsByMessageId = current.translationsByMessageId + (
+                        messageId to AiChatMessageTranslation(
+                            originalContent = renderedSource,
+                            targetLang = targetLang,
+                            isLoading = true,
+                            isVisible = true
+                        )
+                    )
+                )
+            }
+
+            val txPrompt = AiChatBuiltPrompt(
+                systemPrompt = "Eres un traductor preciso y fiel. Traduce el siguiente mensaje al $targetLang conservando el tono, los saltos de línea, los nombres propios y el formato narrativo (*acciones*, \"diálogos\", negritas). Devuelve únicamente el texto traducido, sin explicaciones ni comentarios.",
+                messages = listOf(AiChatPromptMessage(role = "user", content = renderedSource)),
+                omittedEarlierCount = 0
+            )
+            val txParams = effective.generationParams.copy(
+                temperature = 0.15f,
+                maxOutputTokens = effective.generationParams.maxOutputTokens.coerceAtLeast(1024)
+            )
+
+            val result = if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                val localModel = global.localModels.firstOrNull { it.id == effective.modelId }
+                if (localModel == null) {
+                    AiChatCompletionResult.Failure("No hay ningún modelo privado local seleccionado en esta conversación.")
+                } else {
+                    AiChatLocalModelEngine.generateStream(
+                        context = getApplication(),
+                        conversationId = "msg_tx_$messageId",
+                        model = localModel,
+                        prompt = txPrompt,
+                        charName = character?.name ?: "Asistente",
+                        userName = global.userDisplayName,
+                        params = txParams,
+                        stream = false,
+                        onDelta = {}
+                    )
+                }
+            } else {
+                AiChatApiClient.streamOrSendChat(
+                    context = getApplication(),
+                    provider = effective.provider,
+                    modelId = effective.modelId,
+                    apiKey = apiKey,
+                    proxyConfig = global.proxy,
+                    proxyPassword = proxyPassword,
+                    prompt = txPrompt,
+                    params = txParams,
+                    stream = false,
+                    onCallCreated = {},
+                    onDelta = {}
+                )
+            }
+
+            activeTranslationJobs.remove(messageId)
+
+            _uiState.update { current ->
+                val updatedEntry = when (result) {
+                    is AiChatCompletionResult.Success -> AiChatMessageTranslation(
+                        originalContent = renderedSource,
+                        translatedText = result.text.trim(),
+                        targetLang = targetLang,
+                        isLoading = false,
+                        error = null,
+                        isVisible = true
+                    )
+                    is AiChatCompletionResult.Cancelled -> AiChatMessageTranslation(
+                        originalContent = renderedSource,
+                        translatedText = result.partialText.trim(),
+                        targetLang = targetLang,
+                        isLoading = false,
+                        error = if (result.partialText.isBlank()) "Traducción cancelada." else null,
+                        isVisible = true
+                    )
+                    is AiChatCompletionResult.Failure -> AiChatMessageTranslation(
+                        originalContent = renderedSource,
+                        targetLang = targetLang,
+                        isLoading = false,
+                        error = result.message,
+                        isVisible = true
+                    )
+                }
+                current.copy(
+                    translationsByMessageId = current.translationsByMessageId + (messageId to updatedEntry)
+                )
+            }
+        }
+        activeTranslationJobs[messageId] = job
+    }
+
+    fun toggleMessageTranslationVisibility(messageId: String) {
+        _uiState.update { current ->
+            val entry = current.translationsByMessageId[messageId] ?: return@update current
+            current.copy(
+                translationsByMessageId = current.translationsByMessageId +
+                    (messageId to entry.copy(isVisible = !entry.isVisible))
+            )
+        }
+    }
+
+    fun dismissMessageTranslation(messageId: String) {
+        activeTranslationJobs.remove(messageId)?.cancel()
+        _uiState.update { current ->
+            current.copy(translationsByMessageId = current.translationsByMessageId - messageId)
         }
     }
 

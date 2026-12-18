@@ -1230,6 +1230,8 @@ fun KuroLibraryApp(
                                                     onLockVault = viewModel::lockVault,
                                                     onChangeVaultPassword = viewModel::changeVaultPassword,
                                                     onExportDecryptedVault = viewModel::exportDecryptedVaultItems,
+                                                    onWipeVault = viewModel::wipeVaultWithVerification,
+                                                    onDeleteVaultItems = viewModel::deleteVaultItems,
                                                     audiobookController = viewModel.audiobookController,
                                                     onPersistTtsPrefs = viewModel::persistAudiobookPrefs,
                                                     aiModelStates = enhancerState.modelStates,

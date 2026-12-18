@@ -268,8 +268,57 @@ object AdaptiveResourceManager {
         sweepDir(File(context.filesDir, "kuro_diagnostics"), recursive = false)
         sweepDir(File(context.filesDir, "kuro_offline_status"), recursive = false)
         sweepDir(File(context.filesDir, "mangas"), recursive = true)
+        sweepDir(File(context.filesDir, "kuro_videos/staging"), recursive = true)
+        sweepDir(File(context.filesDir, "kuro_music/staging"), recursive = true)
+
+        // Clean stale archive/epub extraction caches when expired (> maxAgeMs)
+        context.cacheDir?.listFiles()?.forEach { entry ->
+            val n = entry.name
+            val isStaleCacheExtract = (
+                n.startsWith("kuro_archive_") ||
+                    n.startsWith("epub_tmp_") ||
+                    n.startsWith("conv_src_") ||
+                    n.startsWith("opt_arch_") ||
+                    n.startsWith("opt_ref_") ||
+                    n.startsWith("probe_arch_") ||
+                    n.startsWith("parse_") ||
+                    n.startsWith("kuro_local_stage_") ||
+                    n.startsWith("lang_probe_") ||
+                    n.startsWith("read_") && n.endsWith(".tmp") ||
+                    n == "kuro_direct_extract" ||
+                    n == "kuro_web_chunks" ||
+                    n == "kuro_web_downloads" ||
+                    n == "vault_restore_stage" ||
+                    n == "kuro_vault_open"
+                ) && entry.lastModified() < cutoff
+            if (isStaleCacheExtract) {
+                val size = if (entry.isDirectory) entry.walkTopDown().filter { it.isFile }.sumOf { it.length() } else entry.length()
+                val count = if (entry.isDirectory) entry.walkTopDown().filter { it.isFile }.count() else 1
+                if (runCatching { entry.deleteRecursively() }.getOrDefault(false)) {
+                    deleted += count
+                    freed += size
+                }
+            }
+        }
+
         sweepDir(context.cacheDir, recursive = true)
 
         return CleanupSummary(deletedFiles = deleted, freedBytes = freed)
     }
 }
+
+object KuroMemoryPressureRegistry {
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    fun register(listener: () -> Unit): () -> Unit {
+        listeners.add(listener)
+        return { listeners.remove(listener) }
+    }
+
+    fun dispatchTrim() {
+        for (listener in listeners) {
+            runCatching { listener() }
+        }
+    }
+}
+

@@ -44,11 +44,11 @@ data class PreparedMangaAnalysisBitmap(
  */
 object AdaptiveMangaImageProcessor {
 
-    private const val MAX_ANALYSIS_WIDTH = 3000
-    private const val MAX_ANALYSIS_PIXELS = 22_000_000L
-    private const val SINGLE_PASS_MAX_W = 2200
-    private const val SINGLE_PASS_MAX_H = 2600
-    private const val SINGLE_PASS_MAX_PIXELS = 5_400_000L
+    private const val MAX_ANALYSIS_WIDTH = 2400
+    private const val MAX_ANALYSIS_PIXELS = 12_000_000L
+    private const val SINGLE_PASS_MAX_W = 2000
+    private const val SINGLE_PASS_MAX_H = 2400
+    private const val SINGLE_PASS_MAX_PIXELS = 4_800_000L
 
     fun inspectAndPlanTiles(
         originalWidth: Int,

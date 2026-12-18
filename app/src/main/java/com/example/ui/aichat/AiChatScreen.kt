@@ -13,15 +13,19 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -54,11 +58,13 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,10 +87,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -455,9 +463,16 @@ fun AiChatScreen(
                             appearance = appearance,
                             showActions = isSelected || msg.isError,
                             canRegenerate = !isGenerating && msg.role == "assistant" && msg.id == lastAssistantId,
+                            translation = state.translationsByMessageId[msg.id],
                             onToggleActions = {
                                 selectedMessageId = if (isSelected) null else msg.id
                             },
+                            onLongPressActions = {
+                                selectedMessageId = msg.id
+                            },
+                            onTranslate = { aiChatViewModel.translateMessage(msg.id) },
+                            onToggleTranslationVisible = { aiChatViewModel.toggleMessageTranslationVisibility(msg.id) },
+                            onDismissTranslation = { aiChatViewModel.dismissMessageTranslation(msg.id) },
                             onEdit = { editingMessage = msg },
                             onRegenerate = { aiChatViewModel.regenerateLastAssistantMessage() },
                             onDelete = { aiChatViewModel.deleteMessage(msg.id) }
@@ -724,6 +739,7 @@ fun AiChatScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AiChatMessageBubble(
     message: AiChatMessage,
@@ -732,7 +748,12 @@ private fun AiChatMessageBubble(
     appearance: AiChatAppearance,
     showActions: Boolean,
     canRegenerate: Boolean,
+    translation: AiChatMessageTranslation?,
     onToggleActions: () -> Unit,
+    onLongPressActions: () -> Unit,
+    onTranslate: () -> Unit,
+    onToggleTranslationVisible: () -> Unit,
+    onDismissTranslation: () -> Unit,
     onEdit: () -> Unit,
     onRegenerate: () -> Unit,
     onDelete: () -> Unit
@@ -741,6 +762,7 @@ private fun AiChatMessageBubble(
     val isUser = message.role == "user"
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
 
     val renderedText = remember(message.content, character.name, userName) {
         AiChatPromptBuilder.replacePlaceholders(message.content, character.name, userName)
@@ -826,7 +848,13 @@ private fun AiChatMessageBubble(
                                 bottomEnd = 16.dp
                             )
                         )
-                        .clickable { onToggleActions() }
+                        .combinedClickable(
+                            onClick = { onToggleActions() },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onLongPressActions()
+                            }
+                        )
                 ) {
                     if (message.isError) {
                         Row(
@@ -838,19 +866,151 @@ private fun AiChatMessageBubble(
                             Text(renderedText, style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
                         }
                     } else {
-                        AiChatRichMessageContent(
-                            text = renderedText,
-                            appearance = appearance,
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
-                        )
+                        Column {
+                            AiChatRichMessageContent(
+                                text = renderedText,
+                                appearance = appearance,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
+                            )
+                            if (translation != null && (translation.isVisible || translation.isLoading || translation.error != null)) {
+                                HorizontalDivider(
+                                    color = kuro.accent.copy(alpha = 0.28f),
+                                    modifier = Modifier.padding(horizontal = 10.dp)
+                                )
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(kuro.bgBase.copy(alpha = 0.28f))
+                                        .padding(horizontal = 13.dp, vertical = 8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Translate,
+                                                contentDescription = null,
+                                                tint = kuro.accentSecondary,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "Traducción (${translation.targetLang})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = kuro.accentSecondary
+                                            )
+                                        }
+                                        if (!translation.isLoading) {
+                                            IconButton(
+                                                onClick = onDismissTranslation,
+                                                modifier = Modifier.size(22.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = "Cerrar traducción",
+                                                    tint = kuro.textMuted,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    when {
+                                        translation.isLoading -> {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.padding(vertical = 4.dp)
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    strokeWidth = 2.dp,
+                                                    color = kuro.accent,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = "Traduciendo con la IA activa…",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = kuro.textMuted
+                                                )
+                                            }
+                                        }
+                                        translation.error != null -> {
+                                            Text(
+                                                text = translation.error,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = kuro.danger
+                                            )
+                                        }
+                                        translation.translatedText.isNotBlank() -> {
+                                            AiChatRichMessageContent(
+                                                text = translation.translatedText,
+                                                appearance = appearance
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
                 AnimatedVisibility(visible = showActions) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(top = 2.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 4.dp)
                     ) {
+                        if (!message.isError) {
+                            val hasCachedTranslation = translation != null &&
+                                translation.translatedText.isNotBlank() &&
+                                translation.error == null
+                            Surface(
+                                color = kuro.bgElevated,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = translation?.isLoading != true) {
+                                        if (hasCachedTranslation) onToggleTranslationVisible() else onTranslate()
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                ) {
+                                    if (translation?.isLoading == true) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 1.8.dp,
+                                            color = kuro.accent,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Translate,
+                                            contentDescription = "Traducir mensaje",
+                                            tint = kuro.accentSecondary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = when {
+                                            translation?.isLoading == true -> "Traduciendo…"
+                                            hasCachedTranslation && translation?.isVisible == true -> "Ocultar trad."
+                                            hasCachedTranslation -> "Ver trad."
+                                            else -> "Traducir mensaje"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textPrimary
+                                    )
+                                }
+                            }
+                        }
                         IconButton(
                             onClick = { clipboard.setText(AnnotatedString(renderedText)) },
                             modifier = Modifier.size(32.dp)

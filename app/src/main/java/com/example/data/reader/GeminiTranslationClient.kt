@@ -299,14 +299,14 @@ object GeminiTranslationClient {
         userPrompt: String,
         expectedIds: Set<String>
     ): Result<Map<String, String>> {
-        val cleanModel = modelId.removePrefix("models/")
+        var cleanModel = UnifiedTranslationClient.sanitizeGeminiModelId(modelId)
         val normModel = cleanModel.lowercase(Locale.ROOT)
         var thinkingBudget: Int? = when {
-            normModel.startsWith("gemini-2.5-flash") || normModel.startsWith("gemini-3") || normModel.contains("flash") -> 0
+            normModel.startsWith("gemini-2.5-flash") -> 0
             normModel.startsWith("gemini-2.5-pro") -> 128
             else -> null
         }
-        val url = "$BASE_URL/models/$cleanModel:generateContent"
+        var url = "$BASE_URL/models/$cleanModel:generateContent"
 
         fun buildRequestBody(budget: Int?): String {
             return JSONObject().apply {
@@ -339,7 +339,7 @@ object GeminiTranslationClient {
         }
 
         return try {
-            for (attempt in 0..1) {
+            for (attempt in 0..2) {
                 val req = Request.Builder()
                     .url(url)
                     .header("x-goog-api-key", apiKey)
@@ -348,10 +348,14 @@ object GeminiTranslationClient {
                 httpClient.newCall(req).execute().use { resp ->
                     val rawBody = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        if (attempt == 0 && resp.code == 400 && thinkingBudget != null &&
-                            rawBody.contains("thinking", ignoreCase = true)
-                        ) {
+                        if (resp.code == 400 && thinkingBudget != null) {
                             thinkingBudget = null
+                            return@use
+                        }
+                        if ((resp.code == 400 || resp.code == 404) && cleanModel != "gemini-2.5-flash") {
+                            cleanModel = "gemini-2.5-flash"
+                            url = "$BASE_URL/models/$cleanModel:generateContent"
+                            thinkingBudget = 0
                             return@use
                         }
                         val errMsg = parseGeminiErrorMessage(rawBody, resp.code)

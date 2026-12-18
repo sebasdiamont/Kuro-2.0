@@ -2,6 +2,7 @@ package com.example
 
 import android.app.ActivityManager
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import coil.ImageLoader
@@ -10,8 +11,13 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import com.example.data.music.bitchord.BitChordStreamResolver
+import com.example.data.system.AdaptiveResourceManager
+import com.example.data.system.KuroMemoryPressureRegistry
 import com.example.data.web.HiddenWebViewHost
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -20,9 +26,38 @@ import java.util.concurrent.TimeUnit
 
 class KuroApplication : Application(), ImageLoaderFactory {
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var activeImageLoader: ImageLoader? = null
+
     override fun onCreate() {
         super.onCreate()
         BitChordStreamResolver.installEarly(this)
+        appScope.launch {
+            runCatching {
+                AdaptiveResourceManager.purgeOrphanedTempFiles(this@KuroApplication, maxAgeMs = 90L * 60L * 1000L)
+            }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            runCatching { activeImageLoader?.memoryCache?.clear() }
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            ) {
+                KuroMemoryPressureRegistry.dispatchTrim()
+            }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { activeImageLoader?.memoryCache?.clear() }
+        KuroMemoryPressureRegistry.dispatchTrim()
     }
 
     private fun mergeCookieHeaders(explicitCookie: String, liveCookie: String): String {
@@ -127,5 +162,6 @@ class KuroApplication : Application(), ImageLoaderFactory {
             .fetcherDispatcher(Dispatchers.IO.limitedParallelism(if (lowRam) 2 else 6))
             .decoderDispatcher(Dispatchers.Default.limitedParallelism(if (lowRam) 1 else 4))
             .build()
+            .also { activeImageLoader = it }
     }
 }

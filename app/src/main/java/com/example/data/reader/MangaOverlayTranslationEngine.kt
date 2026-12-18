@@ -516,13 +516,9 @@ object MangaVisualBubbleSegmenter {
         val h = sampler?.height?.coerceAtLeast(1) ?: 1400
         val areaFrac = box.area.toFloat() / (w.toFloat() * h.toFloat())
 
-        // Detect stylized/curved dialogue or tilted SFX
-        if (abs(angleDeg) >= 12f) {
-            return if (isLikelySfxText(text, isCjk)) {
-                MangaTextRegionType.SFX_ONOMATOPOEIA
-            } else {
-                MangaTextRegionType.CURVED_TEXT
-            }
+        // Detect stylized SFX when rotated
+        if (abs(angleDeg) >= 15f && isLikelySfxText(text, isCjk)) {
+            return MangaTextRegionType.SFX_ONOMATOPOEIA
         }
 
         if (isLikelySfxText(text, isCjk) && areaFrac < 0.045f) {
@@ -796,16 +792,17 @@ object MangaVisualBubbleSegmenter {
         if (a.bubbleComponentId > 0 && b.bubbleComponentId > 0 && a.bubbleComponentId != b.bubbleComponentId) {
             return false
         }
+        val sameClosedBubble = a.bubbleComponentId > 0 && a.bubbleComponentId == b.bubbleComponentId
+        val bothVerticalCjk = a.isVerticalLine && b.isVerticalLine
         val maxAngleDiff = when (mergeMode) {
             MangaBubbleMergeMode.WIDE -> 24f
             MangaBubbleMergeMode.BALANCED -> 18f
             MangaBubbleMergeMode.STRICT -> 14f
         }
-        if (abs(a.angleDeg - b.angleDeg) > maxAngleDiff) return false
+        if (!sameClosedBubble && !bothVerticalCjk && abs(a.angleDeg - b.angleDeg) > maxAngleDiff) return false
 
         val rA = a.box
         val rB = b.box
-        val sameClosedBubble = a.bubbleComponentId > 0 && a.bubbleComponentId == b.bubbleComponentId
 
         // Reject if a continuous pixel barrier / bubble border outline crosses between them.
         // Inside the same verified closed bubble, require a stronger continuous stroke to split.
@@ -1098,10 +1095,16 @@ object MangaVisualBubbleSegmenter {
                 null
             }
 
+            val finalRotation = if (finalRegionType == MangaTextRegionType.SFX_ONOMATOPOEIA && abs(avgAngle) >= 15f) {
+                avgAngle.coerceIn(-45f, 45f)
+            } else {
+                0f
+            }
+
             out += BlockExtraction(
                 box = unionBox,
                 cleanedText = combinedText,
-                rotationDeg = if (abs(avgAngle) < 4.5f) 0f else avgAngle.coerceIn(-45f, 45f),
+                rotationDeg = finalRotation,
                 isVertical = finalIsVertical,
                 isDarkBackground = isDarkGroup,
                 regionType = finalRegionType,
@@ -1396,6 +1399,17 @@ object MangaTranslationTextUtils {
             if (matches) matchChars++
         }
         if (totalLetters == 0) return 0f
+        if (recognizerScript == MangaOcrScript.LATIN) {
+            val tokens = text.split(Regex("\\s+"))
+                .map { tok -> tok.filter { it.isLetter() } }
+                .filter { it.isNotEmpty() }
+            val multiLetterChars = tokens.filter { it.length >= 2 }.sumOf { it.length }
+            val singleCharTokens = tokens.count { it.length == 1 }
+            if (multiLetterChars < 3 && singleCharTokens >= 1) {
+                val purity = matchChars.toFloat() / totalLetters.toFloat()
+                return purity * 12f
+            }
+        }
         val purity = matchChars.toFloat() / totalLetters.toFloat()
         val lengthBonus = min(matchChars, 80) * 0.25f
         val kanaBoost = if (recognizerScript == MangaOcrScript.JAPANESE) {
@@ -1403,6 +1417,26 @@ object MangaTranslationTextUtils {
             if (kanaCount >= 2) 12f else 0f
         } else 0f
         return purity * 40f + lengthBonus + kanaBoost
+    }
+
+    fun cleanForOfflineMlKit(text: String, isCjkSource: Boolean): String {
+        var out = text.trim()
+        if (out.isEmpty()) return ""
+        out = out.replace(Regex("(?<!\\.)\\.\\.(?!\\.)"), "...")
+        if (isCjkSource) {
+            // Strip vertical-line / furigana stroke artifacts (e.g., |, ｜, stray i/l) inside CJK text
+            out = out.replace(
+                Regex("(?<=[\\u3040-\\u30FF\\u4E00-\\u9FFF\\uAC00-\\uD7AF])[|｜lI]+(?=[\\u3040-\\u30FF\\u4E00-\\u9FFF\\uAC00-\\uD7AF])"),
+                ""
+            )
+            out = out.replace(Regex("[|｜]+"), "")
+            // Remove stray single spaces between adjacent CJK characters so ML Kit reads full compounds
+            out = out.replace(
+                Regex("(?<=[\\u3040-\\u30FF\\u4E00-\\u9FFF])[ \\t]+(?=[\\u3040-\\u30FF\\u4E00-\\u9FFF])"),
+                ""
+            )
+        }
+        return out.replace(Regex("\\s+"), " ").trim()
     }
 
     fun sampleBlockIsDark(bitmap: Bitmap, box: Rect): Boolean {
@@ -1447,9 +1481,12 @@ class MangaChapterTranslationCoordinator(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val isLowRam = FileParserService.isLowRamDevice(context)
-    private val workerSemaphore = Semaphore(if (isLowRam) 3 else 5)
-    private val ocrSemaphore = Semaphore(if (isLowRam) 2 else 3)
+    private val workerSemaphore = Semaphore(if (isLowRam) 2 else 3)
+    private val ocrSemaphore = Semaphore(if (isLowRam) 1 else 2)
     private val clientMutex = Mutex()
+    private val unregisterMemoryTrim = com.example.data.system.KuroMemoryPressureRegistry.register {
+        scope.launch { closeCachedMlKitClients() }
+    }
     private val cacheMutex = Mutex()
     private val pageClaimLock = Any()
     private val diskCache = MangaTranslationCache(context)
@@ -1604,6 +1641,7 @@ class MangaChapterTranslationCoordinator(
         }
         currentStage.value = MangaTranslationStage.IDLE
         _progressUiVisibility.value = MangaProgressUiVisibility.CANCELLED_SUMMARY
+        scope.launch { closeCachedMlKitClients() }
         recomputeProgress(lastError = null)
     }
 
@@ -1929,6 +1967,7 @@ class MangaChapterTranslationCoordinator(
         translatedBlocksCounter.set(0)
         _pageResults.value = emptyMap()
         LocalProseTranslationManager.unloadModelAsync()
+        scope.launch { closeCachedMlKitClients() }
         recomputeProgress(lastError = null)
     }
 
@@ -2190,6 +2229,9 @@ class MangaChapterTranslationCoordinator(
                 currentStage.value = MangaTranslationStage.IDLE
                 recomputeProgress()
             }
+            if (!onlyAnchorPage) {
+                closeCachedMlKitClients()
+            }
         }
     }
 
@@ -2333,6 +2375,7 @@ class MangaChapterTranslationCoordinator(
                 var primaryScript = MangaOcrScript.JAPANESE
 
                 if (inspection.needsTiling) {
+                    val scriptCharWeights = HashMap<MangaOcrScript, Int>()
                     ocrSemaphore.withPermit {
                         for (tile in inspection.tiles) {
                             if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) {
@@ -2349,7 +2392,6 @@ class MangaChapterTranslationCoordinator(
                                 val (visionText, ocrScript) = withTimeout(14_000L) {
                                     runOcrWithAutoSelection(inputImage, sourceAtStart)
                                 }
-                                primaryScript = ocrScript
                                 val tileCandidates = extractCandidatesFromVisionText(
                                     visionText = visionText,
                                     ocrScript = ocrScript,
@@ -2358,6 +2400,10 @@ class MangaChapterTranslationCoordinator(
                                     analysisWidth = workingBitmap.width,
                                     analysisHeight = workingBitmap.height
                                 )
+                                if (tileCandidates.isNotEmpty()) {
+                                    val weight = tileCandidates.sumOf { it.text.length }.coerceAtLeast(1)
+                                    scriptCharWeights[ocrScript] = (scriptCharWeights[ocrScript] ?: 0) + weight
+                                }
                                 allRawCandidates.addAll(tileCandidates)
                             } finally {
                                 if (tileBmp != null && !tileBmp.isRecycled) {
@@ -2366,6 +2412,9 @@ class MangaChapterTranslationCoordinator(
                             }
                         }
                     }
+                    primaryScript = scriptCharWeights.maxByOrNull { it.value }?.key
+                        ?: detectedChapterScript
+                        ?: MangaOcrScript.JAPANESE
                 } else {
                     val (visionText, ocrScript) = ocrSemaphore.withPermit {
                         val inputImage = withContext(Dispatchers.Default) {
@@ -2401,10 +2450,13 @@ class MangaChapterTranslationCoordinator(
                     isRtlPrefAtStart != null -> isRtlPrefAtStart
                     else -> primaryScript == MangaOcrScript.JAPANESE || primaryScript == MangaOcrScript.CHINESE
                 }
+                val analysisWidth = workingBitmap.width.coerceAtLeast(1)
+                val analysisHeight = workingBitmap.height.coerceAtLeast(1)
+
                 val segmentedBlocks = MangaVisualBubbleSegmenter.segmentLineCandidates(
                     candidates = deduplicatedCandidates,
-                    pageWidth = workingBitmap.width,
-                    pageHeight = workingBitmap.height,
+                    pageWidth = analysisWidth,
+                    pageHeight = analysisHeight,
                     sampler = sampler,
                     strictBubbleSplit = mergeModeAtStart == MangaBubbleMergeMode.STRICT,
                     mergeMode = mergeModeAtStart,
@@ -2412,6 +2464,14 @@ class MangaChapterTranslationCoordinator(
                 ).let { list ->
                     if (activeTranslateSfx) list else list.filter { it.regionType != MangaTextRegionType.SFX_ONOMATOPOEIA }
                 }
+
+                // Release intermediate analysis bitmap immediately before network/LLM translation awaits
+                prepared?.let { owned ->
+                    if (owned.ownsBitmap && !owned.bitmap.isRecycled) {
+                        owned.bitmap.recycle()
+                    }
+                }
+                prepared = null
 
                 analyzedPagesCounter.incrementAndGet()
                 detectedBlocksCounter.addAndGet(segmentedBlocks.size)
@@ -2476,8 +2536,8 @@ class MangaChapterTranslationCoordinator(
 
                 val continuationLinks = MangaVisualBubbleSegmenter.detectContinuationLinks(
                     indexed = indexedInputs,
-                    pageWidth = workingBitmap.width,
-                    pageHeight = workingBitmap.height
+                    pageWidth = analysisWidth,
+                    pageHeight = analysisHeight
                 )
                 val pageContext = if (usePageContextAtStart) {
                     buildPreviousPageContext(pageNumber)
@@ -2505,7 +2565,8 @@ class MangaChapterTranslationCoordinator(
                             extraction = item,
                             translatedText = item.cleanedText,
                             detectedLang = effectiveSource,
-                            bitmap = workingBitmap
+                            analysisWidth = analysisWidth,
+                            analysisHeight = analysisHeight
                         )
                     }
                 } else if (profileAtStart.format == TranslationApiFormat.MLKIT_OFFLINE) {
@@ -2533,18 +2594,19 @@ class MangaChapterTranslationCoordinator(
                         }
                         if (missingInputs.isEmpty()) {
                             updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
-                            appendTranslatedBlocks(indexedInputs, accumulated, effectiveSource, workingBitmap, blocksOut)
+                            appendTranslatedBlocks(indexedInputs, accumulated, effectiveSource, analysisWidth, analysisHeight, blocksOut)
                         } else if (allowLocalFallback &&
                             isLanguageModelAlreadyDownloaded(targetAtStart) &&
                             isLanguageModelAlreadyDownloaded(effectiveSource)
                         ) {
-                            appendTranslatedBlocks(indexedInputs, accumulated, effectiveSource, workingBitmap, blocksOut)
+                            appendTranslatedBlocks(indexedInputs, accumulated, effectiveSource, analysisWidth, analysisHeight, blocksOut)
                             val rescued = translateWithOfflineMlKit(
                                 chapterKeyAtStart = chapterKeyAtStart,
                                 effectiveSource = effectiveSource,
                                 targetAtStart = targetAtStart,
                                 indexedInputs = missingInputs,
-                                workingBitmap = workingBitmap,
+                                analysisWidth = analysisWidth,
+                                analysisHeight = analysisHeight,
                                 pageNumber = pageNumber,
                                 primaryError = localErr
                             ) ?: return@withPermit
@@ -2552,7 +2614,7 @@ class MangaChapterTranslationCoordinator(
                             if (accumulated.isEmpty()) usedProviderLabel = "ML Kit (Respaldo)"
                         } else if (accumulated.isNotEmpty()) {
                             updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
-                            appendTranslatedBlocks(indexedInputs, accumulated, effectiveSource, workingBitmap, blocksOut)
+                            appendTranslatedBlocks(indexedInputs, accumulated, effectiveSource, analysisWidth, analysisHeight, blocksOut)
                             emitPartialPageError(
                                 pageNumber = pageNumber,
                                 chapterKeyAtStart = chapterKeyAtStart,
@@ -2594,7 +2656,8 @@ class MangaChapterTranslationCoordinator(
                                 effectiveSource = effectiveSource,
                                 targetAtStart = targetAtStart,
                                 indexedInputs = indexedInputs,
-                                workingBitmap = workingBitmap,
+                                analysisWidth = analysisWidth,
+                                analysisHeight = analysisHeight,
                                 pageNumber = pageNumber,
                                 primaryError = null
                             )
@@ -2622,7 +2685,7 @@ class MangaChapterTranslationCoordinator(
                                     userMessageEs = "No se pudo traducir sin conexión.",
                                     retryable = true
                                 )
-                                appendTranslatedBlocks(indexedInputs, accumulated, effectiveSource, workingBitmap, blocksOut)
+                                appendTranslatedBlocks(indexedInputs, accumulated, effectiveSource, analysisWidth, analysisHeight, blocksOut)
                             } else {
                                 return@withPermit
                             }
@@ -2652,7 +2715,7 @@ class MangaChapterTranslationCoordinator(
                                 )
                             }
                             updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
-                            appendTranslatedBlocks(indexedInputs, accumulated, effectiveSource, workingBitmap, blocksOut)
+                            appendTranslatedBlocks(indexedInputs, accumulated, effectiveSource, analysisWidth, analysisHeight, blocksOut)
                         } else {
                             // Emit clean missing-model error via existing helper
                             translateWithOfflineMlKit(
@@ -2660,7 +2723,8 @@ class MangaChapterTranslationCoordinator(
                                 effectiveSource = effectiveSource,
                                 targetAtStart = targetAtStart,
                                 indexedInputs = indexedInputs,
-                                workingBitmap = workingBitmap,
+                                analysisWidth = analysisWidth,
+                                analysisHeight = analysisHeight,
                                 pageNumber = pageNumber,
                                 primaryError = null
                             )
@@ -2701,7 +2765,7 @@ class MangaChapterTranslationCoordinator(
                     if (missingIndexed.isEmpty() && providerError == null) {
                         updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
                         usedProviderLabel = profileAtStart.name
-                        appendTranslatedBlocks(indexedInputs, accumulatedPartialMap, effectiveSource, workingBitmap, blocksOut)
+                        appendTranslatedBlocks(indexedInputs, accumulatedPartialMap, effectiveSource, analysisWidth, analysisHeight, blocksOut)
                     } else if (activeFallbackOffline && readyBackupLlm != null && missingIndexed.isNotEmpty()) {
                         val missingPayloads = payloadInputs.filter { accumulatedPartialMap[it.id].isNullOrBlank() }
                         val backupCtx = buildSurroundingRetryContext(payloadInputs, accumulatedPartialMap, pageContext)
@@ -2721,22 +2785,23 @@ class MangaChapterTranslationCoordinator(
                             usedProviderLabel = "${readyBackupLlm.shortName} (Respaldo)"
                             val combinedMap = LinkedHashMap(accumulatedPartialMap).apply { putAll(backupMap) }
                             updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
-                            appendTranslatedBlocks(indexedInputs, combinedMap, effectiveSource, workingBitmap, blocksOut)
+                            appendTranslatedBlocks(indexedInputs, combinedMap, effectiveSource, analysisWidth, analysisHeight, blocksOut)
                         } else if (isLanguageModelAlreadyDownloaded(targetAtStart) && isLanguageModelAlreadyDownloaded(effectiveSource)) {
                             usedProviderLabel = "ML Kit (Respaldo)"
-                            appendTranslatedBlocks(indexedInputs, accumulatedPartialMap, effectiveSource, workingBitmap, blocksOut)
+                            appendTranslatedBlocks(indexedInputs, accumulatedPartialMap, effectiveSource, analysisWidth, analysisHeight, blocksOut)
                             val translatedOffline = translateWithOfflineMlKit(
                                 chapterKeyAtStart = chapterKeyAtStart,
                                 effectiveSource = effectiveSource,
                                 targetAtStart = targetAtStart,
                                 indexedInputs = missingIndexed,
-                                workingBitmap = workingBitmap,
+                                analysisWidth = analysisWidth,
+                                analysisHeight = analysisHeight,
                                 pageNumber = pageNumber,
                                 primaryError = providerError
                             ) ?: return@withPermit
                             blocksOut.addAll(translatedOffline)
                         } else if (accumulatedPartialMap.isNotEmpty()) {
-                            appendTranslatedBlocks(indexedInputs, accumulatedPartialMap, effectiveSource, workingBitmap, blocksOut)
+                            appendTranslatedBlocks(indexedInputs, accumulatedPartialMap, effectiveSource, analysisWidth, analysisHeight, blocksOut)
                             emitPartialPageError(pageNumber, chapterKeyAtStart, effectiveSource, "${profileAtStart.name} (Parcial)", blocksOut, providerError)
                             return@withPermit
                         } else {
@@ -2748,14 +2813,15 @@ class MangaChapterTranslationCoordinator(
                         }
                     } else if (activeFallbackOffline && isLanguageModelAlreadyDownloaded(targetAtStart) && isLanguageModelAlreadyDownloaded(effectiveSource)) {
                         usedProviderLabel = "ML Kit (Respaldo)"
-                        appendTranslatedBlocks(indexedInputs, accumulatedPartialMap, effectiveSource, workingBitmap, blocksOut)
+                        appendTranslatedBlocks(indexedInputs, accumulatedPartialMap, effectiveSource, analysisWidth, analysisHeight, blocksOut)
                         if (missingIndexed.isNotEmpty()) {
                             val translatedOffline = translateWithOfflineMlKit(
                                 chapterKeyAtStart = chapterKeyAtStart,
                                 effectiveSource = effectiveSource,
                                 targetAtStart = targetAtStart,
                                 indexedInputs = missingIndexed,
-                                workingBitmap = workingBitmap,
+                                analysisWidth = analysisWidth,
+                                analysisHeight = analysisHeight,
                                 pageNumber = pageNumber,
                                 primaryError = providerError
                             ) ?: return@withPermit
@@ -2763,7 +2829,7 @@ class MangaChapterTranslationCoordinator(
                         }
                     } else if (accumulatedPartialMap.isNotEmpty()) {
                         updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
-                        appendTranslatedBlocks(indexedInputs, accumulatedPartialMap, effectiveSource, workingBitmap, blocksOut)
+                        appendTranslatedBlocks(indexedInputs, accumulatedPartialMap, effectiveSource, analysisWidth, analysisHeight, blocksOut)
                         emitPartialPageError(pageNumber, chapterKeyAtStart, effectiveSource, "${profileAtStart.name} (Parcial)", blocksOut, providerError)
                         return@withPermit
                     } else {
@@ -2988,7 +3054,8 @@ class MangaChapterTranslationCoordinator(
         indexedInputs: List<Pair<String, BlockExtraction>>,
         translatedMap: Map<String, String>,
         effectiveSource: String,
-        workingBitmap: Bitmap,
+        analysisWidth: Int,
+        analysisHeight: Int,
         out: MutableList<TranslatedTextBlockOverlay>
     ) {
         indexedInputs.forEach { (id, item) ->
@@ -2999,7 +3066,8 @@ class MangaChapterTranslationCoordinator(
                     extraction = item,
                     translatedText = translated,
                     detectedLang = effectiveSource,
-                    bitmap = workingBitmap
+                    analysisWidth = analysisWidth,
+                    analysisHeight = analysisHeight
                 )
             }
         }
@@ -3062,14 +3130,15 @@ class MangaChapterTranslationCoordinator(
                 val cleaned = MangaTranslationTextUtils.normalizeOcrBlockText(block.text, isCjkGuess)
                 val isSingleLetter = cleaned.length == 1 && cleaned[0].isLetter()
                 if (!isSingleLetter && !MangaTranslationTextUtils.containsMeaningfulTranslatableText(cleaned)) return@forEachIndexed
-                val lineAngle = averageLineAngle(block)
+                val isVerticalLine = isCjkGuess && mBox.height > mBox.width * 1.38f
+                val lineAngle = if (isVerticalLine) 0f else normalizeOcrLineAngle(averageLineAngle(block))
                 val isDark = MangaVisualBubbleSegmenter.sampleIsDarkBackground(sampler, mBox)
                 out += RawTextLineCandidate(
                     box = mBox,
                     text = cleaned,
                     angleDeg = lineAngle,
                     isCjk = isCjkGuess,
-                    isVerticalLine = isCjkGuess && mBox.height > mBox.width * 1.38f,
+                    isVerticalLine = isVerticalLine,
                     isDarkBackground = isDark,
                     regionType = MangaTextRegionType.DIALOGUE_BUBBLE,
                     mlBlockId = mlBlockId
@@ -3089,14 +3158,15 @@ class MangaChapterTranslationCoordinator(
                     val cleaned = MangaTranslationTextUtils.normalizeOcrBlockText(line.text, isCjkGuess)
                     val isSingleLetter = cleaned.length == 1 && cleaned[0].isLetter()
                     if (!isSingleLetter && !MangaTranslationTextUtils.containsMeaningfulTranslatableText(cleaned)) continue
-                    val angle = if (line.angle.isFinite()) line.angle else 0f
+                    val isVerticalLine = isCjkGuess && mBox.height > mBox.width * 1.38f
+                    val angle = if (isVerticalLine) 0f else normalizeOcrLineAngle(line.angle)
                     val isDark = MangaVisualBubbleSegmenter.sampleIsDarkBackground(sampler, mBox)
                     out += RawTextLineCandidate(
                         box = mBox,
                         text = cleaned,
                         angleDeg = angle,
                         isCjk = isCjkGuess,
-                        isVerticalLine = isCjkGuess && mBox.height > mBox.width * 1.38f,
+                        isVerticalLine = isVerticalLine,
                         isDarkBackground = isDark,
                         regionType = MangaTextRegionType.DIALOGUE_BUBBLE,
                         mlBlockId = mlBlockId
@@ -3112,7 +3182,8 @@ class MangaChapterTranslationCoordinator(
         effectiveSource: String,
         targetAtStart: String,
         indexedInputs: List<Pair<String, BlockExtraction>>,
-        workingBitmap: Bitmap,
+        analysisWidth: Int,
+        analysisHeight: Int,
         pageNumber: Int,
         primaryError: Throwable?
     ): List<TranslatedTextBlockOverlay>? {
@@ -3141,13 +3212,16 @@ class MangaChapterTranslationCoordinator(
         awaitTask(translator.downloadModelIfNeeded(conditions))
         updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
 
+        val isCjkSource = MangaTranslationTextUtils.isCjkLanguage(effectiveSource)
         val blocksOut = java.util.Collections.synchronizedList(ArrayList<TranslatedTextBlockOverlay>(indexedInputs.size))
         coroutineScope {
             indexedInputs.map { (id, item) ->
                 async(Dispatchers.IO) {
                     if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) return@async
+                    val mlKitInput = MangaTranslationTextUtils.cleanForOfflineMlKit(item.cleanedText, isCjkSource)
+                        .ifBlank { item.cleanedText }
                     val translated = runCatching {
-                        awaitTask(translator.translate(item.cleanedText)).trim()
+                        awaitTask(translator.translate(mlKitInput)).trim()
                     }.getOrNull().orEmpty()
                     if (translated.isNotBlank()) {
                         val overlay = buildOverlayBlock(
@@ -3155,7 +3229,8 @@ class MangaChapterTranslationCoordinator(
                             extraction = item,
                             translatedText = translated,
                             detectedLang = effectiveSource,
-                            bitmap = workingBitmap
+                            analysisWidth = analysisWidth,
+                            analysisHeight = analysisHeight
                         )
                         blocksOut.add(overlay)
                     }
@@ -3180,8 +3255,9 @@ class MangaChapterTranslationCoordinator(
             val hintedResult = runCatching {
                 awaitTask(getOrCreateRecognizer(hintScript).process(inputImage))
             }.getOrNull()
+            val minHintScore = if (hintScript == MangaOcrScript.LATIN) 28f else 16f
             if (hintedResult != null &&
-                MangaTranslationTextUtils.scoreOcrCandidate(hintedResult.text, hintScript) >= 16f
+                MangaTranslationTextUtils.scoreOcrCandidate(hintedResult.text, hintScript) >= minHintScore
             ) {
                 return hintedResult to hintScript
             }
@@ -3210,7 +3286,7 @@ class MangaChapterTranslationCoordinator(
             if (sc >= 38f) break
         }
 
-        if (bestResult != null && bestScore > 4f) {
+        if (bestResult != null && bestScore >= 20f) {
             detectedChapterScript = bestScript
             return bestResult to bestScript
         }
@@ -3314,10 +3390,13 @@ class MangaChapterTranslationCoordinator(
         extraction: BlockExtraction,
         translatedText: String,
         detectedLang: String,
-        bitmap: Bitmap
+        analysisWidth: Int,
+        analysisHeight: Int
     ): TranslatedTextBlockOverlay {
-        val w = bitmap.width.coerceAtLeast(1).toFloat()
-        val h = bitmap.height.coerceAtLeast(1).toFloat()
+        val safeW = analysisWidth.coerceAtLeast(1)
+        val safeH = analysisHeight.coerceAtLeast(1)
+        val w = safeW.toFloat()
+        val h = safeH.toFloat()
 
         // Tight cleanup mask covering the original ink area cleanly without eating into bubble outlines
         val rawRect = extraction.box
@@ -3325,8 +3404,8 @@ class MangaChapterTranslationCoordinator(
         val cleanPadY = (rawRect.height * 0.05f).coerceIn(2f, h * 0.012f).toInt()
         val cL = ((rawRect.left - cleanPadX).coerceAtLeast(0) / w).coerceIn(0f, 0.98f)
         val cT = ((rawRect.top - cleanPadY).coerceAtLeast(0) / h).coerceIn(0f, 0.98f)
-        val cR = ((rawRect.right + cleanPadX).coerceAtMost(bitmap.width) / w).coerceIn(cL + 0.015f, 1f)
-        val cB = ((rawRect.bottom + cleanPadY).coerceAtMost(bitmap.height) / h).coerceIn(cT + 0.015f, 1f)
+        val cR = ((rawRect.right + cleanPadX).coerceAtMost(safeW) / w).coerceIn(cL + 0.015f, 1f)
+        val cB = ((rawRect.bottom + cleanPadY).coerceAtMost(safeH) / h).coerceIn(cT + 0.015f, 1f)
 
         // Typesetting safe area uses the bubble's inscribed oval interior when available (--manga2eng style)
         val layoutRect = extraction.safeBubbleBox ?: rawRect
@@ -3334,8 +3413,8 @@ class MangaChapterTranslationCoordinator(
         val padY = if (extraction.safeBubbleBox != null) 0 else (layoutRect.height * 0.06f).coerceIn(2f, h * 0.016f).toInt()
         val left = (layoutRect.left - padX).coerceAtLeast(0)
         val top = (layoutRect.top - padY).coerceAtLeast(0)
-        val right = (layoutRect.right + padX).coerceAtMost(bitmap.width)
-        val bottom = (layoutRect.bottom + padY).coerceAtMost(bitmap.height)
+        val right = (layoutRect.right + padX).coerceAtMost(safeW)
+        val bottom = (layoutRect.bottom + padY).coerceAtMost(safeH)
 
         val nL = (left / w).coerceIn(0f, 0.98f)
         val nT = (top / h).coerceIn(0f, 0.98f)
@@ -3362,10 +3441,16 @@ class MangaChapterTranslationCoordinator(
         )
     }
 
+    private fun normalizeOcrLineAngle(rawAngle: Float): Float {
+        if (!rawAngle.isFinite()) return 0f
+        if (abs(rawAngle) >= 55f) return 0f
+        return if (abs(rawAngle) < 5f) 0f else rawAngle.coerceIn(-45f, 45f)
+    }
+
     private fun averageLineAngle(block: Text.TextBlock): Float {
         val angles = block.lines.mapNotNull { line ->
             val a = line.angle
-            if (a.isFinite()) a else null
+            if (a.isFinite() && abs(a) < 55f) a else null
         }
         if (angles.isEmpty()) return 0f
         val avg = angles.average().toFloat()
@@ -3475,7 +3560,17 @@ class MangaChapterTranslationCoordinator(
         )
     }
 
+    private suspend fun closeCachedMlKitClients() {
+        clientMutex.withLock {
+            textRecognizers.values.forEach { runCatching { it.close() } }
+            textRecognizers.clear()
+            translators.values.forEach { runCatching { it.close() } }
+            translators.clear()
+        }
+    }
+
     fun release() {
+        unregisterMemoryTrim()
         activeJob?.cancel()
         scope.cancel()
         textRecognizers.values.forEach { runCatching { it.close() } }

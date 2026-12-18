@@ -142,6 +142,7 @@ class MangaTranslationCache(
         val blocks = entry.blocks.map { cb ->
             val region = runCatching { MangaTextRegionType.valueOf(cb.regionType) }
                 .getOrDefault(MangaTextRegionType.DIALOGUE_BUBBLE)
+            val safeRotation = if (region == MangaTextRegionType.SFX_ONOMATOPOEIA) cb.rotationDeg else 0f
             TranslatedTextBlockOverlay(
                 id = cb.id,
                 originalText = cb.originalText,
@@ -151,7 +152,7 @@ class MangaTranslationCache(
                 normTop = cb.normTop,
                 normRight = cb.normRight,
                 normBottom = cb.normBottom,
-                rotationDeg = cb.rotationDeg,
+                rotationDeg = safeRotation,
                 isVerticalRegion = cb.isVerticalRegion,
                 isDarkBackground = cb.isDarkBackground,
                 regionType = region,

@@ -1426,6 +1426,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun verifyVaultPassword(password: CharArray): Boolean =
         privateVaultManager.verifyPassword(password)
 
+    suspend fun wipeVaultWithVerification(password: CharArray): Boolean {
+        if (privateVaultManager.isConfigured.value && !privateVaultManager.verifyPassword(password)) {
+            return false
+        }
+        privateVaultManager.wipeEntireVault()
+        refreshStorageStats()
+        showSnackbar("Bóveda Privada eliminada por completo")
+        return true
+    }
+
     fun clearAllData(includeVault: Boolean = false) {
         viewModelScope.launch {
             repository.clearAllData()
@@ -1445,7 +1455,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshStorageStats() {
         viewModelScope.launch {
-            val stats = repository.getStorageUsage()
+            val protectedIds = setOfNotNull(_uiState.value.activeReaderManga?.id)
+            val stats = repository.getStorageUsage(protectedIds)
             _uiState.update { it.copy(storageStats = stats) }
         }
     }
@@ -1601,7 +1612,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(isCleaningResidualStorage = true) }
             runCatching {
-                repository.cleanResidualStorage(backgroundTaskManager.tasks.value)
+                val protectedIds = setOfNotNull(_uiState.value.activeReaderManga?.id)
+                repository.cleanResidualStorage(backgroundTaskManager.tasks.value, protectedIds)
             }.onSuccess { report ->
                 refreshStorageStats()
                 val freedStr = MangaStorageOptimizer.formatBytesReadable(report.bytesFreed)

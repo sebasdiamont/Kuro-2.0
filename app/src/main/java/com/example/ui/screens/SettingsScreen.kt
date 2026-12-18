@@ -117,6 +117,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Tune
 import com.example.ui.reader.LocalProseModelsSection
 import com.example.ui.reader.OfflineLanguageModelsSection
@@ -156,6 +157,7 @@ import com.example.data.reader.MlKitLocalTranslationManager
 import com.example.data.reader.SecureTranslationCredentialStore
 import com.example.data.reader.resolveBookProvider
 import com.example.data.reader.resolveMangaProvider
+import com.example.data.repository.DownloadedStorageCategory
 import com.example.data.repository.StorageUsageStats
 import com.example.data.web.MangaCompressionPreset
 import com.example.data.web.MangaStorageOptimizer
@@ -286,6 +288,8 @@ fun SettingsScreen(
     onLockVault: () -> Unit = {},
     onChangeVaultPassword: suspend (CharArray, CharArray, CharArray) -> Result<Unit> = { _, _, _ -> Result.failure(Exception()) },
     onExportDecryptedVault: suspend (Uri, Set<String>) -> Pair<Int, Int> = { _, _ -> 0 to 0 },
+    onWipeVault: suspend (CharArray) -> Boolean = { false },
+    onDeleteVaultItems: (Set<String>) -> Unit = {},
     audiobookController: AudiobookTtsController? = null,
     onPersistTtsPrefs: (String, String, Float, Float) -> Unit = { _, _, _, _ -> },
     aiModelStates: List<LocalAiModelState> = emptyList(),
@@ -322,6 +326,14 @@ fun SettingsScreen(
     var storageVaultPwInput by remember { mutableStateOf("") }
     var storageVaultPwError by remember { mutableStateOf<String?>(null) }
     var showStorageVaultDetailsDialog by remember { mutableStateOf(false) }
+    var showWipeVaultPinDialog by remember { mutableStateOf(false) }
+    var wipeVaultPinInput by remember { mutableStateOf("") }
+    var wipeVaultPinError by remember { mutableStateOf<String?>(null) }
+    var wipeVaultBusy by remember { mutableStateOf(false) }
+    var pendingDeleteVaultIds by remember { mutableStateOf<Set<String>?>(null) }
+    var deleteVaultItemsPinInput by remember { mutableStateOf("") }
+    var deleteVaultItemsPinError by remember { mutableStateOf<String?>(null) }
+    var selectedDownloadFilter by remember { mutableStateOf<DownloadedStorageCategory?>(null) }
     var selectedDiagnosticCategory by remember { mutableStateOf<KuroErrorCategory?>(null) }
     var pendingIncompleteWarnings by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingIncompleteExportAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -1308,10 +1320,19 @@ fun SettingsScreen(
                         SettingsCategory.ALMACENAMIENTO -> {
                             item {
                                 SettingsSectionCard(title = "Espacio del dispositivo y Kuro Library", icon = Icons.Default.Storage) {
-                                    val totalKuroBytes = storageStats.internalBytes + storageStats.videosInternalBytes + storageStats.vaultBytes + storageStats.orphanResidualBytes
+                                    val totalAccountedKuro = storageStats.internalBytes +
+                                        storageStats.videosInternalBytes +
+                                        storageStats.musicBytes +
+                                        storageStats.aiModelsBytes +
+                                        storageStats.aiWorkspaceBytes +
+                                        storageStats.libraryMetaBytes +
+                                        storageStats.vaultBytes +
+                                        storageStats.orphanResidualBytes
+                                    val realAppUsed = storageStats.totalAppDiskBytes.coerceAtLeast(totalAccountedKuro)
+                                    val otherInternalBytes = (realAppUsed - totalAccountedKuro).coerceAtLeast(0L)
 
                                     Text(
-                                        text = "Disponible: ${MangaStorageOptimizer.formatBytesReadable(storageStats.availableBytes)} · Ocupado por Kuro: ${MangaStorageOptimizer.formatBytesReadable(totalKuroBytes)}",
+                                        text = "Disponible: ${MangaStorageOptimizer.formatBytesReadable(storageStats.availableBytes)} · Ocupado real por la app: ${MangaStorageOptimizer.formatBytesReadable(realAppUsed)}",
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
@@ -1340,12 +1361,34 @@ fun SettingsScreen(
                                             modifier = Modifier.weight(1f)
                                         )
                                         KuroStatMetricTile(
-                                            label = "Baúl (${storageStats.vaultCount})",
-                                            value = MangaStorageOptimizer.formatBytesReadable(storageStats.vaultBytes),
+                                            label = "Música (${storageStats.musicCount})",
+                                            value = MangaStorageOptimizer.formatBytesReadable(storageStats.musicBytes),
                                             accent = kuro.accentSecondary,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("settings_vault_storage_box")
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                        KuroStatMetricTile(
+                                            label = "Modelos IA (${storageStats.aiModelsCount})",
+                                            value = MangaStorageOptimizer.formatBytesReadable(storageStats.aiModelsBytes),
+                                            accent = kuro.warning,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        KuroStatMetricTile(
+                                            label = "Chats, Portadas y Caché Trad.",
+                                            value = MangaStorageOptimizer.formatBytesReadable(storageStats.aiWorkspaceBytes + storageStats.libraryMetaBytes),
+                                            accent = kuro.textSecondary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (otherInternalBytes > 2L * 1024L * 1024L) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = "Otros datos internos (BD, ML Kit, datos Web): ${MangaStorageOptimizer.formatBytesReadable(otherInternalBytes)}",
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textMuted
                                         )
                                     }
 
@@ -1366,16 +1409,16 @@ fun SettingsScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                             Text(
-                                                text = "Temporales y restos de descarga",
+                                                text = "Temporales, caché y restos basura",
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = kuro.textPrimary
                                             )
                                             Text(
                                                 text = if (storageStats.orphanResidualBytes > 0L) {
-                                                    "${MangaStorageOptimizer.formatBytesReadable(storageStats.orphanResidualBytes)} recuperables sin borrar ningún manga"
+                                                    "${MangaStorageOptimizer.formatBytesReadable(storageStats.orphanResidualBytes)} recuperables (cachés web/imágenes y archivos extraídos)"
                                                 } else {
-                                                    "Sin carpetas temporales huérfanas"
+                                                    "Sin caché residual ni carpetas huérfanas"
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = if (storageStats.orphanResidualBytes > 0L) kuro.warning else kuro.textMuted
@@ -1397,50 +1440,6 @@ fun SettingsScreen(
                                                 maxLines = 1,
                                                 softWrap = false
                                             )
-                                        }
-                                    }
-
-                                    if (vaultConfigured || storageStats.vaultBytes > 0L || storageStats.vaultCount > 0) {
-                                        Spacer(modifier = Modifier.height(10.dp))
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(kuro.bgElevated)
-                                                .border(1.dp, kuro.accentSecondary.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                                                .clickable {
-                                                    if (vaultUnlocked) {
-                                                        showStorageVaultDetailsDialog = true
-                                                    } else {
-                                                        storageVaultPwInput = ""
-                                                        storageVaultPwError = null
-                                                        showStorageVaultAuthDialog = true
-                                                    }
-                                                }
-                                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                                                .testTag("settings_vault_storage_inspect_row")
-                                        ) {
-                                            Icon(
-                                                if (vaultUnlocked) Icons.Default.LockOpen else Icons.Default.Lock,
-                                                contentDescription = null,
-                                                tint = kuro.accentSecondary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = if (vaultUnlocked) "Detalle de Baúl Privado (${vaultItems.size} elementos)" else "Baúl Privado protegido (${storageStats.vaultCount} archivos cifrados)",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = kuro.textPrimary
-                                                )
-                                                Text(
-                                                    text = if (vaultUnlocked) "Toca para inspeccionar desglose descifrado" else "Introduce la contraseña maestra para inspeccionar",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = kuro.textMuted
-                                                )
-                                            }
                                         }
                                     }
 
@@ -1472,27 +1471,165 @@ fun SettingsScreen(
                                 }
                             }
 
-                            if (storageStats.largestFiles.isNotEmpty()) {
-                                item {
-                                    SettingsSectionCard(title = "Archivos más pesados", icon = Icons.Default.Archive) {
-                                        storageStats.largestFiles.take(5).forEach { f ->
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
+                            item {
+                                SettingsSectionCard(title = "Bóveda Privada (Sección protegida)", icon = Icons.Default.Lock) {
+                                    val hasVaultData = vaultConfigured || storageStats.vaultBytes > 0L || storageStats.vaultCount > 0
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                        KuroStatMetricTile(
+                                            label = "Archivos cifrados",
+                                            value = "${storageStats.vaultCount}",
+                                            accent = kuro.accentSecondary,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("settings_vault_storage_box")
+                                        )
+                                        KuroStatMetricTile(
+                                            label = "Espacio ocupado",
+                                            value = MangaStorageOptimizer.formatBytesReadable(storageStats.vaultBytes),
+                                            accent = kuro.accentSecondary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = if (hasVaultData) {
+                                            "Protegida con cifrado AES-256. Para inspeccionar su contenido, borrar elementos o eliminar la bóveda completa deberás ingresar tu código de acceso obligatoriamente."
+                                        } else {
+                                            "No hay archivos cifrados ni una bóveda configurada en este dispositivo."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textSecondary
+                                    )
+                                    if (hasVaultData) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    storageVaultPwInput = ""
+                                                    storageVaultPwError = null
+                                                    showStorageVaultAuthDialog = true
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 4.dp)
+                                                    .heightIn(min = 44.dp)
+                                                    .testTag("settings_vault_storage_inspect_row")
                                             ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(f.title, style = MaterialTheme.typography.bodyMedium, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    Text(if (f.isInternal) "Copia interna" else "Referencia", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
-                                                }
-                                                Text(
-                                                    text = MangaStorageOptimizer.formatBytesReadable(f.size),
-                                                    fontFamily = KuroMonoFont,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = kuro.accent
+                                                Icon(
+                                                    if (vaultUnlocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                                                    null,
+                                                    tint = kuro.accentSecondary,
+                                                    modifier = Modifier.size(16.dp)
                                                 )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Inspeccionar con código", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    wipeVaultPinInput = ""
+                                                    wipeVaultPinError = null
+                                                    showWipeVaultPinDialog = true
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 44.dp)
+                                                    .testTag("settings_vault_wipe_button")
+                                            ) {
+                                                Icon(Icons.Default.DeleteForever, null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Eliminar bóveda", maxLines = 1, softWrap = false)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                val allDownloads = storageStats.allDownloadedItems
+                                val filteredDownloads = remember(allDownloads, selectedDownloadFilter) {
+                                    if (selectedDownloadFilter == null) allDownloads
+                                    else allDownloads.filter { it.category == selectedDownloadFilter }
+                                }
+                                SettingsSectionCard(
+                                    title = "Todo lo descargado (${filteredDownloads.size})",
+                                    icon = Icons.Default.Archive
+                                ) {
+                                    if (allDownloads.isEmpty()) {
+                                        Text(
+                                            text = "No hay elementos internos descargados actualmente (mangas, vídeos, música ni modelos offline).",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textMuted
+                                        )
+                                    } else {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            FilterChip(
+                                                selected = selectedDownloadFilter == null,
+                                                onClick = { selectedDownloadFilter = null },
+                                                label = { Text("Todos (${allDownloads.size})", maxLines = 1, softWrap = false) }
+                                            )
+                                            DownloadedStorageCategory.entries.forEach { cat ->
+                                                val count = allDownloads.count { it.category == cat }
+                                                if (count > 0) {
+                                                    FilterChip(
+                                                        selected = selectedDownloadFilter == cat,
+                                                        onClick = {
+                                                            selectedDownloadFilter = if (selectedDownloadFilter == cat) null else cat
+                                                        },
+                                                        label = { Text("${cat.labelEs} ($count)", maxLines = 1, softWrap = false) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 360.dp)
+                                                .verticalScroll(rememberScrollState())
+                                        ) {
+                                            filteredDownloads.forEach { entry ->
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(kuro.bgElevated)
+                                                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                        Text(
+                                                            text = entry.title,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = kuro.textPrimary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "${entry.category.labelEs} · ${entry.subtitle}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = kuro.textMuted,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = MangaStorageOptimizer.formatBytesReadable(entry.size),
+                                                        fontFamily = KuroMonoFont,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = kuro.accent
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -2435,11 +2572,26 @@ fun SettingsScreen(
                                         )
                                     }
                                     Text(
-                                        text = String.format("%.1f MB", item.originalSizeBytes / (1024f * 1024f)),
+                                        text = MangaStorageOptimizer.formatBytesReadable(item.originalSizeBytes),
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = kuro.accent
                                     )
+                                    IconButton(
+                                        onClick = {
+                                            deleteVaultItemsPinInput = ""
+                                            deleteVaultItemsPinError = null
+                                            pendingDeleteVaultIds = setOf(item.id)
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Eliminar del baúl",
+                                            tint = kuro.danger,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2451,6 +2603,155 @@ fun SettingsScreen(
                     onClick = { showStorageVaultDetailsDialog = false },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                 ) { Text("Cerrar") }
+            }
+        )
+    }
+
+    if (pendingDeleteVaultIds != null) {
+        val idsToDelete = pendingDeleteVaultIds!!
+        AlertDialog(
+            onDismissRequest = {
+                pendingDeleteVaultIds = null
+                deleteVaultItemsPinInput = ""
+                deleteVaultItemsPinError = null
+            },
+            containerColor = kuro.bgCard,
+            title = { Text("Confirmar eliminación con código", color = kuro.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Ingresa el código de la Bóveda Privada para eliminar permanentemente ${idsToDelete.size} elemento(s) cifrado(s).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                    if (vaultConfigured) {
+                        OutlinedTextField(
+                            value = deleteVaultItemsPinInput,
+                            onValueChange = {
+                                deleteVaultItemsPinInput = it
+                                deleteVaultItemsPinError = null
+                            },
+                            label = { Text("Código / Contraseña maestra") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        deleteVaultItemsPinError?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = kuro.danger)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            if (vaultConfigured) {
+                                val chars = deleteVaultItemsPinInput.toCharArray()
+                                val ok = onVerifyVaultPassword(chars)
+                                chars.fill('\u0000')
+                                if (ok) {
+                                    deleteVaultItemsPinInput = ""
+                                    deleteVaultItemsPinError = null
+                                    pendingDeleteVaultIds = null
+                                    onDeleteVaultItems(idsToDelete)
+                                } else {
+                                    deleteVaultItemsPinError = "Código incorrecto"
+                                }
+                            } else {
+                                pendingDeleteVaultIds = null
+                                onDeleteVaultItems(idsToDelete)
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteVaultIds = null
+                        deleteVaultItemsPinInput = ""
+                        deleteVaultItemsPinError = null
+                    }
+                ) { Text("Cancelar", color = kuro.textSecondary) }
+            }
+        )
+    }
+
+    if (showWipeVaultPinDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!wipeVaultBusy) {
+                    showWipeVaultPinDialog = false
+                    wipeVaultPinInput = ""
+                    wipeVaultPinError = null
+                }
+            },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Eliminar toda la Bóveda Privada?", color = kuro.danger) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Se destruirán permanentemente todos los ${storageStats.vaultCount} archivo(s) cifrado(s) (${MangaStorageOptimizer.formatBytesReadable(storageStats.vaultBytes)}) y su clave maestra.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                    if (vaultConfigured) {
+                        OutlinedTextField(
+                            value = wipeVaultPinInput,
+                            onValueChange = {
+                                wipeVaultPinInput = it
+                                wipeVaultPinError = null
+                            },
+                            label = { Text("Código / Contraseña maestra obligatoria") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("wipe_vault_pin_input")
+                        )
+                        wipeVaultPinError?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = kuro.danger)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !wipeVaultBusy && (!vaultConfigured || wipeVaultPinInput.isNotEmpty()),
+                    onClick = {
+                        scope.launch {
+                            wipeVaultBusy = true
+                            val chars = wipeVaultPinInput.toCharArray()
+                            val ok = onWipeVault(chars)
+                            chars.fill('\u0000')
+                            wipeVaultBusy = false
+                            if (ok) {
+                                wipeVaultPinInput = ""
+                                wipeVaultPinError = null
+                                showWipeVaultPinDialog = false
+                                showStorageVaultDetailsDialog = false
+                            } else {
+                                wipeVaultPinError = "Código incorrecto"
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
+                    modifier = Modifier.testTag("confirm_wipe_vault_btn")
+                ) { Text(if (wipeVaultBusy) "Eliminando..." else "Eliminar bóveda") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !wipeVaultBusy,
+                    onClick = {
+                        showWipeVaultPinDialog = false
+                        wipeVaultPinInput = ""
+                        wipeVaultPinError = null
+                    }
+                ) { Text("Cancelar", color = kuro.textSecondary) }
             }
         )
     }

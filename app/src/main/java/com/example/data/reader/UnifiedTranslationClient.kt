@@ -1581,13 +1581,18 @@ object UnifiedTranslationClient {
         return builder.build() to finalKey
     }
 
+    internal fun sanitizeGeminiModelId(modelId: String): String {
+        val clean = modelId.trim().removePrefix("models/").trim()
+        return if (clean.isBlank()) "gemini-2.5-flash" else clean
+    }
+
     internal fun shouldDisableGeminiThinking(modelId: String): Boolean {
-        val norm = modelId.trim().removePrefix("models/").lowercase(Locale.ROOT)
-        return norm.startsWith("gemini-2.5-flash") || norm.startsWith("gemini-3")
+        val norm = sanitizeGeminiModelId(modelId).lowercase(Locale.ROOT)
+        return norm.startsWith("gemini-2.5-flash")
     }
 
     internal fun geminiThinkingBudget(modelId: String): Int? {
-        val norm = modelId.trim().removePrefix("models/").lowercase(Locale.ROOT)
+        val norm = sanitizeGeminiModelId(modelId).lowercase(Locale.ROOT)
         return when {
             shouldDisableGeminiThinking(norm) -> 0
             norm.startsWith("gemini-2.5-pro") -> 128
@@ -1641,8 +1646,9 @@ object UnifiedTranslationClient {
         contextWindow: BookTranslationContext? = null,
         manageRetriesExternally: Boolean = false
     ): Result<Map<String, String>> {
-        val model = effectiveModelId(profile, modelOverride).removePrefix("models/").trim()
-        if (model.isEmpty()) {
+        val rawModel = effectiveModelId(profile, modelOverride).removePrefix("models/").trim()
+        var currentModel = sanitizeGeminiModelId(rawModel)
+        if (currentModel.isEmpty()) {
             return Result.failure(
                 TranslationFailureException(
                     category = TranslationErrorCategory.MISSING_MODEL_ID,
@@ -1662,13 +1668,6 @@ object UnifiedTranslationClient {
             )
         }
 
-        val (finalGeminiUrl, effectiveKey) = resolveGeminiEndpoint(
-            rawBaseUrl = profile.baseUrl,
-            modelId = model,
-            apiKey = cleanKey,
-            action = "generateContent"
-        )
-
         val (sysPrompt, userPrompt) = buildStructuredPrompts(
             sourceLang = sourceLang,
             targetLang = targetLang,
@@ -1678,8 +1677,9 @@ object UnifiedTranslationClient {
             contextWindow = contextWindow
         )
 
-        var thinkingBudget: Int? = geminiThinkingBudget(model)
+        var thinkingBudget: Int? = geminiThinkingBudget(currentModel)
         var useResponseSchema = true
+        var useResponseMimeType = true
 
         fun buildBody(): String {
             return JSONObject().apply {
@@ -1700,11 +1700,13 @@ object UnifiedTranslationClient {
                     "generationConfig",
                     JSONObject().apply {
                         put("temperature", profile.temperature.toDouble().coerceIn(0.0, 1.5))
-                        put("responseMimeType", "application/json")
+                        if (useResponseMimeType) {
+                            put("responseMimeType", "application/json")
+                        }
                         if (thinkingBudget != null) {
                             put("thinkingConfig", JSONObject().put("thinkingBudget", thinkingBudget))
                         }
-                        if (useResponseSchema) {
+                        if (useResponseSchema && useResponseMimeType) {
                             val itemSchema = JSONObject().apply {
                                 put("type", "OBJECT")
                                 put(
@@ -1741,8 +1743,14 @@ object UnifiedTranslationClient {
 
         var attempt = 0
         var compatFallbacks = 0
-        while (attempt < 4) {
+        while (attempt < 6) {
             attempt++
+            val (finalGeminiUrl, effectiveKey) = resolveGeminiEndpoint(
+                rawBaseUrl = profile.baseUrl,
+                modelId = currentModel,
+                apiKey = cleanKey,
+                action = "generateContent"
+            )
             val reqBuilder = Request.Builder()
                 .url(finalGeminiUrl)
                 .post(buildBody().toRequestBody(JSON_MEDIA))
@@ -1764,19 +1772,38 @@ object UnifiedTranslationClient {
                     val code = resp.code
                     val rawBody = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        if (code == 400 && compatFallbacks < 2) {
-                            if (thinkingBudget != null && rawBody.contains("thinking", ignoreCase = true)) {
+                        if (code == 400 && compatFallbacks < 4) {
+                            if (thinkingBudget != null) {
                                 thinkingBudget = null
                                 compatFallbacks++
                                 continue
                             }
-                            if (useResponseSchema && (rawBody.contains("responseSchema", ignoreCase = true) || rawBody.contains("schema", ignoreCase = true))) {
+                            if (useResponseSchema) {
                                 useResponseSchema = false
                                 compatFallbacks++
                                 continue
                             }
+                            if (useResponseMimeType) {
+                                useResponseMimeType = false
+                                compatFallbacks++
+                                continue
+                            }
+                            if (currentModel != "gemini-2.5-flash") {
+                                currentModel = "gemini-2.5-flash"
+                                thinkingBudget = null
+                                useResponseSchema = true
+                                useResponseMimeType = true
+                                compatFallbacks++
+                                continue
+                            }
+                        } else if (code == 404 && currentModel != "gemini-2.5-flash") {
+                            currentModel = "gemini-2.5-flash"
+                            thinkingBudget = null
+                            useResponseSchema = true
+                            useResponseMimeType = true
+                            continue
                         }
-                        val err = mapHttpErrorToException(code, resp.header("Retry-After"), rawBody, profile, model)
+                        val err = mapHttpErrorToException(code, resp.header("Retry-After"), rawBody, profile, currentModel)
                         if (!manageRetriesExternally && err.retryable && attempt < 2) {
                             val waitMs = err.suggestedRetryAfterMs.takeIf { it > 0 } ?: 1400L
                             delay(waitMs.coerceAtMost(8000L))
@@ -1789,12 +1816,12 @@ object UnifiedTranslationClient {
                         ?: return Result.failure(
                             TranslationFailureException(
                                 category = TranslationErrorCategory.EMPTY_RESPONSE,
-                                userMessageEs = "El modelo «$model» no devolvió texto traducido.",
+                                userMessageEs = "El modelo «$currentModel» no devolvió texto traducido.",
                                 retryable = true
                             )
                         )
                     val parsed = GeminiTranslationClient.parseTranslationJsonResponse(candidate, expectedIds)
-                    return validateParsedCompleteness(parsed, expectedIds, model)
+                    return validateParsedCompleteness(parsed, expectedIds, currentModel)
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t

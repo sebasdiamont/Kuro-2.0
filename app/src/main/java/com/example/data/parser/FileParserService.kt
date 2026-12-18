@@ -76,7 +76,8 @@ class ReaderDocumentSession(
     private val pdfFd: ParcelFileDescriptor? = null,
     private val folderImageFiles: List<File> = emptyList(),
     private val folderImageUris: List<Uri> = emptyList(),
-    private val tempCacheFile: File? = null
+    private val tempCacheFile: File? = null,
+    private val tempArchiveDir: File? = null
 ) {
     val totalPageCount: Int = when {
         pdfRenderer != null -> pdfRenderer.pageCount.coerceAtLeast(1)
@@ -93,10 +94,10 @@ class ReaderDocumentSession(
     private val inFlightLoads = ConcurrentHashMap<Int, CompletableDeferred<ReaderPageDecodeResult>>()
     private val aspectRatios = ConcurrentHashMap<Int, Float>()
 
-    // Byte-bounded LRU cache (~10% low-RAM, ~24% up to 192MB on high-RAM phones for smooth swipes & webtoon fling)
-    private val maxCacheKb: Int = ((Runtime.getRuntime().maxMemory() / 1024L) * (if (lowRam) 0.10 else 0.24))
+    // Byte-bounded LRU cache (~8% low-RAM, ~15% up to 96MB on high-RAM phones)
+    private val maxCacheKb: Int = ((Runtime.getRuntime().maxMemory() / 1024L) * (if (lowRam) 0.08 else 0.15))
         .toInt()
-        .coerceIn(8 * 1024, 192 * 1024)
+        .coerceIn(8 * 1024, 96 * 1024)
 
     private val pageCache = object : LruCache<Int, Bitmap>(maxCacheKb) {
         override fun sizeOf(key: Int, value: Bitmap): Int =
@@ -104,6 +105,16 @@ class ReaderDocumentSession(
 
         override fun entryRemoved(evicted: Boolean, key: Int?, oldValue: Bitmap?, newValue: Bitmap?) {
             // Do not forcefully recycle if Compose might still be drawing it on screen
+        }
+    }
+
+    private val unregisterTrim = com.example.data.system.KuroMemoryPressureRegistry.register {
+        trimMemory()
+    }
+
+    fun trimMemory() {
+        synchronized(cacheLock) {
+            pageCache.evictAll()
         }
     }
 
@@ -316,6 +327,7 @@ class ReaderDocumentSession(
     }
 
     fun close() {
+        unregisterTrim()
         inFlightLoads.values.forEach { it.cancel() }
         inFlightLoads.clear()
         aspectRatios.clear()
@@ -326,6 +338,7 @@ class ReaderDocumentSession(
         runCatching { pdfRenderer?.close() }
         runCatching { pdfFd?.close() }
         runCatching { tempCacheFile?.delete() }
+        runCatching { tempArchiveDir?.deleteRecursively() }
     }
 }
 
@@ -1089,7 +1102,8 @@ object FileParserService {
                         manga = manga,
                         context = context,
                         folderImageFiles = files,
-                        tempCacheFile = tempFile
+                        tempCacheFile = tempFile,
+                        tempArchiveDir = archDir
                     )
                 }
             }
@@ -1106,7 +1120,8 @@ object FileParserService {
                     manga = manga,
                     context = context,
                     folderImageFiles = files,
-                    tempCacheFile = tempFile
+                    tempCacheFile = tempFile,
+                    tempArchiveDir = archDir
                 )
             }
 

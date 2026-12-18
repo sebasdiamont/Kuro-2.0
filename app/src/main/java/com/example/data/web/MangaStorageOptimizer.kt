@@ -1,5 +1,6 @@
 package com.example.data.web
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -7,16 +8,18 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.StatFs
+import android.os.SystemClock
 import com.example.data.model.MangaItem
+import com.example.data.model.Series
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import com.example.data.parser.FileParserService
 import com.example.data.parser.UniversalFormatHelper
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -25,6 +28,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.Locale
+import java.util.TreeMap
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32
@@ -147,6 +151,61 @@ object MangaStorageOptimizer {
         return "$dir$base.$cleanExt"
     }
 
+    private fun recommendCompressionWorkers(context: Context?): Int {
+        val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
+        if (context == null) return cores.coerceIn(4, 6)
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        val hasMem = runCatching { am?.getMemoryInfo(memInfo); am != null }.getOrDefault(false)
+        val lowRam = runCatching { am?.isLowRamDevice == true }.getOrDefault(false) ||
+            (hasMem && memInfo.totalMem / (1024L * 1024L) <= 2800L)
+        return if (lowRam) cores.coerceIn(2, 3) else cores.coerceIn(4, 6)
+    }
+
+    private fun isLossyVp8Webp(bytes: ByteArray): Boolean {
+        if (bytes.size < 16) return false
+        return bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte() &&
+            bytes[12] == 'V'.code.toByte() &&
+            bytes[13] == 'P'.code.toByte() &&
+            bytes[14] == '8'.code.toByte() &&
+            bytes[15] == ' '.code.toByte()
+    }
+
+    private fun isAlreadyCompactLossyWebp(bytes: ByteArray, preset: MangaCompressionPreset): Boolean {
+        if (preset.isLossless || !isLossyVp8Webp(bytes)) return false
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts) }
+        val w = boundsOpts.outWidth
+        val h = boundsOpts.outHeight
+        if (w <= 0 || h <= 0 || w > WEBP_MAX_DIMENSION || h > WEBP_MAX_DIMENSION) return false
+        val bpp = bytes.size.toDouble() / (w.toLong() * h.toLong()).toDouble()
+        val thresholdBpp = if (preset == MangaCompressionPreset.BALANCED) 0.11 else 0.17
+        return bpp <= thresholdBpp
+    }
+
+    private class ProgressThrottle(
+        private val minIntervalMs: Long = 140L,
+        private val delegate: (Int, Int, String) -> Unit
+    ) {
+        @Volatile
+        private var lastEmitMs = 0L
+
+        fun emit(processed: Int, total: Int, detail: String, force: Boolean = false) {
+            val now = SystemClock.uptimeMillis()
+            if (force || processed <= 0 || processed >= total || (now - lastEmitMs) >= minIntervalMs) {
+                lastEmitMs = now
+                delegate(processed, total, detail)
+            }
+        }
+    }
+
     /**
      * Re-encodes an image to high-fidelity WebP (preserving 100% native pixel dimensions)
      * and ONLY keeps the new bytes when it meaningfully reduces size (>= 8% smaller).
@@ -158,7 +217,10 @@ object MangaStorageOptimizer {
         preset: MangaCompressionPreset
     ): OptimizedImageBytesResult {
         val normalizedExt = origExt.trimStart('.').lowercase(Locale.ROOT).ifBlank { "jpg" }
-        if (origBytes.size < MIN_COMPRESSIBLE_BYTES || isAnimatedOrGif(origBytes, normalizedExt)) {
+        if (origBytes.size < MIN_COMPRESSIBLE_BYTES ||
+            isAnimatedOrGif(origBytes, normalizedExt) ||
+            isAlreadyCompactLossyWebp(origBytes, preset)
+        ) {
             return OptimizedImageBytesResult(origBytes, normalizedExt, wasOptimized = false)
         }
 
@@ -253,7 +315,7 @@ object MangaStorageOptimizer {
             SupportedFormat.FOLDER -> {
                 val folder = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.isDirectory }
                 if (folder != null) {
-                    return@withContext optimizeInternalFolder(manga, folder, preset, onProgress)
+                    return@withContext optimizeInternalFolder(context, manga, folder, preset, onProgress)
                 }
                 val treeUriStr = manga.fileUri ?: throw IllegalStateException("Carpeta original no accesible.")
                 val copied = FileParserService.importImageFolderFromTreeUri(context, Uri.parse(treeUriStr), StorageType.INTERNAL)
@@ -264,7 +326,7 @@ object MangaStorageOptimizer {
                     fileUri = null,
                     isAvailable = true
                 )
-                return@withContext optimizeInternalFolder(merged, destFolder, preset, onProgress)
+                return@withContext optimizeInternalFolder(context, merged, destFolder, preset, onProgress)
             }
 
             SupportedFormat.IMAGE -> {
@@ -385,6 +447,7 @@ object MangaStorageOptimizer {
     }
 
     private suspend fun optimizeInternalFolder(
+        context: Context,
         manga: MangaItem,
         rootDir: File,
         preset: MangaCompressionPreset,
@@ -399,50 +462,68 @@ object MangaStorageOptimizer {
         val processedCount = AtomicInteger(0)
         val reencodedCount = AtomicInteger(0)
         val keptCount = AtomicInteger(0)
+        val nextIndex = AtomicInteger(0)
+        val workers = recommendCompressionWorkers(context).coerceAtMost(total)
+        val progressThrottle = ProgressThrottle(delegate = onProgress)
+        progressThrottle.emit(0, total, "Optimizando $total páginas ($workers hilos)...", force = true)
 
         coroutineScope {
-            imageFiles.map { imgFile ->
-                async(Dispatchers.IO) {
-                    coroutineContext.ensureActive()
-                    val origBytes = runCatching { imgFile.readBytes() }.getOrNull()
-                    if (origBytes == null || origBytes.isEmpty()) {
-                        keptCount.incrementAndGet()
-                        val current = processedCount.incrementAndGet()
-                        onProgress(current, total, "Optimizando página $current/$total...")
-                        return@async
-                    }
-                    val origExt = imgFile.extension.ifBlank { "jpg" }
-                    val res = optimizeImageBytes(origBytes, origExt, preset)
-                    if (res.wasOptimized) {
-                        val targetFile = File(imgFile.parentFile, "${imgFile.nameWithoutExtension}.${res.ext}")
-                        val tmp = File(imgFile.parentFile, "${targetFile.name}.${System.nanoTime()}.tmp")
-                        val wroteOk = runCatching {
-                            FileOutputStream(tmp).use { it.write(res.bytes) }
-                            tmp.length() > 0L
-                        }.getOrDefault(false)
-                        if (wroteOk) {
-                            if (targetFile.absolutePath == imgFile.absolutePath) {
-                                imgFile.delete()
+            List(workers) {
+                launch(Dispatchers.Default) {
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val idx = nextIndex.getAndIncrement()
+                        if (idx >= total) break
+                        val imgFile = imageFiles[idx]
+                        val origBytes = withContext(Dispatchers.IO) {
+                            runCatching { imgFile.readBytes() }.getOrNull()
+                        }
+                        if (origBytes == null || origBytes.isEmpty()) {
+                            keptCount.incrementAndGet()
+                            val current = processedCount.incrementAndGet()
+                            progressThrottle.emit(current, total, "Optimizando página $current/$total...")
+                            continue
+                        }
+                        val origExt = imgFile.extension.ifBlank { "jpg" }
+                        val res = optimizeImageBytes(origBytes, origExt, preset)
+                        if (res.wasOptimized) {
+                            val targetFile = File(imgFile.parentFile, "${imgFile.nameWithoutExtension}.${res.ext}")
+                            val wroteOk = withContext(Dispatchers.IO) {
+                                val tmp = File(imgFile.parentFile, "${targetFile.name}.${System.nanoTime()}.tmp")
+                                val ok = runCatching {
+                                    FileOutputStream(tmp).use { it.write(res.bytes) }
+                                    tmp.length() > 0L
+                                }.getOrDefault(false)
+                                if (ok) {
+                                    if (targetFile.absolutePath == imgFile.absolutePath) {
+                                        imgFile.delete()
+                                    }
+                                    if (!tmp.renameTo(targetFile)) {
+                                        tmp.copyTo(targetFile, overwrite = true)
+                                        tmp.delete()
+                                    }
+                                    if (targetFile.absolutePath != imgFile.absolutePath && imgFile.exists()) {
+                                        imgFile.delete()
+                                    }
+                                    true
+                                } else {
+                                    tmp.delete()
+                                    false
+                                }
                             }
-                            if (!tmp.renameTo(targetFile)) {
-                                tmp.copyTo(targetFile, overwrite = true)
-                                tmp.delete()
+                            if (wroteOk) {
+                                reencodedCount.incrementAndGet()
+                            } else {
+                                keptCount.incrementAndGet()
                             }
-                            if (targetFile.absolutePath != imgFile.absolutePath && imgFile.exists()) {
-                                imgFile.delete()
-                            }
-                            reencodedCount.incrementAndGet()
                         } else {
-                            tmp.delete()
                             keptCount.incrementAndGet()
                         }
-                    } else {
-                        keptCount.incrementAndGet()
+                        val current = processedCount.incrementAndGet()
+                        progressThrottle.emit(current, total, "Optimizando página $current/$total (${reencodedCount.get()} WebP)...")
                     }
-                    val current = processedCount.incrementAndGet()
-                    onProgress(current, total, "Optimizando página $current/$total (${reencodedCount.get()} WebP)...")
                 }
-            }.awaitAll()
+            }.forEach { it.join() }
         }
 
         val newBytesTotal = FileParserService.directoryByteSize(rootDir)
@@ -456,6 +537,23 @@ object MangaStorageOptimizer {
             skippedAlreadyOptimal = reencodedCount.get() == 0
         )
     }
+
+    private class RawZipWork(
+        val index: Int,
+        val entryName: String,
+        val rawBytes: ByteArray,
+        val isImage: Boolean
+    )
+
+    private class EncodedZipWork(
+        val index: Int,
+        val targetName: String,
+        val bytes: ByteArray,
+        val storeUncompressed: Boolean,
+        val crc: Long,
+        val isImage: Boolean,
+        val wasOptimized: Boolean
+    )
 
     private suspend fun optimizeZipArchive(
         context: Context,
@@ -485,51 +583,142 @@ object MangaStorageOptimizer {
         val tempOutFile = File(filesDir, "${finalDestFile.name}.opt_${System.nanoTime()}.tmp")
 
         var totalImagePages = 0
-        var processedImages = 0
-        var reencoded = 0
-        var kept = 0
+        val processedImages = AtomicInteger(0)
+        val reencoded = AtomicInteger(0)
+        val kept = AtomicInteger(0)
         val seenNames = HashSet<String>()
+        val workers = recommendCompressionWorkers(context)
+        val progressThrottle = ProgressThrottle(delegate = onProgress)
 
         try {
             ZipFile(sourceZipFile).use { zf ->
                 val allEntries = zf.entries().asSequence().filter { !it.isDirectory }.toList()
-                val imageEntries = allEntries.filter { UniversalFormatHelper.isSupportedImageFilename(it.name) }
-                totalImagePages = imageEntries.size
+                totalImagePages = allEntries.count { UniversalFormatHelper.isSupportedImageFilename(it.name) }
                 if (totalImagePages == 0) {
                     throw IllegalStateException("No se encontraron imágenes dentro del archivo.")
                 }
 
-                onProgress(0, totalImagePages, "Analizando ${totalImagePages} páginas...")
+                progressThrottle.emit(0, totalImagePages, "Optimizando $totalImagePages páginas ($workers hilos)...", force = true)
 
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOutFile), 512 * 1024)).use { zos ->
-                    for (entry in allEntries) {
-                        coroutineContext.ensureActive()
-                        val rawBytes = zf.getInputStream(entry).use { it.readBytes() }
-                        val isImage = UniversalFormatHelper.isSupportedImageFilename(entry.name)
-                        if (!isImage) {
-                            val uniqueName = deduplicateEntryName(entry.name, seenNames)
-                            writeZipEntry(zos, uniqueName, rawBytes, storeUncompressed = false)
-                            continue
+                val rawChannel = Channel<RawZipWork>(capacity = workers * 2)
+                val encodedChannel = Channel<EncodedZipWork>(capacity = workers * 2)
+
+                coroutineScope {
+                    val producerJob = launch(Dispatchers.IO) {
+                        try {
+                            allEntries.forEachIndexed { index, entry ->
+                                ensureActive()
+                                val rawBytes = zf.getInputStream(entry).use { it.readBytes() }
+                                val isImage = UniversalFormatHelper.isSupportedImageFilename(entry.name)
+                                rawChannel.send(RawZipWork(index, entry.name, rawBytes, isImage))
+                            }
+                        } finally {
+                            rawChannel.close()
                         }
-
-                        val origExt = entry.name.substringAfterLast('.', "jpg")
-                        val opt = optimizeImageBytes(rawBytes, origExt, preset)
-                        if (opt.wasOptimized) reencoded++ else kept++
-                        processedImages++
-
-                        val targetName = deduplicateEntryName(
-                            if (opt.wasOptimized) remapZipEntryExtension(entry.name, opt.ext) else entry.name,
-                            seenNames
-                        )
-                        val alreadyCompressed = opt.ext.lowercase(Locale.ROOT) in setOf("webp", "jpg", "jpeg", "avif", "heic", "heif")
-                        writeZipEntry(zos, targetName, opt.bytes, storeUncompressed = alreadyCompressed)
-
-                        onProgress(
-                            processedImages,
-                            totalImagePages,
-                            "Optimizando página $processedImages/$totalImagePages (${reencoded} WebP)..."
-                        )
                     }
+
+                    val workerJobs = List(workers) {
+                        launch(Dispatchers.Default) {
+                            for (work in rawChannel) {
+                                ensureActive()
+                                if (!work.isImage) {
+                                    encodedChannel.send(
+                                        EncodedZipWork(
+                                            index = work.index,
+                                            targetName = work.entryName,
+                                            bytes = work.rawBytes,
+                                            storeUncompressed = false,
+                                            crc = 0L,
+                                            isImage = false,
+                                            wasOptimized = false
+                                        )
+                                    )
+                                    continue
+                                }
+                                val origExt = work.entryName.substringAfterLast('.', "jpg")
+                                val opt = optimizeImageBytes(work.rawBytes, origExt, preset)
+                                val rawTargetName = if (opt.wasOptimized) {
+                                    remapZipEntryExtension(work.entryName, opt.ext)
+                                } else {
+                                    work.entryName
+                                }
+                                val alreadyCompressed = opt.ext.lowercase(Locale.ROOT) in setOf("webp", "jpg", "jpeg", "avif", "heic", "heif")
+                                val crcValue = if (alreadyCompressed) CRC32().apply { update(opt.bytes) }.value else 0L
+                                encodedChannel.send(
+                                    EncodedZipWork(
+                                        index = work.index,
+                                        targetName = rawTargetName,
+                                        bytes = opt.bytes,
+                                        storeUncompressed = alreadyCompressed,
+                                        crc = crcValue,
+                                        isImage = true,
+                                        wasOptimized = opt.wasOptimized
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    val closerJob = launch(Dispatchers.Default) {
+                        producerJob.join()
+                        workerJobs.forEach { it.join() }
+                        encodedChannel.close()
+                    }
+
+                    withContext(Dispatchers.IO) {
+                        ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOutFile), 512 * 1024)).use { zos ->
+                            zos.setLevel(1)
+                            val pending = TreeMap<Int, EncodedZipWork>()
+                            var nextWriteIdx = 0
+                            for (done in encodedChannel) {
+                                ensureActive()
+                                pending[done.index] = done
+                                while (true) {
+                                    val ready = pending.remove(nextWriteIdx) ?: break
+                                    nextWriteIdx++
+                                    val uniqueName = deduplicateEntryName(ready.targetName, seenNames)
+                                    writeZipEntryPrecomputed(
+                                        zos = zos,
+                                        entryName = uniqueName,
+                                        bytes = ready.bytes,
+                                        storeUncompressed = ready.storeUncompressed,
+                                        precomputedCrc = ready.crc
+                                    )
+                                    if (ready.isImage) {
+                                        if (ready.wasOptimized) reencoded.incrementAndGet() else kept.incrementAndGet()
+                                        val p = processedImages.incrementAndGet()
+                                        progressThrottle.emit(
+                                            p,
+                                            totalImagePages,
+                                            "Optimizando página $p/$totalImagePages (${reencoded.get()} WebP)..."
+                                        )
+                                    }
+                                }
+                            }
+                            while (pending.isNotEmpty()) {
+                                val firstKey = pending.firstKey()
+                                val ready = pending.remove(firstKey) ?: break
+                                val uniqueName = deduplicateEntryName(ready.targetName, seenNames)
+                                writeZipEntryPrecomputed(
+                                    zos = zos,
+                                    entryName = uniqueName,
+                                    bytes = ready.bytes,
+                                    storeUncompressed = ready.storeUncompressed,
+                                    precomputedCrc = ready.crc
+                                )
+                                if (ready.isImage) {
+                                    if (ready.wasOptimized) reencoded.incrementAndGet() else kept.incrementAndGet()
+                                    val p = processedImages.incrementAndGet()
+                                    progressThrottle.emit(
+                                        p,
+                                        totalImagePages,
+                                        "Optimizando página $p/$totalImagePages (${reencoded.get()} WebP)..."
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    closerJob.join()
                 }
             }
 
@@ -552,8 +741,8 @@ object MangaStorageOptimizer {
                     originalBytes = origSize,
                     optimizedBytes = origSize,
                     totalPagesProcessed = totalImagePages,
-                    pagesReencoded = reencoded,
-                    pagesKeptOriginal = kept,
+                    pagesReencoded = reencoded.get(),
+                    pagesKeptOriginal = kept.get(),
                     skippedAlreadyOptimal = true
                 )
             }
@@ -606,8 +795,8 @@ object MangaStorageOptimizer {
                 originalBytes = origSize,
                 optimizedBytes = finalDestFile.length(),
                 totalPagesProcessed = totalImagePages,
-                pagesReencoded = reencoded,
-                pagesKeptOriginal = kept
+                pagesReencoded = reencoded.get(),
+                pagesKeptOriginal = kept.get()
             )
         } finally {
             if (tempOutFile.exists()) runCatching { tempOutFile.delete() }
@@ -630,10 +819,14 @@ object MangaStorageOptimizer {
         val destCbz = File(filesDir, "${manga.id}_${safeBase}.cbz")
         val tempOutFile = File(filesDir, "${destCbz.name}.opt_${System.nanoTime()}.tmp")
 
-        var reencoded = 0
-        var kept = 0
+        val reencoded = AtomicInteger(0)
+        val kept = AtomicInteger(0)
+        val processedCount = AtomicInteger(0)
+        val workers = recommendCompressionWorkers(context)
+        val progressThrottle = ProgressThrottle(delegate = onProgress)
+
         try {
-            onProgress(0, manga.pageCount.coerceAtLeast(1), "Extrayendo páginas de ${manga.format.displayLabel}...")
+            progressThrottle.emit(0, manga.pageCount.coerceAtLeast(1), "Extrayendo páginas de ${manga.format.displayLabel}...", force = true)
             val extracted = UniversalFormatHelper.extractArchiveImagesToDir(
                 archiveFile = sourceArchiveFile,
                 format = manga.format,
@@ -641,19 +834,83 @@ object MangaStorageOptimizer {
                 filename = manga.originalFilename
             )
             val total = extracted.size
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOutFile), 512 * 1024)).use { zos ->
-                extracted.forEachIndexed { idx, imgFile ->
-                    coroutineContext.ensureActive()
-                    val origBytes = imgFile.readBytes()
-                    val origExt = imgFile.extension.ifBlank { "jpg" }
-                    val opt = optimizeImageBytes(origBytes, origExt, preset)
-                    if (opt.wasOptimized) reencoded++ else kept++
-                    val entryName = String.format(Locale.US, "%04d.%s", idx + 1, opt.ext)
-                    val alreadyCompressed = opt.ext.lowercase(Locale.ROOT) in setOf("webp", "jpg", "jpeg", "avif", "heic", "heif")
-                    writeZipEntry(zos, entryName, opt.bytes, storeUncompressed = alreadyCompressed)
-                    runCatching { imgFile.delete() }
-                    onProgress(idx + 1, total, "Optimizando página ${idx + 1}/$total (${reencoded} WebP)...")
+            val workerCount = workers.coerceAtMost(total.coerceAtLeast(1))
+            val nextIdx = AtomicInteger(0)
+            val encodedChannel = Channel<EncodedZipWork>(capacity = workerCount * 2)
+
+            coroutineScope {
+                val workerJobs = List(workerCount) {
+                    launch(Dispatchers.Default) {
+                        while (true) {
+                            ensureActive()
+                            val idx = nextIdx.getAndIncrement()
+                            if (idx >= total) break
+                            val imgFile = extracted[idx]
+                            val origBytes = withContext(Dispatchers.IO) { imgFile.readBytes() }
+                            val origExt = imgFile.extension.ifBlank { "jpg" }
+                            val opt = optimizeImageBytes(origBytes, origExt, preset)
+                            withContext(Dispatchers.IO) { runCatching { imgFile.delete() } }
+                            val entryName = String.format(Locale.US, "%04d.%s", idx + 1, opt.ext)
+                            val alreadyCompressed = opt.ext.lowercase(Locale.ROOT) in setOf("webp", "jpg", "jpeg", "avif", "heic", "heif")
+                            val crcVal = if (alreadyCompressed) CRC32().apply { update(opt.bytes) }.value else 0L
+                            encodedChannel.send(
+                                EncodedZipWork(
+                                    index = idx,
+                                    targetName = entryName,
+                                    bytes = opt.bytes,
+                                    storeUncompressed = alreadyCompressed,
+                                    crc = crcVal,
+                                    isImage = true,
+                                    wasOptimized = opt.wasOptimized
+                                )
+                            )
+                        }
+                    }
                 }
+                val closerJob = launch(Dispatchers.Default) {
+                    workerJobs.forEach { it.join() }
+                    encodedChannel.close()
+                }
+                withContext(Dispatchers.IO) {
+                    ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOutFile), 512 * 1024)).use { zos ->
+                        zos.setLevel(1)
+                        val pending = TreeMap<Int, EncodedZipWork>()
+                        var nextWriteIdx = 0
+                        for (done in encodedChannel) {
+                            ensureActive()
+                            pending[done.index] = done
+                            while (true) {
+                                val ready = pending.remove(nextWriteIdx) ?: break
+                                nextWriteIdx++
+                                writeZipEntryPrecomputed(
+                                    zos = zos,
+                                    entryName = ready.targetName,
+                                    bytes = ready.bytes,
+                                    storeUncompressed = ready.storeUncompressed,
+                                    precomputedCrc = ready.crc
+                                )
+                                if (ready.wasOptimized) reencoded.incrementAndGet() else kept.incrementAndGet()
+                                val p = processedCount.incrementAndGet()
+                                progressThrottle.emit(p, total, "Optimizando página $p/$total (${reencoded.get()} WebP)...")
+                            }
+                        }
+                        while (pending.isNotEmpty()) {
+                            val firstKey = pending.firstKey()
+                            val ready = pending.remove(firstKey) ?: break
+                            writeZipEntryPrecomputed(
+                                zos = zos,
+                                entryName = ready.targetName,
+                                bytes = ready.bytes,
+                                storeUncompressed = ready.storeUncompressed,
+                                precomputedCrc = ready.crc
+                            )
+                            if (ready.wasOptimized) reencoded.incrementAndGet() else kept.incrementAndGet()
+                            val p = processedCount.incrementAndGet()
+                            progressThrottle.emit(p, total, "Optimizando página $p/$total (${reencoded.get()} WebP)...")
+                        }
+                    }
+                }
+                closerJob.join()
             }
 
             val validatedCount = runCatching {
@@ -688,8 +945,8 @@ object MangaStorageOptimizer {
                 originalBytes = origSize,
                 optimizedBytes = destCbz.length(),
                 totalPagesProcessed = total,
-                pagesReencoded = reencoded,
-                pagesKeptOriginal = kept
+                pagesReencoded = reencoded.get(),
+                pagesKeptOriginal = kept.get()
             )
         } finally {
             if (tempOutFile.exists()) runCatching { tempOutFile.delete() }
@@ -711,15 +968,16 @@ object MangaStorageOptimizer {
         }
     }
 
-    private fun writeZipEntry(
+    private fun writeZipEntryPrecomputed(
         zos: ZipOutputStream,
         entryName: String,
         bytes: ByteArray,
-        storeUncompressed: Boolean
+        storeUncompressed: Boolean,
+        precomputedCrc: Long
     ) {
         val entry = ZipEntry(entryName)
         if (storeUncompressed) {
-            val crc = CRC32().apply { update(bytes) }.value
+            val crc = if (precomputedCrc != 0L || bytes.isEmpty()) precomputedCrc else CRC32().apply { update(bytes) }.value
             entry.method = ZipEntry.STORED
             entry.size = bytes.size.toLong()
             entry.compressedSize = bytes.size.toLong()
@@ -732,18 +990,89 @@ object MangaStorageOptimizer {
         zos.closeEntry()
     }
 
+    private fun isCleanableCacheEntry(name: String, protectedMangaIds: Set<String>): Boolean {
+        if (name == "coil_image_cache" ||
+            name == "image_cache" ||
+            name == "coil3_disk_cache" ||
+            name == "kuro_direct_extract" ||
+            name == "kuro_web_chunks" ||
+            name == "kuro_web_downloads" ||
+            name == "kuro_converted_epub" ||
+            name == "kuro_favicons" ||
+            name == "kuro_litertlm_cache" ||
+            name == "kuro_aichat_litertlm_cache" ||
+            name == "doc_translate_portal" ||
+            name == "kuro_web_translator" ||
+            name == "doc_translate_src" ||
+            name == "portal_raw_captures" ||
+            name == "vault_restore_stage" ||
+            name == "kuro_vault_open" ||
+            name == "editor_filmstrip" ||
+            name == "editor_thumbs" ||
+            name == "WebView"
+        ) return true
+
+        if (name.startsWith("kuro_archive_")) {
+            val mId = name.removePrefix("kuro_archive_")
+            return mId !in protectedMangaIds
+        }
+        if (name.startsWith("epub_") && !name.startsWith("epub_tmp_")) {
+            val mId = name.removePrefix("epub_")
+            return mId !in protectedMangaIds
+        }
+
+        return name.startsWith("probe_arch_") ||
+            name.startsWith("parse_") ||
+            name.startsWith("kuro_local_stage_") ||
+            name.startsWith("opt_arch_") ||
+            name.startsWith("opt_ref_") ||
+            name.startsWith("epub_tmp_") ||
+            name.startsWith("conv_src_") ||
+            name.startsWith("lang_probe_") ||
+            name.startsWith("kuro_tmp_") ||
+            name.startsWith("web_extract_") ||
+            name.startsWith("img_stage_") ||
+            name.startsWith("portal_http_") ||
+            (name.startsWith("read_") && name.endsWith(".tmp")) ||
+            name.endsWith(".tmp") ||
+            name.endsWith(".part")
+    }
+
+    private fun webViewHttpCacheDirs(context: Context): List<File> {
+        val dataRoot = context.filesDir.parentFile ?: return emptyList()
+        val webViewRoot = File(dataRoot, "app_webview")
+        if (!webViewRoot.exists()) return emptyList()
+        return listOf(
+            File(webViewRoot, "Cache"),
+            File(webViewRoot, "Default/Cache"),
+            File(webViewRoot, "Default/Code Cache"),
+            File(webViewRoot, "Default/Service Worker/CacheStorage")
+        ).filter { it.exists() }
+    }
+
     /**
      * Measures residual staging folders (e.g. `filesDir/Manga/` leftover after CBZ creation),
-     * unreferenced `kuro_folders/` directories, `.tmp` staging archives, and extract/decode caches.
+     * unreferenced `kuro_folders/` / `kuro_files/` / `kuro_covers/` orphans, `.tmp` staging archives,
+     * extracted archive folders (`kuro_archive_*`), and app/WebView/Coil caches.
      */
     fun estimateResidualStorageBytes(
         context: Context,
         activeMangas: List<MangaItem>,
-        activeTasks: List<BackgroundBookTask>
+        activeTasks: List<BackgroundBookTask>,
+        activeSeries: List<Series> = emptyList(),
+        protectedMangaIds: Set<String> = emptySet()
     ): Long {
         val referencedPaths = activeMangas.mapNotNull { m ->
             m.internalFilePath?.takeIf { it.isNotBlank() }?.let { runCatching { File(it).canonicalPath }.getOrNull() }
         }.toSet()
+        val referencedCoverPaths = buildSet {
+            activeMangas.mapNotNullTo(this) { m ->
+                m.coverPath.takeIf { it.isNotBlank() }?.let { runCatching { File(it).canonicalPath }.getOrNull() }
+            }
+            activeSeries.mapNotNullTo(this) { s ->
+                s.coverPath?.takeIf { it.isNotBlank() }?.let { runCatching { File(it).canonicalPath }.getOrNull() }
+            }
+        }
         val liveTaskPaths = activeTasks
             .filter {
                 it.status == BackgroundTaskStatus.RUNNING ||
@@ -752,6 +1081,7 @@ object MangaStorageOptimizer {
             }
             .mapNotNull { it.mangaOutputRootPath?.let { p -> runCatching { File(p).canonicalPath }.getOrNull() } }
             .toSet()
+        val recentCutoff = System.currentTimeMillis() - 5L * 60L * 1000L
 
         var totalBytes = 0L
 
@@ -769,7 +1099,7 @@ object MangaStorageOptimizer {
         if (kuroFolders.exists() && kuroFolders.isDirectory) {
             kuroFolders.listFiles()?.forEach { child ->
                 val cp = runCatching { child.canonicalPath }.getOrNull() ?: child.absolutePath
-                if (cp !in referencedPaths) {
+                if (cp !in referencedPaths && cp !in liveTaskPaths) {
                     totalBytes += FileParserService.directoryByteSize(child)
                 }
             }
@@ -778,8 +1108,21 @@ object MangaStorageOptimizer {
         val kuroFiles = File(context.filesDir, "kuro_files")
         if (kuroFiles.exists() && kuroFiles.isDirectory) {
             kuroFiles.listFiles()?.forEach { f ->
-                if (f.isFile && (f.name.contains(".tmp") || f.name.contains(".bak_"))) {
-                    totalBytes += f.length()
+                val cp = runCatching { f.canonicalPath }.getOrNull() ?: f.absolutePath
+                val isTempFile = f.isFile && (f.name.contains(".tmp") || f.name.contains(".bak_") || f.name.endsWith(".part"))
+                val isOrphanFile = cp !in referencedPaths && cp !in liveTaskPaths && liveTaskPaths.isEmpty() && f.lastModified() < recentCutoff
+                if (isTempFile || isOrphanFile) {
+                    totalBytes += FileParserService.directoryByteSize(f)
+                }
+            }
+        }
+
+        val kuroCovers = File(context.filesDir, "kuro_covers")
+        if (kuroCovers.exists() && kuroCovers.isDirectory) {
+            kuroCovers.listFiles()?.forEach { f ->
+                val cp = runCatching { f.canonicalPath }.getOrNull() ?: f.absolutePath
+                if (cp !in referencedCoverPaths && liveTaskPaths.isEmpty() && f.lastModified() < recentCutoff) {
+                    totalBytes += FileParserService.directoryByteSize(f)
                 }
             }
         }
@@ -794,35 +1137,52 @@ object MangaStorageOptimizer {
             totalBytes += FileParserService.directoryByteSize(epubCache)
         }
 
+        val videoStaging = File(context.filesDir, "kuro_videos/staging")
+        if (videoStaging.exists() && videoStaging.lastModified() < recentCutoff) {
+            totalBytes += FileParserService.directoryByteSize(videoStaging)
+        }
+
+        val musicStaging = File(context.filesDir, "kuro_music/staging")
+        if (musicStaging.exists() && musicStaging.lastModified() < recentCutoff) {
+            totalBytes += FileParserService.directoryByteSize(musicStaging)
+        }
+
         context.cacheDir?.listFiles()?.forEach { entry ->
-            val n = entry.name
-            if (n.startsWith("probe_arch_") ||
-                n.startsWith("parse_") ||
-                n.startsWith("kuro_local_stage_") ||
-                n.startsWith("opt_arch_") ||
-                n.startsWith("opt_ref_") ||
-                n == "image_cache" ||
-                n == "coil3_disk_cache"
-            ) {
+            if (isCleanableCacheEntry(entry.name, protectedMangaIds)) {
                 totalBytes += FileParserService.directoryByteSize(entry)
             }
+        }
+
+        webViewHttpCacheDirs(context).forEach { wvCache ->
+            totalBytes += FileParserService.directoryByteSize(wvCache)
         }
 
         return totalBytes
     }
 
     /**
-     * Safely removes ONLY unreferenced staging directories and temp caches.
-     * Never deletes active/paused download folders or files referenced by any library item.
+     * Safely removes ONLY unreferenced staging directories, orphaned library/cover remnants,
+     * and app/WebView/extraction caches. Never deletes active/paused download folders or files
+     * referenced by any library item, downloaded music/video, AI models, or the Private Vault.
      */
     fun cleanOrphanTempAndStagingStorage(
         context: Context,
         activeMangas: List<MangaItem>,
-        activeTasks: List<BackgroundBookTask>
+        activeTasks: List<BackgroundBookTask>,
+        activeSeries: List<Series> = emptyList(),
+        protectedMangaIds: Set<String> = emptySet()
     ): StorageCleanupReport {
         val referencedPaths = activeMangas.mapNotNull { m ->
             m.internalFilePath?.takeIf { it.isNotBlank() }?.let { runCatching { File(it).canonicalPath }.getOrNull() }
         }.toSet()
+        val referencedCoverPaths = buildSet {
+            activeMangas.mapNotNullTo(this) { m ->
+                m.coverPath.takeIf { it.isNotBlank() }?.let { runCatching { File(it).canonicalPath }.getOrNull() }
+            }
+            activeSeries.mapNotNullTo(this) { s ->
+                s.coverPath?.takeIf { it.isNotBlank() }?.let { runCatching { File(it).canonicalPath }.getOrNull() }
+            }
+        }
         val liveTaskPaths = activeTasks
             .filter {
                 it.status == BackgroundTaskStatus.RUNNING ||
@@ -831,6 +1191,7 @@ object MangaStorageOptimizer {
             }
             .mapNotNull { it.mangaOutputRootPath?.let { p -> runCatching { File(p).canonicalPath }.getOrNull() } }
             .toSet()
+        val recentCutoff = System.currentTimeMillis() - 5L * 60L * 1000L
 
         var mangaDirsDeleted = 0
         var folderDirsDeleted = 0
@@ -855,7 +1216,7 @@ object MangaStorageOptimizer {
         if (kuroFolders.exists() && kuroFolders.isDirectory) {
             kuroFolders.listFiles()?.forEach { child ->
                 val cp = runCatching { child.canonicalPath }.getOrNull() ?: child.absolutePath
-                if (cp !in referencedPaths) {
+                if (cp !in referencedPaths && cp !in liveTaskPaths) {
                     val size = FileParserService.directoryByteSize(child)
                     if (runCatching { child.deleteRecursively() }.getOrDefault(false)) {
                         folderDirsDeleted++
@@ -868,9 +1229,26 @@ object MangaStorageOptimizer {
         val kuroFiles = File(context.filesDir, "kuro_files")
         if (kuroFiles.exists() && kuroFiles.isDirectory) {
             kuroFiles.listFiles()?.forEach { f ->
-                if (f.isFile && (f.name.contains(".tmp") || f.name.contains(".bak_"))) {
-                    val size = f.length()
-                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                val cp = runCatching { f.canonicalPath }.getOrNull() ?: f.absolutePath
+                val isTempFile = f.isFile && (f.name.contains(".tmp") || f.name.contains(".bak_") || f.name.endsWith(".part"))
+                val isOrphanFile = cp !in referencedPaths && cp !in liveTaskPaths && liveTaskPaths.isEmpty() && f.lastModified() < recentCutoff
+                if (isTempFile || isOrphanFile) {
+                    val size = FileParserService.directoryByteSize(f)
+                    if (runCatching { f.deleteRecursively() }.getOrDefault(false)) {
+                        tempDeleted++
+                        bytesFreed += size
+                    }
+                }
+            }
+        }
+
+        val kuroCovers = File(context.filesDir, "kuro_covers")
+        if (kuroCovers.exists() && kuroCovers.isDirectory) {
+            kuroCovers.listFiles()?.forEach { f ->
+                val cp = runCatching { f.canonicalPath }.getOrNull() ?: f.absolutePath
+                if (cp !in referencedCoverPaths && liveTaskPaths.isEmpty() && f.lastModified() < recentCutoff) {
+                    val size = FileParserService.directoryByteSize(f)
+                    if (runCatching { f.deleteRecursively() }.getOrDefault(false)) {
                         tempDeleted++
                         bytesFreed += size
                     }
@@ -896,21 +1274,41 @@ object MangaStorageOptimizer {
             }
         }
 
+        val videoStaging = File(context.filesDir, "kuro_videos/staging")
+        if (videoStaging.exists() && videoStaging.lastModified() < recentCutoff) {
+            val size = FileParserService.directoryByteSize(videoStaging)
+            videoStaging.listFiles()?.forEach { f -> runCatching { f.deleteRecursively() } }
+            if (size > 0L) {
+                tempDeleted++
+                bytesFreed += size
+            }
+        }
+
+        val musicStaging = File(context.filesDir, "kuro_music/staging")
+        if (musicStaging.exists() && musicStaging.lastModified() < recentCutoff) {
+            val size = FileParserService.directoryByteSize(musicStaging)
+            musicStaging.listFiles()?.forEach { f -> runCatching { f.deleteRecursively() } }
+            if (size > 0L) {
+                tempDeleted++
+                bytesFreed += size
+            }
+        }
+
         context.cacheDir?.listFiles()?.forEach { entry ->
-            val n = entry.name
-            if (n.startsWith("probe_arch_") ||
-                n.startsWith("parse_") ||
-                n.startsWith("kuro_local_stage_") ||
-                n.startsWith("opt_arch_") ||
-                n.startsWith("opt_ref_") ||
-                n == "image_cache" ||
-                n == "coil3_disk_cache"
-            ) {
+            if (isCleanableCacheEntry(entry.name, protectedMangaIds)) {
                 val size = FileParserService.directoryByteSize(entry)
                 if (runCatching { entry.deleteRecursively() }.getOrDefault(false)) {
                     tempDeleted++
                     bytesFreed += size
                 }
+            }
+        }
+
+        webViewHttpCacheDirs(context).forEach { wvCache ->
+            val size = FileParserService.directoryByteSize(wvCache)
+            if (runCatching { wvCache.deleteRecursively() }.getOrDefault(false)) {
+                tempDeleted++
+                bytesFreed += size
             }
         }
 

@@ -607,6 +607,11 @@ fun MangaPageTranslationOverlay(
             // LAYER 1: Erase/blend original text cleanly FIRST so NO background patch ever covers rendered text
             renderItems.forEach { item ->
                 val shapeCorner = if (item.block.regionType == MangaTextRegionType.NARRATION_BOX) 4.dp else 10.dp
+                val effectiveRotationDeg = if (item.block.regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) {
+                    item.block.rotationDeg
+                } else {
+                    0f
+                }
 
                 if (isSolidBox) {
                     val cleanBg = item.baseBg.copy(alpha = effectiveBgAlpha)
@@ -624,7 +629,7 @@ fun MangaPageTranslationOverlay(
                                     width = with(density) { item.cleanRect.width.toDp() },
                                     height = with(density) { item.cleanRect.height.toDp() }
                                 )
-                                .graphicsLayer { rotationZ = item.block.rotationDeg }
+                                .graphicsLayer { rotationZ = effectiveRotationDeg }
                                 .clip(RoundedCornerShape(shapeCorner))
                                 .background(cleanBg)
                         )
@@ -637,7 +642,7 @@ fun MangaPageTranslationOverlay(
                                 width = with(density) { item.textRect.width.toDp() },
                                 height = with(density) { item.textRect.height.toDp() }
                             )
-                            .graphicsLayer { rotationZ = item.block.rotationDeg }
+                            .graphicsLayer { rotationZ = effectiveRotationDeg }
                             .clip(RoundedCornerShape(shapeCorner))
                             .background(cleanBg)
                     )
@@ -714,6 +719,12 @@ fun MangaPageTranslationOverlay(
                     )
                 } else null
 
+                val effectiveRotationDeg = if (item.block.regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) {
+                    item.block.rotationDeg
+                } else {
+                    0f
+                }
+
                 Box(
                     contentAlignment = boxContentAlignment,
                     modifier = Modifier
@@ -722,7 +733,7 @@ fun MangaPageTranslationOverlay(
                             width = with(density) { item.textRect.width.toDp() },
                             height = with(density) { item.textRect.height.toDp() }
                         )
-                        .graphicsLayer { rotationZ = item.block.rotationDeg }
+                        .graphicsLayer { rotationZ = effectiveRotationDeg }
                         .then(
                             if (borderWidth > 0.dp) {
                                 Modifier
@@ -845,25 +856,35 @@ private fun buildGoogleLensPatchData(
     var centerCount = 0
 
     if (overrideBgColor == null && canSampleSource && sourceBitmap != null) {
-        val work = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
-        val scaleX = sourceBitmap.width / bounds.widthPx
-        val scaleY = sourceBitmap.height / bounds.heightPx
-        val srcL = ((patchRect.left - bounds.leftPx) * scaleX).roundToInt().coerceIn(0, sourceBitmap.width - 2)
-        val srcT = ((patchRect.top - bounds.topPx) * scaleY).roundToInt().coerceIn(0, sourceBitmap.height - 2)
-        val srcR = ((patchRect.right - bounds.leftPx) * scaleX).roundToInt().coerceIn(srcL + 2, sourceBitmap.width)
-        val srcB = ((patchRect.bottom - bounds.topPx) * scaleY).roundToInt().coerceIn(srcT + 2, sourceBitmap.height)
-
-        val canvas = AndroidCanvas(work)
-        val paint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG)
-        canvas.drawBitmap(
-            sourceBitmap,
-            AndroidRect(srcL, srcT, srcR, srcB),
-            AndroidRect(0, 0, pw, ph),
-            paint
-        )
         val rawPixels = IntArray(pw * ph)
-        work.getPixels(rawPixels, 0, pw, 0, 0, pw, ph)
-        work.recycle()
+        var work: Bitmap? = null
+        val sampledOk = try {
+            if (sourceBitmap.isRecycled) false else {
+                work = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
+                val scaleX = sourceBitmap.width / bounds.widthPx
+                val scaleY = sourceBitmap.height / bounds.heightPx
+                val srcL = ((patchRect.left - bounds.leftPx) * scaleX).roundToInt().coerceIn(0, sourceBitmap.width - 2)
+                val srcT = ((patchRect.top - bounds.topPx) * scaleY).roundToInt().coerceIn(0, sourceBitmap.height - 2)
+                val srcR = ((patchRect.right - bounds.leftPx) * scaleX).roundToInt().coerceIn(srcL + 2, sourceBitmap.width)
+                val srcB = ((patchRect.bottom - bounds.topPx) * scaleY).roundToInt().coerceIn(srcT + 2, sourceBitmap.height)
+
+                val canvas = AndroidCanvas(work)
+                val paint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(
+                    sourceBitmap,
+                    AndroidRect(srcL, srcT, srcR, srcB),
+                    AndroidRect(0, 0, pw, ph),
+                    paint
+                )
+                work.getPixels(rawPixels, 0, pw, 0, 0, pw, ph)
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { if (work != null && !work.isRecycled) work.recycle() }
+        }
+        if (!sampledOk) return null
 
         val hasTopMargin = coreRect.top - patchRect.top >= 1.5f
         val hasBottomMargin = patchRect.bottom - coreRect.bottom >= 1.5f

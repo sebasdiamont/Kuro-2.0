@@ -50,7 +50,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import com.example.data.model.VideoItem
+import com.example.data.music.MusicLibraryIndex
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -60,6 +63,27 @@ import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+
+enum class DownloadedStorageCategory(val labelEs: String) {
+    LIBRARY("Biblioteca"),
+    VIDEO("Vídeo"),
+    MUSIC("Música"),
+    AI_MODEL("Modelo IA")
+}
+
+data class DownloadedStorageEntry(
+    val id: String,
+    val title: String,
+    val category: DownloadedStorageCategory,
+    val subtitle: String,
+    val size: Long,
+    val isInternal: Boolean = true
+)
+
+@Serializable
+private data class VideoCatalogReadPayload(
+    val videos: List<VideoItem> = emptyList()
+)
 
 data class StorageUsageStats(
     val usedBytes: Long = 0L,
@@ -73,8 +97,16 @@ data class StorageUsageStats(
     val vaultCount: Int = 0,
     val videosInternalBytes: Long = 0L,
     val videosInternalCount: Int = 0,
+    val musicBytes: Long = 0L,
+    val musicCount: Int = 0,
+    val aiModelsBytes: Long = 0L,
+    val aiModelsCount: Int = 0,
+    val aiWorkspaceBytes: Long = 0L,
+    val libraryMetaBytes: Long = 0L,
     val orphanResidualBytes: Long = 0L,
-    val largestFiles: List<LargestFileInfo> = emptyList()
+    val totalAppDiskBytes: Long = 0L,
+    val largestFiles: List<LargestFileInfo> = emptyList(),
+    val allDownloadedItems: List<DownloadedStorageEntry> = emptyList()
 )
 
 data class LargestFileInfo(
@@ -237,6 +269,8 @@ class KuroRepository(
             }
             com.example.data.web.WebTextStorage.deleteEditablePayload(context, mangaId)
             FileParserService.invalidateEpubCache(context, mangaId)
+            runCatching { File(context.cacheDir, "kuro_archive_$mangaId").deleteRecursively() }
+            runCatching { com.example.data.reader.MangaTranslationCache(context).deleteMangaCache(mangaId) }
             db.bookmarkDao().deleteForManga(mangaId)
             db.mangaDao().deleteById(mangaId)
         }
@@ -858,22 +892,38 @@ class KuroRepository(
         count to freedBytes
     }
 
-    suspend fun getStorageUsage(): StorageUsageStats = withContext(Dispatchers.IO) {
+    suspend fun getStorageUsage(protectedMangaIds: Set<String> = emptySet()): StorageUsageStats = withContext(Dispatchers.IO) {
         val mangas = db.mangaDao().getAll().map { it.toDomain() }
+        val activeSeries = db.seriesDao().getAll().map { it.toDomain() }
         var internalBytes = 0L
         var referenceBytes = 0L
         var internalCount = 0
         var referenceCount = 0
         val largest = mutableListOf<LargestFileInfo>()
+        val allDownloaded = mutableListOf<DownloadedStorageEntry>()
 
         for (m in mangas) {
             val isInt = m.storageType == StorageType.INTERNAL
             val effectiveSize = if (isInt && m.format == SupportedFormat.FOLDER && !m.internalFilePath.isNullOrBlank()) {
                 FileParserService.directoryByteSize(File(m.internalFilePath)).takeIf { it > 0L } ?: m.fileSize
-            } else m.fileSize
+            } else if (isInt && !m.internalFilePath.isNullOrBlank()) {
+                File(m.internalFilePath).takeIf { it.exists() }?.length() ?: m.fileSize
+            } else {
+                m.fileSize
+            }
             if (isInt) {
                 internalBytes += effectiveSize
                 internalCount++
+                allDownloaded.add(
+                    DownloadedStorageEntry(
+                        id = "lib_${m.id}",
+                        title = m.title,
+                        category = DownloadedStorageCategory.LIBRARY,
+                        subtitle = "${m.format.ext.uppercase()} · ${m.originalFilename}",
+                        size = effectiveSize,
+                        isInternal = true
+                    )
+                )
             } else {
                 referenceBytes += effectiveSize
                 referenceCount++
@@ -896,12 +946,176 @@ class KuroRepository(
         val videosDir = File(context.filesDir, "kuro_videos")
         val videosBytes = if (videosDir.exists()) FileParserService.directoryByteSize(videosDir) else 0L
         val videosFilesDir = File(videosDir, "files")
-        val videosCount = videosFilesDir.listFiles { f -> f.isFile }?.size ?: 0
+        val videoCatalogFile = File(videosDir, "catalog_v1.json")
+        val parsedVideos = if (videoCatalogFile.exists()) {
+            runCatching { json.decodeFromString<VideoCatalogReadPayload>(videoCatalogFile.readText()).videos }
+                .getOrDefault(emptyList())
+        } else emptyList()
+        val seenVideoPaths = HashSet<String>()
+        var videosCount = 0
+        parsedVideos.forEach { vid ->
+            val p = vid.internalPath?.takeIf { it.isNotBlank() } ?: return@forEach
+            val f = File(p)
+            if (f.exists() && f.isFile) {
+                runCatching { f.canonicalPath }.getOrNull()?.let { seenVideoPaths.add(it) }
+                val len = f.length().takeIf { it > 0L } ?: vid.fileSize
+                videosCount++
+                allDownloaded.add(
+                    DownloadedStorageEntry(
+                        id = "vid_${vid.id}",
+                        title = vid.title,
+                        category = DownloadedStorageCategory.VIDEO,
+                        subtitle = vid.originalFilename.ifBlank { f.name },
+                        size = len,
+                        isInternal = true
+                    )
+                )
+            }
+        }
+        videosFilesDir.listFiles { f -> f.isFile }?.forEach { f ->
+            val cp = runCatching { f.canonicalPath }.getOrNull() ?: f.absolutePath
+            if (cp !in seenVideoPaths) {
+                videosCount++
+                allDownloaded.add(
+                    DownloadedStorageEntry(
+                        id = "vid_file_${f.name}",
+                        title = f.nameWithoutExtension,
+                        category = DownloadedStorageCategory.VIDEO,
+                        subtitle = f.name,
+                        size = f.length(),
+                        isInternal = true
+                    )
+                )
+            }
+        }
+
+        // Music library + audio + lyrics + stream player caches
+        val musicRoot = File(context.filesDir, "kuro_music")
+        val musicAudioDir = File(musicRoot, "audio")
+        val musicLyricsDir = File(context.filesDir, "kuro_music_lyrics")
+        val innertubePlayersDir = File(context.filesDir, "innertubex_players")
+        val musicBytes = (if (musicRoot.exists()) FileParserService.directoryByteSize(musicRoot) else 0L) +
+            (if (musicLyricsDir.exists()) FileParserService.directoryByteSize(musicLyricsDir) else 0L) +
+            (if (innertubePlayersDir.exists()) FileParserService.directoryByteSize(innertubePlayersDir) else 0L)
+        val musicIndexFile = File(musicRoot, "music_library.json")
+        val parsedTracks = if (musicIndexFile.exists()) {
+            runCatching { json.decodeFromString<MusicLibraryIndex>(musicIndexFile.readText()).tracks }
+                .getOrDefault(emptyList())
+        } else emptyList()
+        val seenMusicPaths = HashSet<String>()
+        var musicCount = 0
+        parsedTracks.forEach { track ->
+            val p = track.filePath.takeIf { it.isNotBlank() } ?: return@forEach
+            val f = File(p)
+            if (!track.isStreamOnly && f.exists() && f.isFile) {
+                runCatching { f.canonicalPath }.getOrNull()?.let { seenMusicPaths.add(it) }
+                val len = f.length().takeIf { it > 0L } ?: track.fileSize
+                musicCount++
+                allDownloaded.add(
+                    DownloadedStorageEntry(
+                        id = "mus_${track.id}",
+                        title = track.title,
+                        category = DownloadedStorageCategory.MUSIC,
+                        subtitle = "${track.artist} · ${track.album}",
+                        size = len,
+                        isInternal = true
+                    )
+                )
+            }
+        }
+        musicAudioDir.listFiles { f -> f.isFile }?.forEach { f ->
+            val cp = runCatching { f.canonicalPath }.getOrNull() ?: f.absolutePath
+            if (cp !in seenMusicPaths) {
+                musicCount++
+                allDownloaded.add(
+                    DownloadedStorageEntry(
+                        id = "mus_file_${f.name}",
+                        title = f.nameWithoutExtension,
+                        category = DownloadedStorageCategory.MUSIC,
+                        subtitle = "Audio descargado · ${f.name}",
+                        size = f.length(),
+                        isInternal = true
+                    )
+                )
+            }
+        }
+
+        // Offline AI & translation models (Chat LLM, Book LLM, Manga HD Enhancer, Gen)
+        val modelDirs = listOf(
+            "ai_chat_models" to "Modelo Chat IA (LiteRT)",
+            "kuro_book_llm_models" to "Modelo Traductor Libros IA",
+            "kuro_ai_models" to "Modelo Mejora HD",
+            "kuro_gen_models" to "Modelo Generación IA"
+        )
+        var aiModelsBytes = 0L
+        var aiModelsCount = 0
+        modelDirs.forEach { (dirName, label) ->
+            val dir = File(context.filesDir, dirName)
+            if (dir.exists() && dir.isDirectory) {
+                dir.listFiles()?.forEach { entry ->
+                    val entryBytes = FileParserService.directoryByteSize(entry)
+                    if (entryBytes > 0L) {
+                        aiModelsBytes += entryBytes
+                        aiModelsCount++
+                        allDownloaded.add(
+                            DownloadedStorageEntry(
+                                id = "mdl_${dirName}_${entry.name}",
+                                title = entry.nameWithoutExtension.ifBlank { entry.name },
+                                category = DownloadedStorageCategory.AI_MODEL,
+                                subtitle = "$label · ${entry.name}",
+                                size = entryBytes,
+                                isInternal = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // AI chats, media & editor workspace
+        val aiWorkspaceBytes = listOf(
+            "ai_chat",
+            "ai_chat_media",
+            "generated_ai_images",
+            "kuro_editor"
+        ).sumOf { name ->
+            File(context.filesDir, name).let { if (it.exists()) FileParserService.directoryByteSize(it) else 0L }
+        }
+
+        // Library metadata, covers, book/manga translation caches, custom fonts & backups
+        val libraryMetaBytes = listOf(
+            "kuro_covers",
+            "kuro_manga_trans_cache",
+            "kuro_book_tx_cache",
+            "kuro_translations",
+            "kuro_book_backups",
+            "kuro_fonts",
+            "kuro_meta",
+            "kuro_batches",
+            "kuro_tasks",
+            "kuro_diagnostics",
+            "kuro_offline_status"
+        ).sumOf { name ->
+            File(context.filesDir, name).let { if (it.exists()) FileParserService.directoryByteSize(it) else 0L }
+        }
 
         val activeTasks: List<BackgroundBookTask> = runCatching {
             BackgroundTaskManagerRegistry.getOrCreate(context).tasks.value
         }.getOrDefault(emptyList())
-        val residualBytes = MangaStorageOptimizer.estimateResidualStorageBytes(context, mangas, activeTasks)
+        val residualBytes = MangaStorageOptimizer.estimateResidualStorageBytes(
+            context = context,
+            activeMangas = mangas,
+            activeTasks = activeTasks,
+            activeSeries = activeSeries,
+            protectedMangaIds = protectedMangaIds
+        )
+
+        val dataRoot = context.filesDir.parentFile
+        val totalAppDiskBytes = dataRoot?.listFiles()?.sumOf { child ->
+            FileParserService.directoryByteSize(child)
+        } ?: (FileParserService.directoryByteSize(context.filesDir) + FileParserService.directoryByteSize(context.cacheDir))
+
+        allDownloaded.sortByDescending { it.size }
 
         StorageUsageStats(
             usedBytes = total - avail,
@@ -915,8 +1129,16 @@ class KuroRepository(
             vaultCount = vaultCount,
             videosInternalBytes = videosBytes,
             videosInternalCount = videosCount,
+            musicBytes = musicBytes,
+            musicCount = musicCount,
+            aiModelsBytes = aiModelsBytes,
+            aiModelsCount = aiModelsCount,
+            aiWorkspaceBytes = aiWorkspaceBytes,
+            libraryMetaBytes = libraryMetaBytes,
             orphanResidualBytes = residualBytes,
-            largestFiles = largest.take(10)
+            totalAppDiskBytes = totalAppDiskBytes,
+            largestFiles = largest.take(10),
+            allDownloadedItems = allDownloaded
         )
     }
 
@@ -937,12 +1159,18 @@ class KuroRepository(
         result
     }
 
-    suspend fun cleanResidualStorage(activeTasks: List<BackgroundBookTask>): StorageCleanupReport = withContext(Dispatchers.IO) {
+    suspend fun cleanResidualStorage(
+        activeTasks: List<BackgroundBookTask>,
+        protectedMangaIds: Set<String> = emptySet()
+    ): StorageCleanupReport = withContext(Dispatchers.IO) {
         val mangas = db.mangaDao().getAll().map { it.toDomain() }
+        val activeSeries = db.seriesDao().getAll().map { it.toDomain() }
         MangaStorageOptimizer.cleanOrphanTempAndStagingStorage(
             context = context,
             activeMangas = mangas,
-            activeTasks = activeTasks
+            activeTasks = activeTasks,
+            activeSeries = activeSeries,
+            protectedMangaIds = protectedMangaIds
         )
     }
 
@@ -1041,10 +1269,12 @@ class KuroRepository(
         mangas.forEach { m ->
             m.internalFilePath?.let { File(it).deleteRecursively() }
             FileParserService.invalidateEpubCache(context, m.id)
+            runCatching { File(context.cacheDir, "kuro_archive_${m.id}").deleteRecursively() }
         }
         File(context.filesDir, "kuro_files").deleteRecursively()
         File(context.filesDir, "kuro_folders").deleteRecursively()
         File(context.filesDir, "kuro_covers").deleteRecursively()
+        runCatching { com.example.data.reader.MangaTranslationCache(context).clearAllCache() }
         db.withTransaction {
             db.mangaDao().clearAll()
             db.seriesDao().clearAll()
