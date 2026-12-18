@@ -30,6 +30,7 @@ import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.TreeMap
 import java.util.UUID
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
@@ -111,6 +112,9 @@ object MangaStorageOptimizer {
     private const val WEBP_MAX_DIMENSION = 16383
     private const val MIN_COMPRESSIBLE_BYTES = 4096
     private const val MIN_SAVINGS_FRACTION = 0.08 // Require >= 8% savings to replace original
+    private val imageEncodeCpuSemaphore = Semaphore(
+        (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
+    )
 
     fun formatBytesReadable(bytes: Long): String {
         val safe = bytes.coerceAtLeast(0L)
@@ -178,16 +182,62 @@ object MangaStorageOptimizer {
             bytes[15] == ' '.code.toByte()
     }
 
-    private fun isAlreadyCompactLossyWebp(bytes: ByteArray, preset: MangaCompressionPreset): Boolean {
-        if (preset.isLossless || !isLossyVp8Webp(bytes)) return false
+    private fun isModernCompactCodec(bytes: ByteArray, normalizedExt: String): Boolean {
+        if (normalizedExt == "avif" || normalizedExt == "heic" || normalizedExt == "heif" || normalizedExt == "jxl") {
+            return true
+        }
+        if (bytes.size >= 12 &&
+            bytes[4] == 0x66.toByte() && bytes[5] == 0x74.toByte() &&
+            bytes[6] == 0x79.toByte() && bytes[7] == 0x70.toByte()
+        ) {
+            val brand = String(bytes, 8, 4, Charsets.US_ASCII).lowercase(Locale.ROOT)
+            if (brand.startsWith("avi") || brand.startsWith("hei") || brand.startsWith("mif")) return true
+        }
+        return false
+    }
+
+    private fun shouldSkipBeforeFullDecode(
+        origBytes: ByteArray,
+        normalizedExt: String,
+        preset: MangaCompressionPreset,
+        heavyPagesOnly: Boolean
+    ): Boolean {
+        if (preset.isLossless) return false
+        if (isModernCompactCodec(origBytes, normalizedExt)) return true
+
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts) }
+        runCatching { BitmapFactory.decodeByteArray(origBytes, 0, origBytes.size, boundsOpts) }
         val w = boundsOpts.outWidth
         val h = boundsOpts.outHeight
-        if (w <= 0 || h <= 0 || w > WEBP_MAX_DIMENSION || h > WEBP_MAX_DIMENSION) return false
-        val bpp = bytes.size.toDouble() / (w.toLong() * h.toLong()).toDouble()
-        val thresholdBpp = if (preset == MangaCompressionPreset.BALANCED) 0.11 else 0.17
-        return bpp <= thresholdBpp
+        if (w <= 0 || h <= 0) return false
+        val pixels = w.toLong() * h.toLong()
+        if (pixels <= 0L) return false
+        val bpp = origBytes.size.toDouble() / pixels.toDouble()
+
+        val isLossyWebp = isLossyVp8Webp(origBytes)
+        if (isLossyWebp && w <= WEBP_MAX_DIMENSION && h <= WEBP_MAX_DIMENSION) {
+            val thresholdBpp = if (preset == MangaCompressionPreset.BALANCED) 0.11 else 0.17
+            if (bpp <= thresholdBpp) return true
+        }
+
+        val isPngOrBmp = normalizedExt == "png" || normalizedExt == "bmp"
+        if (heavyPagesOnly) {
+            if (isPngOrBmp) {
+                return origBytes.size < 240 * 1024 && bpp <= 0.85
+            }
+            // Fast path for live web downloads: normal JPEGs/WebPs (< 520 KB or already compact bpp)
+            // skip expensive full ARGB_8888 decode + software WebP re-encoding so network throughput stays saturated.
+            if (origBytes.size >= 1_200 * 1024) return false
+            if (origBytes.size < 520 * 1024) return true
+            val heavyBpp = if (preset == MangaCompressionPreset.BALANCED) 0.30 else 0.42
+            return bpp <= heavyBpp
+        }
+
+        // Manual storage optimizer also skips tiny already-efficient JPEGs
+        if (!isPngOrBmp && origBytes.size < 160 * 1024 && bpp <= 0.22) {
+            return true
+        }
+        return false
     }
 
     private class ProgressThrottle(
@@ -214,17 +264,19 @@ object MangaStorageOptimizer {
     fun optimizeImageBytes(
         origBytes: ByteArray,
         origExt: String,
-        preset: MangaCompressionPreset
+        preset: MangaCompressionPreset,
+        heavyPagesOnly: Boolean = false
     ): OptimizedImageBytesResult {
         val normalizedExt = origExt.trimStart('.').lowercase(Locale.ROOT).ifBlank { "jpg" }
         if (origBytes.size < MIN_COMPRESSIBLE_BYTES ||
             isAnimatedOrGif(origBytes, normalizedExt) ||
-            isAlreadyCompactLossyWebp(origBytes, preset)
+            shouldSkipBeforeFullDecode(origBytes, normalizedExt, preset, heavyPagesOnly)
         ) {
             return OptimizedImageBytesResult(origBytes, normalizedExt, wasOptimized = false)
         }
 
         var bitmap: Bitmap? = null
+        imageEncodeCpuSemaphore.acquire()
         try {
             val opts = BitmapFactory.Options().apply {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -296,6 +348,7 @@ object MangaStorageOptimizer {
             return OptimizedImageBytesResult(origBytes, normalizedExt, wasOptimized = false)
         } finally {
             runCatching { bitmap?.recycle() }
+            imageEncodeCpuSemaphore.release()
         }
     }
 

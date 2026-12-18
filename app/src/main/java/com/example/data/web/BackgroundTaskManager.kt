@@ -2201,14 +2201,16 @@ class BackgroundTaskManager(
         val totalChapters = preSuppliedChapters?.size ?: task.links.size.coerceAtLeast(1)
         val resourceProfile = AdaptiveResourceManager.recommendProfile(context, activeCount)
         val scanConc = when {
-            preSuppliedChapters != null && totalChapters > 1 -> 4
-            totalChapters > 1 -> 2
+            preSuppliedChapters != null && totalChapters > 1 -> totalChapters.coerceAtMost(8)
+            totalChapters > 1 -> AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount)
+                .coerceIn(8, 12)
+                .coerceAtMost(totalChapters)
             else -> 1
         }
         val maxDlConc = when {
-            resourceProfile.isLowRamDevice -> 16
-            totalChapters >= 30 -> 24
-            else -> 32
+            resourceProfile.isLowRamDevice -> 20
+            totalChapters >= 30 -> 40
+            else -> 48
         }
         val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(12, maxDlConc)
         val liveStepDetail = AtomicReference<String?>(null)
@@ -2329,8 +2331,13 @@ class BackgroundTaskManager(
             }
         }
 
-        fun snapshotOrderedChapterStates(): List<ChapterTaskState> =
-            chapterStatesMap.keys.sorted().mapNotNull { chapterStatesMap[it]?.let(::applyOverrideToState) }
+        fun snapshotOrderedChapterStates(): List<ChapterTaskState> {
+            return if (chapterStatesMap.size == totalChapters) {
+                (0 until totalChapters).mapNotNull { chapterStatesMap[it]?.let(::applyOverrideToState) }
+            } else {
+                chapterStatesMap.keys.sorted().mapNotNull { chapterStatesMap[it]?.let(::applyOverrideToState) }
+            }
+        }
 
         suspend fun flushTaskChapterProgress(forcePersist: Boolean = false) {
             val ordered = snapshotOrderedChapterStates()
@@ -2496,7 +2503,7 @@ class BackgroundTaskManager(
             item
         }
 
-        suspend fun flushCheckpointNow() {
+        suspend fun flushCheckpointNow(syncToDisk: Boolean = true) {
             checkpointMutex.withLock {
                 checkpoint = checkpoint.copy(
                     builtMangaId = targetMangaId,
@@ -2504,7 +2511,7 @@ class BackgroundTaskManager(
                     failedMangaChapterIndices = failedChaptersMap.toMap(),
                     downloadedMangaPages = downloadedPagesMap.toMap()
                 )
-                saveCheckpoint(checkpoint)
+                saveCheckpoint(checkpoint, syncToDisk = syncToDisk)
             }
         }
 
@@ -2537,8 +2544,27 @@ class BackgroundTaskManager(
 
         val chaptersDoneSinceCheckpoint = AtomicInteger(0)
         val lastCheckpointFlushMono = AtomicLong(SystemClock.elapsedRealtime())
+        val isCheckpointFlushRunning = AtomicBoolean(false)
         val lastLibrarySyncMono = AtomicLong(0L)
         val hasSyncedLibraryOnce = AtomicBoolean(false)
+
+        fun maybeFlushCheckpointAsync() {
+            val nowMono = SystemClock.elapsedRealtime()
+            val prevMono = lastCheckpointFlushMono.get()
+            if (chaptersDoneSinceCheckpoint.incrementAndGet() >= 12 || nowMono - prevMono >= 15_000L) {
+                if (isCheckpointFlushRunning.compareAndSet(false, true)) {
+                    chaptersDoneSinceCheckpoint.set(0)
+                    lastCheckpointFlushMono.set(nowMono)
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            flushCheckpointNow(syncToDisk = false)
+                        } finally {
+                            isCheckpointFlushRunning.set(false)
+                        }
+                    }
+                }
+            }
+        }
 
         suspend fun finalizeSingleChapter(chIdx: Int) {
             val prev = chapterStatesMap[chIdx] ?: return
@@ -2576,15 +2602,14 @@ class BackgroundTaskManager(
                 folderPath = chDir.absolutePath
             )
             val nowMono = SystemClock.elapsedRealtime()
-            val chSinceFlush = chaptersDoneSinceCheckpoint.incrementAndGet()
-            val shouldFlushCheckpoint = chSinceFlush >= 8 ||
-                (nowMono - lastCheckpointFlushMono.get() >= 12_000L) ||
-                finalStatus == ChapterDownloadStatus.PAUSED ||
+            val isTerminalInterrupt = finalStatus == ChapterDownloadStatus.PAUSED ||
                 finalStatus == ChapterDownloadStatus.CANCELLED
-            if (shouldFlushCheckpoint) {
+            if (isTerminalInterrupt) {
                 chaptersDoneSinceCheckpoint.set(0)
                 lastCheckpointFlushMono.set(nowMono)
-                flushCheckpointNow()
+                flushCheckpointNow(syncToDisk = true)
+            } else {
+                maybeFlushCheckpointAsync()
             }
             if (doneCount > 0) {
                 val minSyncIntervalMs = if (totalChapters >= 50) 60_000L else 25_000L
@@ -2596,11 +2621,11 @@ class BackgroundTaskManager(
                     syncProgressiveMangaToLibrary()
                 }
             }
-            flushTaskChapterProgress(forcePersist = shouldFlushCheckpoint)
+            flushTaskChapterProgress(forcePersist = isTerminalInterrupt)
         }
 
         val scanChannel = Channel<Int>(Channel.UNLIMITED)
-        val pageChannel = Channel<QueuedPageTask>(capacity = 512)
+        val pageChannel = Channel<QueuedPageTask>(capacity = 2048)
         val dlStartMono = SystemClock.elapsedRealtime()
 
         fun maybeCloseChannels(watcher: Job? = null) {
@@ -2698,7 +2723,7 @@ class BackgroundTaskManager(
                     maybeCloseChannels(resumeWatcherJob)
 
                     val scanWorkers = (0 until scanConc).map {
-                        launch {
+                        launch(Dispatchers.IO) {
                             for (idx in scanChannel) {
                                 ensureTaskRunningOrThrow(taskId)
                                 if (isChapterPausedOrCancelled(idx)) {
@@ -2726,7 +2751,6 @@ class BackgroundTaskManager(
                                     errorMessage = null,
                                     folderPath = chDir.absolutePath
                                 )
-                                flushTaskChapterProgress(forcePersist = false)
 
                                 val preStaged = preSuppliedChapters?.getOrNull(idx)
                                 val link = task.links.getOrNull(idx)
@@ -2751,7 +2775,6 @@ class BackgroundTaskManager(
                                             var pilotWasExplicitSkip = false
                                             if (pilotDeferred != null) {
                                                 liveStepDetail.set("Piloto en vivo: abriendo Cap. ${idx + 1}/$totalChapters…")
-                                                flushTaskChapterProgress(forcePersist = false)
                                                 pilotChapter = pilotDeferred.await()
                                                 ensureTaskRunningOrThrow(taskId)
                                                 val skipReason = livePilotSkippedReasons[taskId]?.remove(idx)
@@ -2759,13 +2782,13 @@ class BackgroundTaskManager(
                                                     pilotWasExplicitSkip = true
                                                     failReason = skipReason
                                                     failedChaptersMap[idx] = skipReason
-                                                    flushCheckpointNow()
+                                                    maybeFlushCheckpointAsync()
                                                 }
                                             }
                                             if (pilotChapter != null) {
                                                 stagedChapter = pilotChapter.copy(chapterNumber = idx + 1)
                                                 scannedMap[idx] = SerializedStagedMangaChapter.fromDomain(stagedChapter)
-                                                flushCheckpointNow()
+                                                maybeFlushCheckpointAsync()
                                             } else if (!pilotWasExplicitSkip) {
                                                 val domainLink = DiscoveredChapterLink(
                                                     id = link?.canonicalUrl ?: "${task.sourceUrl}#$idx",
@@ -2777,33 +2800,23 @@ class BackgroundTaskManager(
                                                     isLocked = false
                                                 )
                                                 liveStepDetail.set("Cap. ${idx + 1}/$totalChapters: Reconociendo imágenes (${prevState.title})…")
-                                                flushTaskChapterProgress(forcePersist = false)
                                                 val res = WebSeriesCrawler.extractSingleMangaChapterFast(
                                                     context = context,
                                                     chapterLink = domainLink,
                                                     adGuardEnabled = adGuardEnabled,
                                                     onStatus = { detail ->
                                                         liveStepDetail.set(detail)
-                                                        if (isTokenActive(taskId)) {
-                                                            scope.launch {
-                                                                updateTask(taskId, forcePersist = false) { cur ->
-                                                                    if (cur.status == BackgroundTaskStatus.RUNNING) {
-                                                                        cur.copy(statusDetail = detail)
-                                                                    } else cur
-                                                                }
-                                                            }
-                                                        }
                                                     }
                                                 )
                                                 ensureTaskRunningOrThrow(taskId)
                                                 stagedChapter = res.stagedChapter?.copy(chapterNumber = idx + 1)
                                                 if (stagedChapter != null && stagedChapter.images.isNotEmpty()) {
                                                     scannedMap[idx] = SerializedStagedMangaChapter.fromDomain(stagedChapter)
-                                                    flushCheckpointNow()
+                                                    maybeFlushCheckpointAsync()
                                                 } else {
                                                     failReason = res.skippedReason ?: "Sin imágenes descargables"
                                                     failedChaptersMap[idx] = failReason
-                                                    flushCheckpointNow()
+                                                    maybeFlushCheckpointAsync()
                                                 }
                                             }
                                         }
@@ -2832,7 +2845,7 @@ class BackgroundTaskManager(
                                         speedBytesPerSec = 0L,
                                         elapsedMs = (System.currentTimeMillis() - (prevState.startedAtMs ?: nowMs)).coerceAtLeast(0L)
                                     )
-                                    flushTaskChapterProgress(forcePersist = true)
+                                    flushTaskChapterProgress(forcePersist = false)
                                     finishChapterInFlight(idx, resumeWatcherJob)
                                     continue
                                 }
@@ -2844,10 +2857,6 @@ class BackgroundTaskManager(
                                     val diskFile = existingByIdx[imgIdx]
                                     if (diskFile != null) {
                                         val measuredBounds = runCatching {
-                                            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                            android.graphics.BitmapFactory.decodeFile(diskFile.absolutePath, opts)
-                                            if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
-                                        }.getOrNull() ?: runCatching {
                                             val headerBuf = ByteArray(minOf(diskFile.length(), 32_768L).toInt())
                                             diskFile.inputStream().use { inp ->
                                                 var off = 0
@@ -2858,6 +2867,10 @@ class BackgroundTaskManager(
                                                 }
                                                 WebMangaCreator.parseRasterHeaderDimensions(if (off == headerBuf.size) headerBuf else headerBuf.copyOf(off))
                                             }
+                                        }.getOrNull() ?: runCatching {
+                                            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                            android.graphics.BitmapFactory.decodeFile(diskFile.absolutePath, opts)
+                                            if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
                                         }.getOrNull()
                                         val finalW = measuredBounds?.first ?: img.width
                                         val finalH = measuredBounds?.second ?: img.height
@@ -3293,7 +3306,7 @@ class BackgroundTaskManager(
 
                                     val nowMono = SystemClock.elapsedRealtime()
                                     val lastUi = lastProgressUiMs.get()
-                                    if (nowMono - lastUi >= 500L && lastProgressUiMs.compareAndSet(lastUi, nowMono)) {
+                                    if (nowMono - lastUi >= 650L && lastProgressUiMs.compareAndSet(lastUi, nowMono)) {
                                         flushTaskChapterProgress(forcePersist = false)
                                     }
                                 } catch (ce: CancellationException) {
@@ -4188,9 +4201,9 @@ class BackgroundTaskManager(
                 1_500L
             }
             if (nowMono - lastPersistMonoMs.get() >= minIntervalMs && isBackgroundPersistActive.compareAndSet(false, true)) {
-                scope.launch {
+                scope.launch(Dispatchers.IO) {
                     try {
-                        persistTasks(force = true)
+                        persistTasks(force = false, syncToDisk = false)
                     } finally {
                         isBackgroundPersistActive.set(false)
                     }
@@ -4199,18 +4212,22 @@ class BackgroundTaskManager(
         }
     }
 
-    private suspend fun persistTasks(force: Boolean = false) {
+    private suspend fun persistTasks(force: Boolean = false, syncToDisk: Boolean = true) {
         val nowMono = SystemClock.elapsedRealtime()
         val minIntervalMs = if (_tasks.value.any { (it.status == BackgroundTaskStatus.RUNNING || it.status == BackgroundTaskStatus.QUEUED) && it.totalUnits >= 1000 }) {
-            5_000L
+            6_000L
         } else {
-            1_500L
+            2_000L
         }
         if (!force && (nowMono - lastPersistMonoMs.get() < minIntervalMs)) return
         val snapshot = _tasks.value
         ioMutex.withLock {
             runCatching {
-                AdaptiveResourceManager.writeAtomicText(tasksStateFile, json.encodeToString(snapshot))
+                AdaptiveResourceManager.writeAtomicText(
+                    targetFile = tasksStateFile,
+                    content = json.encodeToString(snapshot),
+                    syncToDisk = syncToDisk
+                )
                 lastPersistMonoMs.set(SystemClock.elapsedRealtime())
             }
         }
@@ -4227,12 +4244,16 @@ class BackgroundTaskManager(
         }
     }
 
-    private suspend fun saveCheckpoint(payload: TaskCheckpointPayload) {
+    private suspend fun saveCheckpoint(payload: TaskCheckpointPayload, syncToDisk: Boolean = true) {
         val dir = File(tasksDir, payload.taskId).apply { mkdirs() }
         val file = File(dir, "checkpoint.json")
         checkpointMutex.withLock {
             runCatching {
-                AdaptiveResourceManager.writeAtomicText(file, json.encodeToString(payload))
+                AdaptiveResourceManager.writeAtomicText(
+                    targetFile = file,
+                    content = json.encodeToString(payload),
+                    syncToDisk = syncToDisk
+                )
             }
         }
     }

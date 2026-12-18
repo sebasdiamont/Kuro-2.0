@@ -211,11 +211,13 @@ object AdaptiveResourceManager {
     }
 
     @Throws(IOException::class)
-    fun writeAtomicText(targetFile: File, content: String) {
+    fun writeAtomicText(targetFile: File, content: String, syncToDisk: Boolean = true) {
         writeFileAtomically(targetFile) { tmp ->
             FileOutputStream(tmp).use { out ->
                 out.write(content.toByteArray(Charsets.UTF_8))
-                out.fd.sync()
+                if (syncToDisk) {
+                    out.fd.sync()
+                }
             }
         }
     }

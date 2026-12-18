@@ -52,10 +52,16 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.sync.withPermit
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
 import kotlin.coroutines.resume
 
 object WebSeriesCrawler {
@@ -115,6 +121,45 @@ object WebSeriesCrawler {
             System.setProperty("http.keepAlive", "true")
             System.setProperty("http.maxConnections", "128")
         }
+    }
+
+    private val crawlerHttpDispatcher = Dispatcher().apply {
+        maxRequests = 96
+        maxRequestsPerHost = 24
+    }
+
+    private val crawlerHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dispatcher(crawlerHttpDispatcher)
+            .connectionPool(ConnectionPool(48, 5, TimeUnit.MINUTES))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(18, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private val hostCookieCache = ConcurrentHashMap<String, Pair<Long, String>>()
+
+    private fun getCachedCookiesForUrl(urlStr: String): String {
+        val hostKey = runCatching {
+            val u = URI(urlStr)
+            "${u.scheme ?: "https"}://${u.host.orEmpty()}".lowercase()
+        }.getOrDefault(urlStr)
+        val now = System.nanoTime() / 1_000_000L
+        val cached = hostCookieCache[hostKey]
+        if (cached != null && now - cached.first < 45_000L) {
+            return cached.second
+        }
+        val fresh = HiddenWebViewHost.getCookiesForUrl(urlStr)
+        hostCookieCache[hostKey] = now to fresh
+        if (hostCookieCache.size > 64) {
+            hostCookieCache.entries.removeIf { now - it.value.first > 45_000L }
+        }
+        return fresh
     }
 
     fun normalizeChapterUrl(rawUrl: String): String {
@@ -2242,40 +2287,21 @@ object WebSeriesCrawler {
         referer: String,
         additionalHeaders: Map<String, String> = emptyMap()
     ): String? {
-        var current = targetUrl
-        repeat(4) {
-            val urlObj = URL(current)
-            val conn = (urlObj.openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 6_000
-                readTimeout = 10_000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", settingsUserAgentFallback(null))
-                setRequestProperty("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
-                setRequestProperty("Accept-Encoding", "gzip")
-                setRequestProperty("Connection", "keep-alive")
-                if (referer.isNotBlank()) setRequestProperty("Referer", referer)
-                if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-                additionalHeaders.forEach { (name, value) -> setRequestProperty(name, value) }
+        val reqBuilder = Request.Builder()
+            .url(targetUrl)
+            .get()
+            .header("User-Agent", settingsUserAgentFallback(null))
+            .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+        if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
+        if (cookies.isNotBlank()) reqBuilder.header("Cookie", cookies)
+        additionalHeaders.forEach { (name, value) -> reqBuilder.header(name, value) }
+
+        return runCatching {
+            crawlerHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                resp.body?.string()
             }
-            try {
-                val code = conn.responseCode
-                if (code in 300..399) {
-                    val loc = conn.getHeaderField("Location") ?: return null
-                    current = URL(urlObj, loc).toString()
-                    return@repeat
-                }
-                if (code !in 200..299) return null
-                val rawStream = conn.inputStream
-                val stream = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
-                    GZIPInputStream(rawStream)
-                } else rawStream
-                return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            } finally {
-                conn.disconnect()
-            }
-        }
-        return null
+        }.getOrNull()
     }
 
     private fun extractAo3ChapterHtmlFragment(html: String): String? {
@@ -2535,7 +2561,7 @@ object WebSeriesCrawler {
             val locale = runCatching {
                 URI(url).path.orEmpty().split('/').firstOrNull { it.isNotBlank() }
             }.getOrNull()?.takeIf { it.matches(Regex("[a-zA-Z-]{2,8}")) } ?: "en"
-            val cookies = webtoonsCookieHeader(HiddenWebViewHost.getCookiesForUrl(url), locale)
+            val cookies = webtoonsCookieHeader(getCachedCookiesForUrl(url), locale)
             val html = httpGetWebtoonsText(
                 targetUrl = url,
                 referer = "https://m.webtoons.com/",
@@ -2590,7 +2616,7 @@ object WebSeriesCrawler {
         }
 
         // 2. Direct SSR / Themesia / Madara / script-array HTTP fast path (skips full WebView visual load)
-        val cookies = HiddenWebViewHost.getCookiesForUrl(url)
+        val cookies = getCachedCookiesForUrl(url)
         val html = httpGetText(url, cookies = cookies, referer = url)
         if (!html.isNullOrBlank() && !isCloudflareChallengeText(html)) {
             val scriptImages = parseThemesiaReaderScriptImages(html, url)
@@ -3072,10 +3098,12 @@ object WebSeriesCrawler {
             )
             if (!res.rawJson.isNullOrBlank() && res.rawJson != "null") return res
             lastOutcome = res
-            // Avoid redundant second 90s wait on persistent Cloudflare challenge or hard 403/404
+            // Avoid redundant second 90s wait on persistent Cloudflare challenge, HTTP errors, or full timeouts
             if (res.errorReason == CLOUDFLARE_ACTIONABLE_ERROR ||
                 res.errorReason?.contains("404") == true ||
-                res.errorReason?.contains("403") == true
+                res.errorReason?.contains("403") == true ||
+                res.errorReason?.contains("429") == true ||
+                res.errorReason?.contains("Tiempo de espera") == true
             ) {
                 break
             }
@@ -3173,7 +3201,7 @@ object WebSeriesCrawler {
                             var rawCur = el.currentSrc || el.getAttribute('src') || '';
                             if (rawCur.indexOf('blob:') === 0) hasBlobOrCanvas = true;
                             var r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
-                            var hasLazy = !!(el.getAttribute('data-full') || el.getAttribute('data-full-url') || el.getAttribute('data-src') || el.getAttribute('data-original') || el.getAttribute('data-lazy-src') || el.getAttribute('data-srcset') || el.getAttribute('data-url'));
+                            var hasLazy = !!(el.getAttribute('data-full') || el.getAttribute('data-full-url') || el.getAttribute('data-src') || el.getAttribute('data-original') || el.getAttribute('data-lazy-src') || el.getAttribute('data-lazy') || el.getAttribute('data-srcset') || el.getAttribute('srcset') || el.getAttribute('data-url'));
                             var directValidSrc = rawCur && rawCur.indexOf('http') === 0 && !/(blank|placeholder|spinner|loading|loader|1x1|favicon|avatar)/i.test(rawCur);
                             var inReader = !!(el.closest && el.closest('.reading-content, #readerarea, .container-chapter-reader, #_imageList, .chapter-content, .page-break, .viewer_img, main'));
                             if (hasLazy || inReader || (el.naturalWidth || 0) >= 200 || r.width >= 200 || r.height >= 200) {

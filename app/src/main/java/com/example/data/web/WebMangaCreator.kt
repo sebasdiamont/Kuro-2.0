@@ -66,7 +66,7 @@ import okhttp3.Request
 
 object WebMangaCreator {
 
-    private const val MAX_PER_HOST_CONNECTIONS = 32
+    private const val MAX_PER_HOST_CONNECTIONS = 40
     private const val MAX_DIAGNOSTICS_IN_MEMORY = 1000
     private const val RESUME_ROOT_DIR_NAME = "kuro_build_resume"
     private const val STALE_RESUME_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
@@ -82,14 +82,14 @@ object WebMangaCreator {
     private val readChunkBufferLocal = ThreadLocal.withInitial { ByteArray(256 * 1024) }
 
     private val httpDispatcher = Dispatcher().apply {
-        maxRequests = 128
-        maxRequestsPerHost = 32
+        maxRequests = 192
+        maxRequestsPerHost = 40
     }
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dispatcher(httpDispatcher)
-            .connectionPool(ConnectionPool(48, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(96, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
@@ -112,6 +112,7 @@ object WebMangaCreator {
     }
 
     private val hostTransformMissCounts = ConcurrentHashMap<String, AtomicInteger>()
+    private val hostWorkingRefererMode = ConcurrentHashMap<String, Int>()
     private val cookieCacheByHost = ConcurrentHashMap<String, Pair<Long, String>>()
     private val viewerUrlCache = ConcurrentHashMap<String, Pair<Long, String>>()
     private val viewerFailCache = ConcurrentHashMap<String, Long>()
@@ -145,7 +146,7 @@ object WebMangaCreator {
     ): Boolean {
         val maxDim = maxOf(w, h)
         val minDim = minOf(w, h)
-        if (minDim < 120 || maxDim < 180) return true
+        if ((minDim < 120 && maxDim < 480) || maxDim < 180) return true
         if (WebPageImageScanner.isLikelyThumbnailUrl(usedUrl) && maxDim < 720) return true
         if (domWidth >= 600 && w in 1 until ((domWidth * 0.62f).toInt())) return true
         return false
@@ -784,9 +785,9 @@ object WebMangaCreator {
         val diagnostics = mutableListOf<CapturedImageDiagnostic>()
 
         val maxWorkers = when {
-            resourceProfile.isLowRamDevice -> 16
-            totalToDownload >= 1500 -> 24
-            else -> 32
+            resourceProfile.isLowRamDevice -> 20
+            totalToDownload >= 1500 -> 40
+            else -> 44
         }
         val workerCount = concurrency.coerceIn(12, maxWorkers).coerceAtMost(pendingTasks.size.coerceAtLeast(1))
 
@@ -1000,7 +1001,12 @@ object WebMangaCreator {
                                         val dHash = fp?.dHash ?: 0L
                                         val spread = fp?.luminanceSpread ?: 0
                                         val optResult = optimizePreset?.let { preset ->
-                                            MangaStorageOptimizer.optimizeImageBytes(payload.bytes, payload.ext, preset)
+                                            MangaStorageOptimizer.optimizeImageBytes(
+                                                origBytes = payload.bytes,
+                                                origExt = payload.ext,
+                                                preset = preset,
+                                                heavyPagesOnly = true
+                                            )
                                         }
                                         val bytesToWrite = optResult?.bytes ?: payload.bytes
                                         val extToWrite = optResult?.ext ?: payload.ext
@@ -2031,7 +2037,12 @@ object WebMangaCreator {
             ?: return DiskStagedImageResult(error = outcome.error ?: "No se pudo descargar la imagen")
 
         val optRes = optimizePreset?.let { preset ->
-            MangaStorageOptimizer.optimizeImageBytes(payload.bytes, payload.ext, preset)
+            MangaStorageOptimizer.optimizeImageBytes(
+                origBytes = payload.bytes,
+                origExt = payload.ext,
+                preset = preset,
+                heavyPagesOnly = true
+            )
         }
         val bytesToWrite = optRes?.bytes ?: payload.bytes
         val extToWrite = optRes?.ext ?: payload.ext
@@ -2039,13 +2050,20 @@ object WebMangaCreator {
 
         baseFileWithoutExt.parentFile?.mkdirs()
         val destFile = File(baseFileWithoutExt.parentFile, "${baseFileWithoutExt.name}.$extToWrite")
-        AdaptiveResourceManager.writeFileAtomically(
-            targetFile = destFile,
-            validateStaging = { f -> f.exists() && f.length() > 0L }
-        ) { tmp ->
-            FileOutputStream(tmp).use { fos ->
+        val tmpFile = File(baseFileWithoutExt.parentFile, "${destFile.name}.${System.nanoTime()}.tmp")
+        try {
+            FileOutputStream(tmpFile).use { fos ->
                 fos.write(bytesToWrite)
             }
+            if (tmpFile.length() <= 0L) throw IOException("Imagen descargada vacía: ${destFile.name}")
+            if (destFile.exists()) destFile.delete()
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { if (tmpFile.exists()) tmpFile.delete() }
+            throw t
         }
         return DiskStagedImageResult(
             file = destFile,
@@ -2079,20 +2097,32 @@ object WebMangaCreator {
             return DiskStagedImageResult(error = "Imagen demasiado pequeña (${w}x${h})")
         }
         val optRes = optimizePreset?.let { preset ->
-            MangaStorageOptimizer.optimizeImageBytes(origBytes, origExt, preset)
+            MangaStorageOptimizer.optimizeImageBytes(
+                origBytes = origBytes,
+                origExt = origExt,
+                preset = preset,
+                heavyPagesOnly = true
+            )
         }
         val finalBytes = optRes?.bytes ?: origBytes
         val finalExt = optRes?.ext ?: origExt
         val crc = computeCrc32(finalBytes)
         baseFileWithoutExt.parentFile?.mkdirs()
         val destFile = File(baseFileWithoutExt.parentFile, "${baseFileWithoutExt.name}.$finalExt")
-        AdaptiveResourceManager.writeFileAtomically(
-            targetFile = destFile,
-            validateStaging = { f -> f.exists() && f.length() > 0L }
-        ) { tmp ->
-            FileOutputStream(tmp).use { fos ->
+        val tmpFile = File(baseFileWithoutExt.parentFile, "${destFile.name}.${System.nanoTime()}.tmp")
+        try {
+            FileOutputStream(tmpFile).use { fos ->
                 fos.write(finalBytes)
             }
+            if (tmpFile.length() <= 0L) throw IOException("Imagen vacía al guardar: ${destFile.name}")
+            if (destFile.exists()) destFile.delete()
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { if (tmpFile.exists()) tmpFile.delete() }
+            throw t
         }
         val isThumb = isLowResThumbnailDims(w, h, urlUsed)
         return DiskStagedImageResult(
@@ -2454,7 +2484,12 @@ object WebMangaCreator {
         val baseViewerUrl = image.viewerPageUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
 
         val hostKey = runCatching { URL(baseImageUrl).host?.lowercase().orEmpty() }.getOrDefault("")
-        val derivedBaseCandidates = deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = false)
+        val skipSpeculativeForHost = hostKey.isNotBlank() && (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 3
+        val isExplicitProxy = isExplicitResizeProxyOrParam(baseImageUrl)
+        val isBaseThumb = WebPageImageScanner.isLikelyThumbnailUrl(baseImageUrl)
+        val derivedBaseCandidates = if (!skipSpeculativeForHost || isExplicitProxy || isBaseThumb) {
+            deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = false)
+        } else emptyList()
 
         val nonSpeculativeSpecs = mutableListOf<CandidateSpec>()
         val speculativeSpecs = mutableListOf<CandidateSpec>()
@@ -2479,14 +2514,14 @@ object WebMangaCreator {
         // 1. Explicit high-res URL from DOM (data-full, data-original, srcset max, <a href="...jpg">)
         if (!baseHighResUrl.isNullOrBlank()) {
             addSpec(baseHighResUrl, referer, isUpgrade = true)
-            deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = false).forEach {
-                addSpec(it, referer, isUpgrade = true, isSpeculative = true)
+            if (!skipSpeculativeForHost || WebPageImageScanner.isLikelyThumbnailUrl(baseHighResUrl)) {
+                deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = false).forEach {
+                    addSpec(it, referer, isUpgrade = true, isSpeculative = true)
+                }
             }
         }
 
         // 2. Direct base image URL when it is not a thumbnail and not an explicit proxy
-        val isExplicitProxy = isExplicitResizeProxyOrParam(baseImageUrl)
-        val isBaseThumb = WebPageImageScanner.isLikelyThumbnailUrl(baseImageUrl)
         if (baseHighResUrl.isNullOrBlank() && !isExplicitProxy && !isBaseThumb) {
             addSpec(baseImageUrl, referer, isUpgrade = true, isSpeculative = false)
         }
@@ -2503,8 +2538,10 @@ object WebMangaCreator {
                 val candIsThumb = WebPageImageScanner.isLikelyThumbnailUrl(normCand)
                 if (!candIsThumb) {
                     addSpec(normCand, referer, isUpgrade = true)
-                    deriveFullResolutionCandidates(normCand, includeSpeculative = false).forEach {
-                        addSpec(it, referer, isUpgrade = true, isSpeculative = true)
+                    if (!skipSpeculativeForHost) {
+                        deriveFullResolutionCandidates(normCand, includeSpeculative = false).forEach {
+                            addSpec(it, referer, isUpgrade = true, isSpeculative = true)
+                        }
                     }
                 }
             }
@@ -2632,7 +2669,7 @@ object WebMangaCreator {
             val currentIsVerifiedOriginal = currentBest != null &&
                 !currentBest.isThumbnailWarning &&
                 !WebPageImageScanner.isLikelyThumbnailUrl(currentBest.urlUsed) &&
-                maxOf(currentBest.width, currentBest.height) >= 600
+                maxOf(currentBest.width, currentBest.height) >= if (spec.url == baseHighResUrl || spec.url == baseImageUrl) 480 else 600
             val remainingNonSpeculativeUpgrades = (i + 1 until candidatesToTest.size).any { idx ->
                 val rem = candidatesToTest[idx]
                 rem.isUpgrade && !rem.isSpeculativeDerived && rem.url !in cacheEvaluatedUrls
@@ -3348,12 +3385,21 @@ object WebMangaCreator {
         isCancelledOrPaused: () -> Boolean = { false },
         maxRetries: Int = 1
     ): Triple<ByteArray, String, String>? {
-        val refererCandidates = buildList {
-            if (referer.isNotBlank()) add(referer)
-            val originRef = extractOriginReferer(referer)
-            if (originRef.isNotBlank() && originRef != referer) add(originRef)
-            add("")
-        }.distinct()
+        val imgHostKey = runCatching { URL(rawUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+        val originRef = extractOriginReferer(referer)
+        val rawModes = buildList {
+            if (referer.isNotBlank()) add(0 to referer)
+            if (originRef.isNotBlank() && originRef != referer) add(1 to originRef)
+            add(2 to "")
+        }.distinctBy { it.second }
+        val preferredMode = if (imgHostKey.isNotBlank()) hostWorkingRefererMode[imgHostKey] else null
+        val refererCandidates = if (preferredMode != null) {
+            val preferred = rawModes.filter { it.first == preferredMode }
+            val others = rawModes.filterNot { it.first == preferredMode }
+            preferred + others
+        } else {
+            rawModes
+        }
 
         var lastError: Throwable? = null
         var refererIdx = 0
@@ -3363,7 +3409,7 @@ object WebMangaCreator {
 
         while (true) {
             if (isCancelledOrPaused()) throw InterruptedException("Pausado")
-            val activeReferer = refererCandidates[refererIdx.coerceAtMost(refererCandidates.lastIndex)]
+            val (modeId, activeReferer) = refererCandidates[refererIdx.coerceAtMost(refererCandidates.lastIndex)]
             val t0 = System.nanoTime() / 1_000_000L
             val res = runCatching {
                 fetchImageBytes(rawUrl, activeReferer, userAgent, cookies, isCancelledOrPaused)
@@ -3371,6 +3417,9 @@ object WebMangaCreator {
             val elapsed = ((System.nanoTime() / 1_000_000L) - t0).coerceAtLeast(1L)
             val value = res.getOrNull()
             if (value != null && value.first.isNotEmpty()) {
+                if (imgHostKey.isNotBlank() && (refererSwitches > 0 || preferredMode == null)) {
+                    hostWorkingRefererMode[imgHostKey] = modeId
+                }
                 AdaptiveResourceManager.recordNetworkOutcome(elapsed, isRateLimited = false, isSuccess = true)
                 return value
             }

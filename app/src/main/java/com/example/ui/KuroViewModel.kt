@@ -4308,7 +4308,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 } else {
-                    val netConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(ctx, 1).coerceIn(2, 4)
+                    val netConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(ctx, 1).coerceIn(6, 12)
                     val sem = Semaphore(netConc)
                     val doneCounter = AtomicInteger(0)
                     val outcomes = coroutineScope {
