@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,18 +29,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Brightness6
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DisplaySettings
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ScreenLockRotation
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,10 +76,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.model.BookBookmark
 import com.example.data.model.BookNote
 import com.example.data.model.BookReadingProfile
@@ -102,497 +121,804 @@ fun EpubTypographyAdvancedSheet(
 ) {
     val kuro = LocalKuroColors.current
     var tab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Perfiles", "Texto", "Diseño", "Lectura")
+    val tabs = remember {
+        listOf(
+            "Perfiles" to Icons.Default.AutoAwesome,
+            "Texto" to Icons.Default.TextFields,
+            "Diseño" to Icons.Default.DisplaySettings,
+            "Lectura" to Icons.Default.Tune
+        )
+    }
+    val bodyScrollState = rememberScrollState()
+    LaunchedEffect(tab) {
+        bodyScrollState.scrollTo(0)
+    }
     var showNewProfileDialog by remember { mutableStateOf(false) }
     var confirmDeleteProfile by remember { mutableStateOf<BookReadingProfile?>(null) }
+
+    val themeLabel = when (readerSettings.epubTheme) {
+        "sepia" -> "Sepia"
+        "light" -> "Claro"
+        "amoled" -> "AMOLED"
+        "custom" -> "Custom"
+        else -> "Oscuro"
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = kuro.bgCard
+        containerColor = kuro.bgCard,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 4.dp)
+                    .width(42.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(kuro.border)
+            )
+        }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 18.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .navigationBarsPadding()
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+            // Pinned Header & Segmented Tabs
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    "Ajustes avanzados del libro",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = kuro.textPrimary
-                )
-                val totalSec = (readingStats?.totalReadingSeconds ?: 0L) + liveSessionSeconds
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(kuro.bgElevated)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.Timer, null, tint = kuro.accent, modifier = Modifier.size(14.dp))
-                    Text(
-                        text = formatDurationLabel(totalSec),
-                        fontFamily = KuroMonoFont,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.textSecondary
-                    )
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                tabs.forEachIndexed { idx, label ->
-                    val sel = tab == idx
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
-                            .clickable { tab = idx }
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                            .testTag("epub_sheet_tab_$idx")
-                    ) {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                            color = if (sel) kuro.accent else kuro.textSecondary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            }
-
-            when (tab) {
-                0 -> {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Text("Perfiles de lectura (Libros)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                        TextButton(
-                            onClick = { showNewProfileDialog = true },
-                            modifier = Modifier.testTag("epub_save_profile_button")
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(kuro.accentSubtle)
+                                .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
                         ) {
-                            Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Guardar actual", color = kuro.accent)
+                            Icon(Icons.Default.MenuBook, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Ajustes del libro",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = "${tabs[tab].first} · $themeLabel · ${readerSettings.epubFontSize}%",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        bookProfiles.forEach { prof ->
-                            val isActive = readerSettings.activeBookProfileId == prof.id
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val totalSec = (readingStats?.totalReadingSeconds ?: 0L) + liveSessionSeconds
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(kuro.bgElevated)
+                                .border(1.dp, kuro.border, RoundedCornerShape(9.dp))
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Timer, null, tint = kuro.accent, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = formatDurationLabel(totalSec),
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textSecondary
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(kuro.bgElevated)
+                        ) {
+                            Icon(Icons.Default.Close, "Cerrar ajustes", tint = kuro.textSecondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                // Segmented 4-tab bar
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(kuro.bgElevated)
+                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                        .padding(4.dp)
+                ) {
+                    tabs.forEachIndexed { idx, (label, icon) ->
+                        val sel = tab == idx
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (sel) kuro.accent else Color.Transparent)
+                                .clickable { tab = idx }
+                                .padding(horizontal = 6.dp, vertical = 7.dp)
+                                .testTag("epub_sheet_tab_$idx")
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (sel) Color.White else kuro.textSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                color = if (sel) Color.White else kuro.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+
+            // Scrollable Body
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(bodyScrollState)
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 12.dp, bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (tab in 0..2) {
+                    EpubLivePreviewCard(readerSettings = readerSettings)
+                }
+
+                when (tab) {
+                    // TAB 0: PERFILES Y TEMA
+                    0 -> {
+                        EpubSettingsSectionCard(
+                            title = "Tema de lectura",
+                            subtitle = "Cambia paleta y contraste de la página.",
+                            icon = Icons.Default.Palette
+                        ) {
+                            val themeSpecs = listOf(
+                                Triple("sepia", "Sepia", Color(0xFFF4ECD8) to Color(0xFF433422)),
+                                Triple("light", "Claro", Color(0xFFFAFAFA) to Color(0xFF1A1A1F)),
+                                Triple("dark", "Oscuro", Color(0xFF1B1C22) to Color(0xFFE4E4E7)),
+                                Triple("amoled", "AMOLED", Color(0xFF000000) to Color(0xFFD4D4D8)),
+                                Triple(
+                                    "custom",
+                                    "Propio",
+                                    parseHexColor(readerSettings.epubCustomBgHex, kuro.bgElevated) to
+                                        parseHexColor(readerSettings.epubCustomTextHex, kuro.textPrimary)
+                                )
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                themeSpecs.forEach { (key, label, palette) ->
+                                    val sel = readerSettings.epubTheme == key
+                                    val (bgCol, fgCol) = palette
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier
+                                            .width(64.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgCard)
+                                            .border(
+                                                width = if (sel) 1.75.dp else 1.dp,
+                                                color = if (sel) kuro.accent else kuro.border,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable { onUpdateSettings { it.copy(epubTheme = key) } }
+                                            .padding(horizontal = 6.dp, vertical = 7.dp)
+                                            .testTag("epub_theme_$key")
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(30.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(bgCol)
+                                                .border(1.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
+                                        ) {
+                                            Text(
+                                                text = "Aa",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = fgCol
+                                            )
+                                            if (sel) {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(2.dp)
+                                                        .size(12.dp)
+                                                        .clip(CircleShape)
+                                                        .background(kuro.accent)
+                                                ) {
+                                                    Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(8.dp))
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (sel) kuro.accent else kuro.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (readerSettings.epubTheme == "custom") {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    var bgHex by remember(readerSettings.epubCustomBgHex) { mutableStateOf(readerSettings.epubCustomBgHex) }
+                                    var fgHex by remember(readerSettings.epubCustomTextHex) { mutableStateOf(readerSettings.epubCustomTextHex) }
+                                    OutlinedTextField(
+                                        value = bgHex,
+                                        onValueChange = {
+                                            bgHex = it
+                                            if (it.matches(Regex("^#[0-9A-Fa-f]{6}$"))) {
+                                                onUpdateSettings { s -> s.copy(epubCustomBgHex = it) }
+                                            }
+                                        },
+                                        label = { Text("Fondo #HEX") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = fgHex,
+                                        onValueChange = {
+                                            fgHex = it
+                                            if (it.matches(Regex("^#[0-9A-Fa-f]{6}$"))) {
+                                                onUpdateSettings { s -> s.copy(epubCustomTextHex = it) }
+                                            }
+                                        },
+                                        label = { Text("Texto #HEX") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(
+                                        Triple("Verde Papel", "#E7F2E4", "#1B2E1E"),
+                                        Triple("Azul Noche", "#0B1324", "#DCE6F8"),
+                                        Triple("Gris Suave", "#202124", "#E8EAED")
+                                    ).forEach { (name, bg, fg) ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(parseHexColor(bg, kuro.bgElevated))
+                                                .border(1.dp, kuro.border, RoundedCornerShape(9.dp))
+                                                .clickable {
+                                                    onUpdateSettings { it.copy(epubCustomBgHex = bg, epubCustomTextHex = fg) }
+                                                }
+                                                .padding(horizontal = 11.dp, vertical = 7.dp)
+                                        ) {
+                                            Text(name, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, color = parseHexColor(fg, kuro.textPrimary))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        EpubSettingsSectionCard(
+                            title = "Perfiles de lectura",
+                            subtitle = "Aplica estilos completos o guarda tu favorito.",
+                            icon = Icons.Default.AutoAwesome,
+                            trailingContent = {
+                                OutlinedButton(
+                                    onClick = { showNewProfileDialog = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("epub_save_profile_button")
+                                ) {
+                                    Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Guardar", color = kuro.accent, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                bookProfiles.forEach { prof ->
+                                    val isActive = readerSettings.activeBookProfileId == prof.id
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (isActive) kuro.accentSubtle else kuro.bgCard)
+                                            .border(if (isActive) 1.5.dp else 1.dp, if (isActive) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                                            .clickable { onApplyProfile(prof) }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                            .testTag("epub_profile_${prof.id}")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (isActive) kuro.accent else kuro.bgElevated)
+                                                    .border(1.dp, if (isActive) kuro.accent else kuro.border, CircleShape)
+                                            ) {
+                                                if (isActive) {
+                                                    Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                                }
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        prof.name,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (isActive) kuro.accent else kuro.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (isActive) {
+                                                        Text(
+                                                            "ACTIVO",
+                                                            fontFamily = KuroMonoFont,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = kuro.accent
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    "${prof.theme.uppercase()} · ${prof.fontSize}% · Interl. ${String.format(Locale.US, "%.1f", prof.lineHeight)}",
+                                                    fontFamily = KuroMonoFont,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.textMuted
+                                                )
+                                            }
+                                        }
+                                        if (!prof.isBuiltIn) {
+                                            IconButton(
+                                                onClick = { confirmDeleteProfile = prof },
+                                                modifier = Modifier.defaultMinSize(44.dp, 44.dp)
+                                            ) {
+                                                Icon(Icons.Default.Delete, "Eliminar perfil", tint = kuro.danger, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 1: TEXTO
+                    1 -> {
+                        EpubSettingsSectionCard(
+                            title = "Tamaño e interlineado",
+                            subtitle = "Ajuste cómodo para lectura prolongada.",
+                            icon = Icons.Default.TextFields
+                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isActive) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (isActive) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
-                                    .clickable { onApplyProfile(prof) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                                    .testTag("epub_profile_${prof.id}")
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column {
+                                    Text("Tamaño de letra", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                                     Text(
-                                        prof.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isActive) kuro.accent else kuro.textPrimary
-                                    )
-                                    Text(
-                                        "Tema: ${prof.theme.uppercase()} · ${prof.fontSize}% · Interlineado ${String.format(Locale.US, "%.1f", prof.lineHeight)}",
+                                        "${readerSettings.epubFontSize}%",
                                         fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.textMuted
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.accent
                                     )
                                 }
-                                if (!prof.isBuiltIn) {
-                                    IconButton(
-                                        onClick = { confirmDeleteProfile = prof },
-                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onUpdateSettings { it.copy(epubFontSize = (it.epubFontSize - 10).coerceAtLeast(70)) }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.heightIn(min = 42.dp)
+                                    ) { Text("A-", fontWeight = FontWeight.Bold, color = kuro.textPrimary, maxLines = 1, softWrap = false) }
+                                    OutlinedButton(
+                                        onClick = {
+                                            onUpdateSettings { it.copy(epubFontSize = (it.epubFontSize + 10).coerceAtMost(240)) }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.heightIn(min = 42.dp)
+                                    ) { Text("A+", fontWeight = FontWeight.Bold, color = kuro.textPrimary, maxLines = 1, softWrap = false) }
+                                }
+                            }
+
+                            var sliderLineHeight by remember(readerSettings.epubLineHeight) { mutableFloatStateOf(readerSettings.epubLineHeight) }
+                            EpubSliderHeader(
+                                label = "Interlineado",
+                                valueLabel = String.format(Locale.US, "%.1f", sliderLineHeight)
+                            )
+                            Slider(
+                                value = sliderLineHeight,
+                                onValueChange = { v ->
+                                    sliderLineHeight = v
+                                    onLivePreviewStyle(readerSettings.copy(epubLineHeight = v))
+                                },
+                                onValueChangeFinished = { onUpdateSettings { it.copy(epubLineHeight = sliderLineHeight) } },
+                                valueRange = 1.0f..2.6f,
+                                colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                            )
+                        }
+
+                        EpubSettingsSectionCard(
+                            title = "Tipografía y grosor",
+                            icon = Icons.Default.MenuBook
+                        ) {
+                            Text("Grosor de fuente", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                listOf(300 to "Ligero", 400 to "Normal", 500 to "Medio", 700 to "Negrita").forEach { (w, lbl) ->
+                                    val sel = readerSettings.epubFontWeight == w
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 42.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgCard)
+                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .clickable { onUpdateSettings { it.copy(epubFontWeight = w) } }
+                                            .padding(horizontal = 4.dp)
                                     ) {
-                                        Icon(Icons.Default.Delete, "Eliminar perfil", tint = kuro.danger, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            lbl,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = when (w) {
+                                                300 -> FontWeight.Light
+                                                500 -> FontWeight.Medium
+                                                700 -> FontWeight.Bold
+                                                else -> FontWeight.Normal
+                                            },
+                                            color = if (sel) kuro.accent else kuro.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text("Familia tipográfica", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                listOf(
+                                    Triple("Georgia, serif", "Serif", FontFamily.Serif),
+                                    Triple("sans-serif", "Sans", FontFamily.SansSerif),
+                                    Triple("monospace", "Mono", FontFamily.Monospace),
+                                    Triple("'Palatino Linotype', Palatino, serif", "Clásica", FontFamily.Serif)
+                                ).forEach { (fam, title, composeFam) ->
+                                    val sel = readerSettings.epubFontFamily == fam
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgCard)
+                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .clickable { onUpdateSettings { it.copy(epubFontFamily = fam) } }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            title,
+                                            fontFamily = composeFam,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (sel) kuro.accent else kuro.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                readerSettings.savedCustomFonts.filter { File(it.filePath).exists() }.forEach { customFont ->
+                                    val sel = readerSettings.epubFontFamily.contains("KuroCustomFont") &&
+                                        readerSettings.epubCustomFontPath == customFont.filePath
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgCard)
+                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                onUpdateSettings {
+                                                    it.copy(
+                                                        epubCustomFontPath = customFont.filePath,
+                                                        epubFontFamily = "'KuroCustomFont', serif"
+                                                    )
+                                                }
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(customFont.name, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = onImportCustomFont,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                            ) {
+                                Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Importar fuente (.ttf / .otf)", color = kuro.accent, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+
+                    // TAB 2: DISEÑO
+                    2 -> {
+                        EpubSettingsSectionCard(
+                            title = "Márgenes y párrafos",
+                            subtitle = "Controla el aire visual de cada página.",
+                            icon = Icons.Default.DisplaySettings
+                        ) {
+                            var marginVal by remember(readerSettings.epubMarginDp) { mutableFloatStateOf(readerSettings.epubMarginDp.toFloat()) }
+                            EpubSliderHeader("Márgenes laterales", "${marginVal.toInt()} px")
+                            Slider(
+                                value = marginVal,
+                                onValueChange = { v ->
+                                    marginVal = v
+                                    onLivePreviewStyle(readerSettings.copy(epubMarginDp = v.toInt()))
+                                },
+                                onValueChangeFinished = { onUpdateSettings { it.copy(epubMarginDp = marginVal.toInt()) } },
+                                valueRange = 8f..48f,
+                                colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                            )
+
+                            var paraVal by remember(readerSettings.epubParagraphSpacing) { mutableFloatStateOf(readerSettings.epubParagraphSpacing) }
+                            EpubSliderHeader("Espacio entre párrafos", "${String.format(Locale.US, "%.2f", paraVal)} em")
+                            Slider(
+                                value = paraVal,
+                                onValueChange = { v ->
+                                    paraVal = v
+                                    onLivePreviewStyle(readerSettings.copy(epubParagraphSpacing = v))
+                                },
+                                onValueChangeFinished = { onUpdateSettings { it.copy(epubParagraphSpacing = paraVal) } },
+                                valueRange = 0.2f..2.0f,
+                                colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                            )
+
+                            var indentVal by remember(readerSettings.epubTextIndentEm) { mutableFloatStateOf(readerSettings.epubTextIndentEm) }
+                            EpubSliderHeader("Sangría primera línea", "${String.format(Locale.US, "%.1f", indentVal)} em")
+                            Slider(
+                                value = indentVal,
+                                onValueChange = { v ->
+                                    indentVal = v
+                                    onLivePreviewStyle(readerSettings.copy(epubTextIndentEm = v))
+                                },
+                                onValueChangeFinished = { onUpdateSettings { it.copy(epubTextIndentEm = indentVal) } },
+                                valueRange = 0f..2.5f,
+                                colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                            )
+                        }
+
+                        EpubSettingsSectionCard(
+                            title = "Alineación y columna",
+                            icon = Icons.Default.Tune
+                        ) {
+                            Text("Alineación de texto", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                listOf("left" to "Izquierda", "justify" to "Justificado", "start" to "Natural").forEach { (key, lbl) ->
+                                    val sel = readerSettings.epubTextAlign == key
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 42.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgCard)
+                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .clickable { onUpdateSettings { it.copy(epubTextAlign = key) } }
+                                            .padding(horizontal = 6.dp)
+                                    ) {
+                                        Text(
+                                            lbl,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (sel) kuro.accent else kuro.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+
+                            EpubSliderHeader("Ancho máximo de columna", "${readerSettings.epubMaxWidthDp} px")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                listOf(540 to "Estrecho", 720 to "Normal", 960 to "Amplio", 1400 to "Full").forEach { (w, lbl) ->
+                                    val sel = readerSettings.epubMaxWidthDp == w
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 42.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgCard)
+                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .clickable { onUpdateSettings { it.copy(epubMaxWidthDp = w) } }
+                                            .padding(horizontal = 4.dp)
+                                    ) {
+                                        Text(
+                                            lbl,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (sel) kuro.accent else kuro.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     }
                                 }
                             }
                         }
                     }
 
-                    Text("Tema de lectura", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        listOf(
-                            "sepia" to "Sepia",
-                            "light" to "Claro",
-                            "dark" to "Oscuro",
-                            "amoled" to "AMOLED",
-                            "custom" to "Personalizado"
-                        ).forEach { (key, label) ->
-                            val sel = readerSettings.epubTheme == key
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onUpdateSettings { it.copy(epubTheme = key) } }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                                    .testTag("epub_theme_$key")
-                            ) {
-                                Text(label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
+                    // TAB 3: LECTURA
+                    3 -> {
+                        EpubSettingsSectionCard(
+                            title = "Navegación y ritmo",
+                            subtitle = "Elige entre hojas paginadas o desplazamiento continuo.",
+                            icon = Icons.Default.MenuBook
+                        ) {
+                            EpubSwitchRow(
+                                title = "Modo paginado por hojas",
+                                checked = readerSettings.epubPaginatedMode,
+                                onCheckedChange = { v ->
+                                    onUpdateSettings { it.copy(epubPaginatedMode = v, epubAutoScrollEnabled = if (v) false else it.epubAutoScrollEnabled) }
+                                }
+                            )
+                            HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                            EpubSwitchRow(
+                                title = "Avance automático de capítulo al terminar",
+                                checked = readerSettings.epubAutoNextChapter,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(epubAutoNextChapter = v) } }
+                            )
+                            if (!readerSettings.epubPaginatedMode) {
+                                HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                                EpubSwitchRow(
+                                    title = "Desplazamiento automático (Auto-scroll)",
+                                    checked = readerSettings.epubAutoScrollEnabled,
+                                    onCheckedChange = { v -> onUpdateSettings { it.copy(epubAutoScrollEnabled = v) } }
+                                )
+                                var scrollSpd by remember(readerSettings.epubAutoScrollSpeed) { mutableFloatStateOf(readerSettings.epubAutoScrollSpeed) }
+                                EpubSliderHeader("Velocidad de auto-scroll", String.format(Locale.US, "%.1fx", scrollSpd))
+                                Slider(
+                                    value = scrollSpd,
+                                    onValueChange = { scrollSpd = it },
+                                    onValueChangeFinished = { onUpdateSettings { it.copy(epubAutoScrollSpeed = scrollSpd) } },
+                                    valueRange = 0.4f..3.0f,
+                                    colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                                )
                             }
                         }
-                    }
 
-                    if (readerSettings.epubTheme == "custom") {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            var bgHex by remember(readerSettings.epubCustomBgHex) { mutableStateOf(readerSettings.epubCustomBgHex) }
-                            var fgHex by remember(readerSettings.epubCustomTextHex) { mutableStateOf(readerSettings.epubCustomTextHex) }
-                            OutlinedTextField(
-                                value = bgHex,
-                                onValueChange = {
-                                    bgHex = it
-                                    if (it.matches(Regex("^#[0-9A-Fa-f]{6}$"))) {
-                                        onUpdateSettings { s -> s.copy(epubCustomBgHex = it) }
+                        EpubSettingsSectionCard(
+                            title = "Brillo y orientación",
+                            icon = Icons.Default.Brightness6
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val bLabel = if (readerSettings.tempWindowBrightness < 0f) "Sistema" else "${(readerSettings.tempWindowBrightness * 100).toInt()}%"
+                                EpubSliderHeader("Brillo temporal ventana", bLabel, modifier = Modifier.weight(1f))
+                                if (readerSettings.tempWindowBrightness >= 0f) {
+                                    TextButton(onClick = { onUpdateSettings { it.copy(tempWindowBrightness = -1f) } }) {
+                                        Text("Usar sistema", color = kuro.accent, style = MaterialTheme.typography.labelSmall)
                                     }
-                                },
-                                label = { Text("Fondo #HEX") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = fgHex,
-                                onValueChange = {
-                                    fgHex = it
-                                    if (it.matches(Regex("^#[0-9A-Fa-f]{6}$"))) {
-                                        onUpdateSettings { s -> s.copy(epubCustomTextHex = it) }
-                                    }
-                                },
-                                label = { Text("Texto #HEX") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                Triple("Verde Papel", "#E7F2E4", "#1B2E1E"),
-                                Triple("Azul Noche", "#0B1324", "#DCE6F8"),
-                                Triple("Gris Suave", "#202124", "#E8EAED")
-                            ).forEach { (name, bg, fg) ->
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(parseHexColor(bg, kuro.bgElevated))
-                                        .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            onUpdateSettings { it.copy(epubCustomBgHex = bg, epubCustomTextHex = fg) }
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text(name, style = MaterialTheme.typography.labelSmall, color = parseHexColor(fg, kuro.textPrimary))
                                 }
                             }
-                        }
-                    }
-                }
+                            Slider(
+                                value = if (readerSettings.tempWindowBrightness < 0f) 0.5f else readerSettings.tempWindowBrightness,
+                                onValueChange = { v -> onUpdateSettings { it.copy(tempWindowBrightness = v.coerceIn(0.05f, 1.0f)) } },
+                                valueRange = 0.05f..1.0f,
+                                colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                            )
 
-                1 -> {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Tamaño de letra (${readerSettings.epubFontSize}%)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    onUpdateSettings { it.copy(epubFontSize = (it.epubFontSize - 10).coerceAtLeast(70)) }
-                                },
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) { Text("A-", color = kuro.textPrimary, maxLines = 1, softWrap = false) }
-                            OutlinedButton(
-                                onClick = {
-                                    onUpdateSettings { it.copy(epubFontSize = (it.epubFontSize + 10).coerceAtMost(240)) }
-                                },
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) { Text("A+", color = kuro.textPrimary, maxLines = 1, softWrap = false) }
-                        }
-                    }
+                            HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
 
-                    var sliderLineHeight by remember(readerSettings.epubLineHeight) { mutableFloatStateOf(readerSettings.epubLineHeight) }
-                    Text("Interlineado (${String.format(Locale.US, "%.1f", sliderLineHeight)})", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Slider(
-                        value = sliderLineHeight,
-                        onValueChange = { v ->
-                            sliderLineHeight = v
-                            onLivePreviewStyle(readerSettings.copy(epubLineHeight = v))
-                        },
-                        onValueChangeFinished = { onUpdateSettings { it.copy(epubLineHeight = sliderLineHeight) } },
-                        valueRange = 1.0f..2.6f,
-                        colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
-                    )
-
-                    Text("Grosor de fuente (${readerSettings.epubFontWeight})", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        listOf(300 to "Ligero", 400 to "Normal", 500 to "Medio", 700 to "Negrita").forEach { (w, lbl) ->
-                            val sel = readerSettings.epubFontWeight == w
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onUpdateSettings { it.copy(epubFontWeight = w) } }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Text(lbl, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
+                                Icon(Icons.Default.ScreenLockRotation, null, tint = kuro.textSecondary, modifier = Modifier.size(15.dp))
+                                Text("Bloqueo de orientación (al salir restaura)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                             }
-                        }
-                    }
-
-                    Text("Fuente", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        listOf(
-                            "Georgia, serif" to "Serif",
-                            "sans-serif" to "Sans",
-                            "monospace" to "Mono",
-                            "'Palatino Linotype', Palatino, serif" to "Clásica"
-                        ).forEach { (fam, title) ->
-                            val sel = readerSettings.epubFontFamily == fam
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onUpdateSettings { it.copy(epubFontFamily = fam) } }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(title, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
-                            }
-                        }
-                        readerSettings.savedCustomFonts.filter { File(it.filePath).exists() }.forEach { customFont ->
-                            val sel = readerSettings.epubFontFamily.contains("KuroCustomFont") &&
-                                readerSettings.epubCustomFontPath == customFont.filePath
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        onUpdateSettings {
-                                            it.copy(
-                                                epubCustomFontPath = customFont.filePath,
-                                                epubFontFamily = "'KuroCustomFont', serif"
-                                            )
-                                        }
+                                listOf("auto" to "Auto", "portrait" to "Vertical", "landscape" to "Horizontal").forEach { (key, lbl) ->
+                                    val sel = readerSettings.orientationLock == key
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 42.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgCard)
+                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .clickable { onUpdateSettings { it.copy(orientationLock = key) } }
+                                            .padding(horizontal = 8.dp)
+                                    ) {
+                                        Text(
+                                            lbl,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (sel) kuro.accent else kuro.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                            ) {
-                                Text(customFont.name, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = onImportCustomFont,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    ) {
-                        Text("Importar fuente (.ttf / .otf)", color = kuro.accent, maxLines = 1, softWrap = false)
-                    }
-                }
-
-                2 -> {
-                    var marginVal by remember(readerSettings.epubMarginDp) { mutableFloatStateOf(readerSettings.epubMarginDp.toFloat()) }
-                    Text("Márgenes laterales (${marginVal.toInt()} px)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Slider(
-                        value = marginVal,
-                        onValueChange = { v ->
-                            marginVal = v
-                            onLivePreviewStyle(readerSettings.copy(epubMarginDp = v.toInt()))
-                        },
-                        onValueChangeFinished = { onUpdateSettings { it.copy(epubMarginDp = marginVal.toInt()) } },
-                        valueRange = 8f..48f,
-                        colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
-                    )
-
-                    var paraVal by remember(readerSettings.epubParagraphSpacing) { mutableFloatStateOf(readerSettings.epubParagraphSpacing) }
-                    Text("Espacio entre párrafos (${String.format(Locale.US, "%.2f", paraVal)} em)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Slider(
-                        value = paraVal,
-                        onValueChange = { v ->
-                            paraVal = v
-                            onLivePreviewStyle(readerSettings.copy(epubParagraphSpacing = v))
-                        },
-                        onValueChangeFinished = { onUpdateSettings { it.copy(epubParagraphSpacing = paraVal) } },
-                        valueRange = 0.2f..2.0f,
-                        colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
-                    )
-
-                    var indentVal by remember(readerSettings.epubTextIndentEm) { mutableFloatStateOf(readerSettings.epubTextIndentEm) }
-                    Text("Sangría primera línea (${String.format(Locale.US, "%.1f", indentVal)} em)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Slider(
-                        value = indentVal,
-                        onValueChange = { v ->
-                            indentVal = v
-                            onLivePreviewStyle(readerSettings.copy(epubTextIndentEm = v))
-                        },
-                        onValueChangeFinished = { onUpdateSettings { it.copy(epubTextIndentEm = indentVal) } },
-                        valueRange = 0f..2.5f,
-                        colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
-                    )
-
-                    Text("Alineación de texto", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        listOf("left" to "Izquierda", "justify" to "Justificado", "start" to "Natural").forEach { (key, lbl) ->
-                            val sel = readerSettings.epubTextAlign == key
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onUpdateSettings { it.copy(epubTextAlign = key) } }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                            ) {
-                                Text(lbl, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-
-                    Text("Ancho máximo de columna (${readerSettings.epubMaxWidthDp}px)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        listOf(540 to "Estrecho", 720 to "Normal", 960 to "Amplio", 1400 to "Completo").forEach { (w, lbl) ->
-                            val sel = readerSettings.epubMaxWidthDp == w
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onUpdateSettings { it.copy(epubMaxWidthDp = w) } }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                            ) {
-                                Text(lbl, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-                }
-
-                3 -> {
-                    EpubSwitchRow(
-                        title = "Modo paginado por hojas",
-                        checked = readerSettings.epubPaginatedMode,
-                        onCheckedChange = { v ->
-                            onUpdateSettings { it.copy(epubPaginatedMode = v, epubAutoScrollEnabled = if (v) false else it.epubAutoScrollEnabled) }
-                        }
-                    )
-
-                    EpubSwitchRow(
-                        title = "Avance automático de capítulo al terminar",
-                        checked = readerSettings.epubAutoNextChapter,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(epubAutoNextChapter = v) } }
-                    )
-
-                    if (!readerSettings.epubPaginatedMode) {
-                        EpubSwitchRow(
-                            title = "Desplazamiento automático (Auto-scroll)",
-                            checked = readerSettings.epubAutoScrollEnabled,
-                            onCheckedChange = { v -> onUpdateSettings { it.copy(epubAutoScrollEnabled = v) } }
-                        )
-                        var scrollSpd by remember(readerSettings.epubAutoScrollSpeed) { mutableFloatStateOf(readerSettings.epubAutoScrollSpeed) }
-                        Text("Velocidad de auto-scroll (${String.format(Locale.US, "%.1fx", scrollSpd)})", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                        Slider(
-                            value = scrollSpd,
-                            onValueChange = { scrollSpd = it },
-                            onValueChangeFinished = { onUpdateSettings { it.copy(epubAutoScrollSpeed = scrollSpd) } },
-                            valueRange = 0.4f..3.0f,
-                            colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        val bLabel = if (readerSettings.tempWindowBrightness < 0f) "Sistema" else "${(readerSettings.tempWindowBrightness * 100).toInt()}%"
-                        Text("Brillo temporal ventana ($bLabel)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                        if (readerSettings.tempWindowBrightness >= 0f) {
-                            TextButton(onClick = { onUpdateSettings { it.copy(tempWindowBrightness = -1f) } }) {
-                                Text("Usar sistema", color = kuro.accent)
-                            }
-                        }
-                    }
-                    Slider(
-                        value = if (readerSettings.tempWindowBrightness < 0f) 0.5f else readerSettings.tempWindowBrightness,
-                        onValueChange = { v -> onUpdateSettings { it.copy(tempWindowBrightness = v.coerceIn(0.05f, 1.0f)) } },
-                        valueRange = 0.05f..1.0f,
-                        colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
-                    )
-
-                    Text("Bloqueo de orientación (al salir restaura)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        listOf("auto" to "Auto", "portrait" to "Vertical", "landscape" to "Horizontal").forEach { (key, lbl) ->
-                            val sel = readerSettings.orientationLock == key
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onUpdateSettings { it.copy(orientationLock = key) } }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                            ) {
-                                Text(lbl, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
@@ -1000,6 +1326,163 @@ fun EpubSearchAndDictionarySheet(
             } else if (searchQuery.trim().length >= 2) {
                 Text("Sin coincidencias para \"$searchQuery\".", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
             }
+        }
+    }
+}
+
+@Composable
+private fun EpubLivePreviewCard(readerSettings: ReaderSettings) {
+    val kuro = LocalKuroColors.current
+    val (bgColor, textColor) = when (readerSettings.epubTheme) {
+        "sepia" -> Color(0xFFF4ECD8) to Color(0xFF433422)
+        "light" -> Color(0xFFFAFAFA) to Color(0xFF1A1A1F)
+        "amoled" -> Color(0xFF000000) to Color(0xFFD4D4D8)
+        "custom" -> parseHexColor(readerSettings.epubCustomBgHex, Color(0xFF1B1C22)) to
+            parseHexColor(readerSettings.epubCustomTextHex, Color(0xFFE4E4E7))
+        else -> Color(0xFF1B1C22) to Color(0xFFE4E4E7)
+    }
+    val fontFamily = when {
+        readerSettings.epubFontFamily.contains("monospace", ignoreCase = true) -> FontFamily.Monospace
+        readerSettings.epubFontFamily.contains("sans-serif", ignoreCase = true) -> FontFamily.SansSerif
+        else -> FontFamily.Serif
+    }
+    val fontWeight = when (readerSettings.epubFontWeight) {
+        300 -> FontWeight.Light
+        500 -> FontWeight.Medium
+        700 -> FontWeight.Bold
+        else -> FontWeight.Normal
+    }
+    val textAlign = when (readerSettings.epubTextAlign) {
+        "justify" -> TextAlign.Justify
+        "left" -> TextAlign.Left
+        else -> TextAlign.Start
+    }
+    val previewSp = (readerSettings.epubFontSize / 100f * 13f).coerceIn(10f, 19f)
+    val horizPad = (readerSettings.epubMarginDp * 0.45f).coerceIn(8f, 24f)
+    val indentSp = (readerSettings.epubTextIndentEm * 10f).coerceIn(0f, 24f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgColor)
+            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+            .padding(horizontal = horizPad.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = "VISTA PREVIA",
+            fontFamily = KuroMonoFont,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            color = textColor.copy(alpha = 0.5f)
+        )
+        Text(
+            text = "Era una noche tranquila y la lectura fluía sin prisa entre páginas claras y cómodas.",
+            color = textColor,
+            style = TextStyle(
+                fontFamily = fontFamily,
+                fontWeight = fontWeight,
+                fontSize = previewSp.sp,
+                lineHeight = (previewSp * readerSettings.epubLineHeight.coerceIn(1.0f, 2.2f)).sp,
+                textAlign = textAlign,
+                textIndent = TextIndent(firstLine = indentSp.sp)
+            ),
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun EpubSettingsSectionCard(
+    title: String,
+    subtitle: String? = null,
+    icon: ImageVector,
+    trailingContent: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(kuro.bgElevated)
+            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+            .padding(13.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(kuro.accentSubtle)
+                ) {
+                    Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                }
+                Column {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textMuted
+                        )
+                    }
+                }
+            }
+            if (trailingContent != null) {
+                trailingContent()
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+private fun EpubSliderHeader(
+    label: String,
+    valueLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val kuro = LocalKuroColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(kuro.bgCard)
+                .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        ) {
+            Text(
+                text = valueLabel,
+                fontFamily = KuroMonoFont,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = kuro.accent
+            )
         }
     }
 }

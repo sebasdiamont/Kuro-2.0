@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ChromeReaderMode
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Check
@@ -38,9 +39,13 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.ScreenLockRotation
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,6 +81,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.model.DEFAULT_TRANSLATION_PROVIDERS
 import com.example.data.model.MangaReadingProfile
 import com.example.data.model.ReaderBackgroundColor
@@ -244,11 +250,34 @@ fun ReaderSettingsSheet(
                     }
                 }
 
+                // Compact live summary strip
+                val activeModeBadge = when (settings.mangaTranslationPresentation) {
+                    "experimental" -> "Experimental"
+                    "blurred_bg", "inpaint", "soft_blend", "soft_blur", "translucent" -> "Difuminado"
+                    else -> "Sólido"
+                }
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    ReaderQuickStatChip(label = "Dirección", value = settings.readingDirection.label)
+                    ReaderQuickStatChip(label = "Escala", value = settings.scaleMode.label)
+                    ReaderQuickStatChip(label = "Brillo", value = "${settings.brightness}%")
+                    ReaderQuickStatChip(label = "Traductor", value = activeModeBadge, accent = true)
+                }
+
+                // Segmented Pinned Tab Bar
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(kuro.bgElevated)
+                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
                         .horizontalScroll(tabScrollState)
+                        .padding(4.dp)
                 ) {
                     tabs.forEachIndexed { idx, entry ->
                         val sel = tab == idx
@@ -256,12 +285,11 @@ fun ReaderSettingsSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(if (sel) kuro.accent else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(11.dp))
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (sel) kuro.accent else Color.Transparent)
                                 .clickable { tab = idx }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
                                 .testTag("manga_settings_tab_$idx")
                         ) {
                             Icon(
@@ -303,36 +331,55 @@ fun ReaderSettingsSheet(
                             subtitle = "Elige cómo pasar o desplazar las páginas.",
                             icon = Icons.AutoMirrored.Filled.ChromeReaderMode
                         ) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                ReadingDirection.entries.forEach { dir ->
-                                    SettingsOptionChip(
-                                        label = dir.label,
-                                        selected = settings.readingDirection == dir,
-                                        onClick = {
-                                            onUpdate {
-                                                it.copy(
-                                                    readingDirection = dir,
-                                                    cascadeAutoScrollEnabled = if (dir == ReadingDirection.WEBTOON) it.cascadeAutoScrollEnabled else false
-                                                )
+                            val dirEntries = ReadingDirection.entries.toList()
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                dirEntries.chunked(2).forEach { pair ->
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        pair.forEach { dir ->
+                                            val dirIcon = when (dir) {
+                                                ReadingDirection.WEBTOON -> Icons.Default.SwapVert
+                                                else -> Icons.Default.SwapHoriz
                                             }
+                                            ReaderTileOption(
+                                                label = dir.label,
+                                                icon = dirIcon,
+                                                selected = settings.readingDirection == dir,
+                                                onClick = {
+                                                    onUpdate {
+                                                        it.copy(
+                                                            readingDirection = dir,
+                                                            cascadeAutoScrollEnabled = if (dir == ReadingDirection.WEBTOON) it.cascadeAutoScrollEnabled else false
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            )
                                         }
-                                    )
+                                        if (pair.size == 1) {
+                                            Spacer(Modifier.weight(1f))
+                                        }
+                                    }
                                 }
                             }
                         }
 
                         ReaderSettingsSectionCard(
                             title = if (settings.readingDirection == ReadingDirection.WEBTOON) "Flujo en cascada" else "Paginación y ritmo",
+                            subtitle = if (settings.readingDirection == ReadingDirection.WEBTOON) {
+                                "Controla el espacio vertical y desplazamiento continuo."
+                            } else {
+                                "Ajusta vista doble y avance automático."
+                            },
                             icon = Icons.Default.DisplaySettings
                         ) {
                             if (settings.readingDirection != ReadingDirection.WEBTOON) {
                                 ToggleLine("Doble página (apaisado / tablet)", settings.isDoubleSpread) { v ->
                                     onUpdate { it.copy(isDoubleSpread = v) }
                                 }
+                                HorizontalDivider(color = kuro.border.copy(alpha = 0.4f))
                                 ToggleLine("Avance automático de página", settings.autoPageAdvanceEnabled) { v ->
                                     onUpdate { it.copy(autoPageAdvanceEnabled = v) }
                                 }
@@ -353,6 +400,7 @@ fun ReaderSettingsSheet(
                                     valueRange = 0f..36f,
                                     colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
                                 )
+                                HorizontalDivider(color = kuro.border.copy(alpha = 0.4f))
                                 ToggleLine("Desplazamiento automático en Cascada", settings.cascadeAutoScrollEnabled) { v ->
                                     onUpdate { it.copy(cascadeAutoScrollEnabled = v) }
                                 }
@@ -376,42 +424,61 @@ fun ReaderSettingsSheet(
                     1 -> {
                         ReaderSettingsSectionCard(
                             title = "Escala y rotación",
-                            icon = Icons.Default.Image
+                            subtitle = "Adapta cada viñeta al tamaño de tu pantalla.",
+                            icon = Icons.Default.AspectRatio
                         ) {
                             Text("Escala de ajuste", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                ScaleMode.entries.forEach { sc ->
-                                    SettingsOptionChip(
-                                        label = sc.label,
-                                        selected = settings.scaleMode == sc,
-                                        onClick = { onUpdate { it.copy(scaleMode = sc) } }
-                                    )
+                            val scaleEntries = ScaleMode.entries.toList()
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                scaleEntries.chunked(2).forEach { pair ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        pair.forEach { sc ->
+                                            ReaderTileOption(
+                                                label = sc.label,
+                                                icon = Icons.Default.AspectRatio,
+                                                selected = settings.scaleMode == sc,
+                                                onClick = { onUpdate { it.copy(scaleMode = sc) } },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                    }
                                 }
                             }
 
                             Spacer(Modifier.height(2.dp))
                             LabeledSliderHeader("Rotación de páginas", "${settings.mangaRotationDeg}°")
-                            FlowRow(
+                            Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 listOf(0, 90, 180, 270).forEach { deg ->
-                                    SettingsOptionChip(
-                                        label = "${deg}°",
-                                        selected = settings.mangaRotationDeg == deg,
-                                        onClick = { onUpdate { it.copy(mangaRotationDeg = deg) } }
-                                    )
+                                    val sel = settings.mangaRotationDeg == deg
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 42.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgCard)
+                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .clickable { onUpdate { it.copy(mangaRotationDeg = deg) } }
+                                    ) {
+                                        Text(
+                                            text = "${deg}°",
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (sel) kuro.accent else kuro.textPrimary
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         ReaderSettingsSectionCard(
                             title = "Fondo del lienzo",
+                            subtitle = "Color alrededor de las páginas fuera de proporción.",
                             icon = Icons.Default.Palette
                         ) {
                             val isCustomBgActive = ReaderBackgroundColor.entries.none {
@@ -426,13 +493,35 @@ fun ReaderSettingsSheet(
                             ) {
                                 ReaderBackgroundColor.entries.forEach { bg ->
                                     val sel = settings.backgroundColor == bg && settings.mangaCustomBgHex.equals(bg.hex, ignoreCase = true)
-                                    SettingsOptionChip(
-                                        label = bg.label,
-                                        selected = sel,
-                                        onClick = {
-                                            onUpdate { it.copy(backgroundColor = bg, mangaCustomBgHex = bg.hex) }
-                                        }
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgCard)
+                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(11.dp))
+                                            .clickable {
+                                                onUpdate { it.copy(backgroundColor = bg, mangaCustomBgHex = bg.hex) }
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .clip(CircleShape)
+                                                .background(parseHexColor(bg.hex, Color.Black))
+                                                .border(1.dp, kuro.border, CircleShape)
+                                        )
+                                        Text(
+                                            text = bg.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (sel) kuro.accent else kuro.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
 
@@ -441,11 +530,11 @@ fun ReaderSettingsSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(11.dp))
                                     .background(kuro.bgCard)
-                                    .border(1.dp, if (isCustomBgActive) kuro.accent.copy(alpha = 0.6f) else kuro.border, RoundedCornerShape(10.dp))
+                                    .border(1.dp, if (isCustomBgActive) kuro.accent.copy(alpha = 0.6f) else kuro.border, RoundedCornerShape(11.dp))
                                     .clickable { showCustomBg = !showCustomBg }
-                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -453,13 +542,13 @@ fun ReaderSettingsSheet(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(16.dp)
+                                            .size(18.dp)
                                             .clip(CircleShape)
                                             .background(parseHexColor(settings.mangaCustomBgHex, Color.Black))
                                             .border(1.dp, kuro.border, CircleShape)
                                     )
                                     Text(
-                                        text = "Personalizado (#HEX)",
+                                        text = "Color personalizado (#HEX)",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (isCustomBgActive) kuro.accent else kuro.textPrimary
                                     )
@@ -520,7 +609,8 @@ fun ReaderSettingsSheet(
                     // TAB 2: PANTALLA
                     2 -> {
                         ReaderSettingsSectionCard(
-                            title = "Brillo",
+                            title = "Brillo de lectura",
+                            subtitle = "Ajusta la intensidad de imagen o el brillo temporal.",
                             icon = Icons.Default.Brightness6
                         ) {
                             LabeledSliderHeader("Brillo de imagen", "${settings.brightness}%")
@@ -530,6 +620,34 @@ fun ReaderSettingsSheet(
                                 valueRange = 40f..150f,
                                 colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
                             )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                listOf(60, 85, 100, 125).forEach { pct ->
+                                    val sel = settings.brightness == pct
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgCard)
+                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
+                                            .clickable { onUpdate { it.copy(brightness = pct) } }
+                                            .padding(vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = "$pct%",
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (sel) kuro.accent else kuro.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -554,22 +672,24 @@ fun ReaderSettingsSheet(
 
                         ReaderSettingsSectionCard(
                             title = "Orientación y visibilidad",
-                            icon = Icons.Default.DisplaySettings
+                            icon = Icons.Default.ScreenLockRotation
                         ) {
                             Text("Orientación de pantalla (al salir restaura)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                            FlowRow(
+                            Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 listOf("auto" to "Auto", "portrait" to "Vertical", "landscape" to "Horizontal").forEach { (key, lbl) ->
-                                    SettingsOptionChip(
+                                    ReaderTileOption(
                                         label = lbl,
                                         selected = settings.orientationLock == key,
-                                        onClick = { onUpdate { it.copy(orientationLock = key) } }
+                                        onClick = { onUpdate { it.copy(orientationLock = key) } },
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
                             }
+
+                            HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
 
                             ToggleLine("Invertir colores (modo nocturno páginas)", settings.invertColors) { v ->
                                 onUpdate { it.copy(invertColors = v) }
@@ -583,27 +703,34 @@ fun ReaderSettingsSheet(
                     // TAB 3: CONTROLES
                     3 -> {
                         ReaderSettingsSectionCard(
-                            title = "Controles e interacción",
+                            title = "Interacción y toques",
+                            subtitle = "Personaliza gestos y comportamiento de la barra.",
                             icon = Icons.Default.TouchApp
                         ) {
                             ToggleLine("Zoom con doble toque", settings.doubleTapZoom) { v ->
                                 onUpdate { it.copy(doubleTapZoom = v) }
                             }
+                            HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
                             ToggleLine("Ocultar controles automáticamente", settings.autoHideControls) { v ->
                                 onUpdate { it.copy(autoHideControls = v) }
                             }
-                            Spacer(Modifier.height(2.dp))
-                            Text("Sensibilidad de gesto", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                            FlowRow(
+                        }
+
+                        ReaderSettingsSectionCard(
+                            title = "Sensibilidad de gesto",
+                            subtitle = "Define qué tan rápido responde el deslizamiento.",
+                            icon = Icons.Default.Visibility
+                        ) {
+                            Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 SwipeSensitivity.entries.forEach { sw ->
-                                    SettingsOptionChip(
+                                    ReaderTileOption(
                                         label = sw.label,
                                         selected = settings.swipeSensitivity == sw,
-                                        onClick = { onUpdate { it.copy(swipeSensitivity = sw) } }
+                                        onClick = { onUpdate { it.copy(swipeSensitivity = sw) } },
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
                             }
@@ -860,6 +987,94 @@ private fun ReaderSettingsSectionCard(
             }
         }
         content()
+    }
+}
+
+@Composable
+private fun ReaderQuickStatChip(
+    label: String,
+    value: String,
+    accent: Boolean = false
+) {
+    val kuro = LocalKuroColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (accent) kuro.accentSubtle else kuro.bgElevated)
+            .border(1.dp, if (accent) kuro.accent.copy(alpha = 0.4f) else kuro.border, RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            color = if (accent) kuro.accent else kuro.textMuted,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            text = value,
+            fontFamily = KuroMonoFont,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (accent) kuro.accent else kuro.textPrimary,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun ReaderTileOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null
+) {
+    val kuro = LocalKuroColors.current
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (selected) kuro.accentSubtle else kuro.bgCard)
+            .border(if (selected) 1.5.dp else 1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(11.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxWidth().align(Alignment.Center)
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) kuro.accent else kuro.textSecondary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) kuro.accent else kuro.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (selected) {
+                Spacer(Modifier.width(5.dp))
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = kuro.accent,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
     }
 }
 
