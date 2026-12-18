@@ -708,6 +708,15 @@ fun WebBrowserScreen(
     onImportDownloadedFile: suspend (file: File, displayFilename: String, mimeType: String?) -> Result<String> = { _, _, _ ->
         Result.failure(UnsupportedOperationException("Importación no disponible"))
     },
+    onStartBackgroundWebDownload: (
+        url: String,
+        referer: String,
+        cookies: String,
+        userAgent: String,
+        desiredFilename: String,
+        mimeType: String?,
+        destination: ExternalDownloadDestination
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     autoPilotState: MangaAutoPilotState = MangaAutoPilotState(),
     onAutoPilotStatus: (String) -> Unit = {},
     onAutoPilotStepUpdate: (MangaAutoPilotStep, String) -> Unit = { _, msg -> onAutoPilotStatus(msg) },
@@ -4296,6 +4305,9 @@ fun WebBrowserScreen(
         ExternalWebDownloadDialog(
             request = dlReq,
             onImportIntoApp = onImportDownloadedFile,
+            onStartBackgroundDownload = { url, ref, ck, ua, name, mime, dest ->
+                onStartBackgroundWebDownload(url, ref, ck, ua, name, mime, dest)
+            },
             onShowMessage = showMessageState,
             onDismiss = {
                 pendingExternalDownload = null
@@ -6644,6 +6656,7 @@ private fun isDirectDownloadDocumentUrl(rawUrl: String): Boolean {
 private fun ExternalWebDownloadDialog(
     request: ExternalWebDownloadRequest,
     onImportIntoApp: suspend (file: File, displayFilename: String, mimeType: String?) -> Result<String>,
+    onStartBackgroundDownload: ((url: String, referer: String, cookies: String, userAgent: String, filename: String, mimeType: String?, destination: ExternalDownloadDestination) -> Unit)? = null,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -6691,6 +6704,25 @@ private fun ExternalWebDownloadDialog(
 
     fun startDownload(targetDest: ExternalDownloadDestination) {
         if (isDownloading) return
+        val remoteUrl = request.url?.trim().orEmpty()
+        val hasPreCaptured = capturedFile?.let { it.exists() && it.length() > 0L } == true
+        if (!hasPreCaptured && remoteUrl.isNotBlank() && onStartBackgroundDownload != null) {
+            val finalName = DeviceDownloadExporter.sanitizeFilename(
+                filenameText.ifBlank { request.initialFilename },
+                fallback = "descarga_kuro"
+            )
+            onStartBackgroundDownload(
+                remoteUrl,
+                request.referer,
+                request.cookies,
+                request.userAgent,
+                finalName,
+                resolvedMime,
+                targetDest
+            )
+            onDismiss()
+            return
+        }
         scope.launch {
             isDownloading = true
             errorMessage = null
@@ -6785,12 +6817,10 @@ private fun ExternalWebDownloadDialog(
 
     AlertDialog(
         onDismissRequest = {
-            if (!isDownloading) {
-                if (isCompleted && appRejectedReason == null) {
-                    runCatching { capturedFile?.delete() }
-                }
-                onDismiss()
+            if (!isDownloading && isCompleted && appRejectedReason == null) {
+                runCatching { capturedFile?.delete() }
             }
+            onDismiss()
         },
         containerColor = kuro.bgCard,
         title = {
@@ -7017,14 +7047,18 @@ private fun ExternalWebDownloadDialog(
         dismissButton = {
             if (!isCompleted) {
                 TextButton(
-                    enabled = !isDownloading,
                     onClick = {
-                        runCatching { capturedFile?.delete() }
+                        if (!isDownloading) {
+                            runCatching { capturedFile?.delete() }
+                        }
                         onDismiss()
                     },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Cancelar", color = kuro.textMuted)
+                    Text(
+                        text = if (isDownloading) "Segundo plano" else "Cancelar",
+                        color = if (isDownloading) kuro.accent else kuro.textMuted
+                    )
                 }
             }
         }

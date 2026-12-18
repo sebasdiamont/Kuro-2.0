@@ -109,6 +109,7 @@ import com.example.data.model.KuroFeatureFlags
 import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
+import com.example.data.video.VideoDownloadForegroundService
 import com.example.data.web.BackgroundTaskStatus
 import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.KuroDownloadWorker
@@ -776,6 +777,7 @@ fun KuroLibraryApp(
                                                 viewModel.openWebVideoDownloader(pageUrl, pageTitle, detectedVideos)
                                             },
                                             onImportDownloadedFile = viewModel::importExternalDownloadedFile,
+                                            onStartBackgroundWebDownload = viewModel::startExternalWebDownloadInBackground,
                                             autoPilotState = mangaAutoPilotState,
                                             onAutoPilotStatus = viewModel::updateMangaAutoPilotStatus,
                                             onAutoPilotStepUpdate = viewModel::updateMangaAutoPilotStep,
@@ -2073,6 +2075,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
     val kuro = LocalKuroColors.current
     val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
     val videoDownloaderState by viewModel.videoDownloaderState.collectAsStateWithLifecycle()
+    val externalWebDownloadState by viewModel.externalWebDownloadState.collectAsStateWithLifecycle()
     val autoMangaState by viewModel.autoMangaDownloaderState.collectAsStateWithLifecycle()
     val autoNovelState by viewModel.autoNovelDownloaderState.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -2235,6 +2238,62 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                     modifier = Modifier.size(48.dp)
                 ) {
                     Icon(Icons.Default.Close, "Cancelar vídeo", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+
+    if (externalWebDownloadState.isDownloading) {
+        Surface(
+            color = kuro.bgCard,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .testTag("minimized_external_web_download_banner")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = kuro.accent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = externalWebDownloadState.filename.ifBlank { "Descargando de la web" },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val pctText = if (externalWebDownloadState.totalBytes > 0L) {
+                        val pct = ((externalWebDownloadState.downloadedBytes * 100L) / externalWebDownloadState.totalBytes).coerceIn(0L, 100L)
+                        "$pct% · ${KuroDownloadWorker.formatSpeedBytesPerSec(externalWebDownloadState.speedBytesPerSec)}"
+                    } else if (externalWebDownloadState.downloadedBytes > 0L) {
+                        "${VideoDownloadForegroundService.formatBytesShort(externalWebDownloadState.downloadedBytes)} · ${KuroDownloadWorker.formatSpeedBytesPerSec(externalWebDownloadState.speedBytesPerSec)}"
+                    } else {
+                        externalWebDownloadState.statusText.ifBlank { "En segundo plano" }
+                    }
+                    Text(
+                        text = pctText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = viewModel::cancelExternalWebBackgroundDownload,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.Close, "Cancelar descarga web", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
                 }
             }
         }

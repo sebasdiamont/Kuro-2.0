@@ -270,6 +270,19 @@ fun VideoDownloaderModal(
                         color = kuro.accent
                     )
                 }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("video_downloader_header_close_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = if (state.isDownloading || state.isResolving) "Minimizar en segundo plano" else "Cerrar",
+                        tint = kuro.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         },
         text = {
@@ -1331,6 +1344,8 @@ fun VideoDownloaderModal(
                                 val dlLabel = when {
                                     state.downloadedBytes <= 0L && state.totalBytes <= 0L && validYtdlpPct != null ->
                                         "${validYtdlpPct.toInt()}% procesado"
+                                    state.downloadedBytes <= 0L && state.totalBytes > 0L && state.isDownloading ->
+                                        "Conectando… (${Formatter.formatShortFileSize(context, state.totalBytes)})"
                                     state.downloadedBytes <= 0L && state.totalBytes > 0L ->
                                         "0 B / ${Formatter.formatShortFileSize(context, state.totalBytes)}"
                                     state.downloadedBytes <= 0L && state.isDownloading ->
@@ -1369,8 +1384,8 @@ fun VideoDownloaderModal(
                             Text(
                                 text = when {
                                     state.isPaused -> "Pulsa Reanudar para continuar desde donde se quedó, o Cancelar para descartarla."
-                                    state.isPauseSupported -> "Puedes pausar, cancelar o salir de la app mientras se descarga."
-                                    else -> "Procesando flujo combinado en segundo plano; puedes cancelar o salir de la app."
+                                    state.isPauseSupported -> "Puedes cerrar esta ventana o salir de la app; la descarga seguirá en segundo plano."
+                                    else -> "Puedes cerrar esta ventana o salir de la app; el proceso seguirá en segundo plano."
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.textSecondary
@@ -1625,6 +1640,7 @@ fun VideoDownloaderModal(
             }
         },
         dismissButton = {
+            val canMinimize = state.isDownloading || state.isResolving
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier
@@ -1632,8 +1648,9 @@ fun VideoDownloaderModal(
                     .testTag("video_downloader_dismiss_btn")
             ) {
                 Text(
-                    text = if (state.isDownloading || state.isResolving) "Segundo plano" else "Cerrar",
-                    color = kuro.textSecondary
+                    text = if (canMinimize) "Segundo plano" else "Cerrar",
+                    fontWeight = if (canMinimize) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (canMinimize) kuro.accent else kuro.textSecondary
                 )
             }
         }

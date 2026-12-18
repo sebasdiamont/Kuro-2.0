@@ -215,6 +215,15 @@ enum class NavTab(val label: String) {
     AI_GENERATOR("Generador IA")
 }
 
+data class ExternalWebBackgroundDownloadState(
+    val isDownloading: Boolean = false,
+    val filename: String = "",
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val speedBytesPerSec: Long = 0L,
+    val statusText: String = ""
+)
+
 data class KuroUiState(
     val currentTab: NavTab = NavTab.HOME,
     val isLoading: Boolean = true,
@@ -443,6 +452,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var videoDownloadPaused = false
     private var currentVideoStageFile: File? = null
+
+    private val _externalWebDownloadState = MutableStateFlow(ExternalWebBackgroundDownloadState())
+    val externalWebDownloadState: StateFlow<ExternalWebBackgroundDownloadState> = _externalWebDownloadState.asStateFlow()
+    private var externalWebDownloadJob: Job? = null
+    @Volatile
+    private var externalWebDownloadCancelled = false
 
     private val _autoMangaDownloaderState = MutableStateFlow(AutoMangaDownloaderUiState())
     val autoMangaDownloaderState: StateFlow<AutoMangaDownloaderUiState> = _autoMangaDownloaderState.asStateFlow()
@@ -6779,7 +6794,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        VideoDownloadForegroundService.onCancelRequested = { cancelVideoDownloaderJob() }
+        VideoDownloadForegroundService.onCancelRequested = {
+            if (_videoDownloaderState.value.isDownloading) cancelVideoDownloaderJob()
+            if (_externalWebDownloadState.value.isDownloading) cancelExternalWebBackgroundDownload()
+        }
         VideoDownloadForegroundService.startOrUpdate(
             context = app,
             title = notifTitle,
@@ -6962,6 +6980,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         targetOption.referer.ifBlank { video.sourcePageUrl }
                     }
                     val audioHeaders = targetOption.auxiliaryAudioHeaders.ifEmpty { targetOption.headers }
+                    val isYoutubeOpt = targetOption.id.startsWith("yt_")
+                    val dashMaxParallel = if (isYoutubeOpt) 1 else HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS
                     coroutineScope {
                         val videoDeferred = async {
                             HighSpeedDownloadEngine.downloadToFileFast(
@@ -6971,6 +6991,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                 userAgent = targetOption.userAgent,
                                 referer = effectiveReferer,
                                 extraHeaders = targetOption.headers,
+                                maxParallelSegments = dashMaxParallel,
                                 isCancelled = { videoDownloadCancelled },
                                 isPaused = { false },
                                 allowResumeFromPart = false,
@@ -6992,6 +7013,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                 userAgent = targetOption.userAgent,
                                 referer = effectiveReferer,
                                 extraHeaders = audioHeaders,
+                                maxParallelSegments = dashMaxParallel,
                                 isCancelled = { videoDownloadCancelled },
                                 isPaused = { false },
                                 allowResumeFromPart = false,
@@ -7111,6 +7133,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         onProgress = onFastProgress
                     )
                 } else {
+                    val singleMaxParallel = if (targetOption.id.startsWith("yt_")) 1 else HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS
                     HighSpeedDownloadEngine.downloadToFileFast(
                         urlStr = targetOption.downloadUrl,
                         destFile = stageFile,
@@ -7118,6 +7141,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         userAgent = targetOption.userAgent,
                         referer = singleReferer,
                         extraHeaders = targetOption.headers,
+                        maxParallelSegments = singleMaxParallel,
                         isCancelled = { videoDownloadCancelled },
                         isPaused = { videoDownloadPaused },
                         allowResumeFromPart = true,
@@ -7148,8 +7172,15 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             ) {
                                 throw tier1Err
                             }
-                            val fallbackCandidates = com.example.data.web.UniversalVideoExtractorEngine
-                                .planDownloadRecoverySequence(option, video.options)
+                            // For YouTube, skip retrying another direct URL from the same throttled/expired
+                            // extraction and escalate straight to yt-dlp to avoid stalling at 0 B.
+                            val isYoutubeDirectFailure = option.id.startsWith("yt_") && option.ytdlpSourceUrl.isNotBlank()
+                            val fallbackCandidates = if (isYoutubeDirectFailure) {
+                                emptyList()
+                            } else {
+                                com.example.data.web.UniversalVideoExtractorEngine
+                                    .planDownloadRecoverySequence(option, video.options)
+                            }
 
                             var recoveredResult: FastDownloadResult? = null
                             var latestErr: Throwable = tier1Err
@@ -8219,6 +8250,160 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 "Guardado en Kuro (${imported.format.displayLabel}): \"${imported.title}\""
             }
         }
+    }
+
+    fun startExternalWebDownloadInBackground(
+        url: String,
+        referer: String,
+        cookies: String,
+        userAgent: String,
+        desiredFilename: String,
+        mimeType: String?,
+        destination: ExternalDownloadDestination
+    ) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return
+        if (_externalWebDownloadState.value.isDownloading) {
+            showSnackbar("Ya hay una descarga web en curso en segundo plano")
+            return
+        }
+        val app = getApplication<Application>()
+        val safeName = DeviceDownloadExporter.sanitizeFilename(
+            desiredFilename.ifBlank { "descarga_kuro" },
+            fallback = "descarga_kuro"
+        )
+        externalWebDownloadCancelled = false
+        _externalWebDownloadState.value = ExternalWebBackgroundDownloadState(
+            isDownloading = true,
+            filename = safeName,
+            downloadedBytes = 0L,
+            totalBytes = -1L,
+            speedBytesPerSec = 0L,
+            statusText = "Conectando…"
+        )
+        val manageService = !_videoDownloaderState.value.isDownloading
+        VideoDownloadForegroundService.onCancelRequested = {
+            if (_videoDownloaderState.value.isDownloading) cancelVideoDownloaderJob()
+            if (_externalWebDownloadState.value.isDownloading) cancelExternalWebBackgroundDownload()
+        }
+        if (manageService) {
+            VideoDownloadForegroundService.startOrUpdate(
+                context = app,
+                title = safeName,
+                status = "Conectando…",
+                downloadedBytes = 0L,
+                totalBytes = -1L,
+                speedBps = 0L,
+                connections = 4
+            )
+        }
+        showSnackbar("Descargando en segundo plano · Puedes salir de la app")
+
+        externalWebDownloadJob = viewModelScope.launch {
+            val dlDir = File(app.cacheDir, "kuro_web_downloads").apply { mkdirs() }
+            val targetTmp = File(dlDir, "web_dl_${System.currentTimeMillis()}.bin")
+            var lastNotifMs = 0L
+            var lastUiMs = 0L
+            try {
+                val res = runCatching {
+                    val fast = HighSpeedDownloadEngine.downloadToFileFast(
+                        urlStr = cleanUrl,
+                        destFile = targetTmp,
+                        initialCookies = cookies,
+                        userAgent = userAgent,
+                        referer = referer,
+                        isCancelled = { externalWebDownloadCancelled },
+                        onProgress = { snap ->
+                            val now = System.currentTimeMillis()
+                            val terminal = snap.totalBytes > 0L && snap.downloadedBytes >= snap.totalBytes
+                            if (terminal || now - lastUiMs >= 160L) {
+                                lastUiMs = now
+                                _externalWebDownloadState.update { st ->
+                                    st.copy(
+                                        downloadedBytes = snap.downloadedBytes,
+                                        totalBytes = snap.totalBytes,
+                                        speedBytesPerSec = snap.speedBytesPerSec,
+                                        statusText = if (snap.downloadedBytes > 0L) "Descargando…" else "Conectando…"
+                                    )
+                                }
+                            }
+                            if (!_videoDownloaderState.value.isDownloading && now - lastNotifMs >= 450L) {
+                                lastNotifMs = now
+                                VideoDownloadForegroundService.startOrUpdate(
+                                    context = app,
+                                    title = safeName,
+                                    status = if (snap.downloadedBytes > 0L) "Descargando…" else "Conectando…",
+                                    downloadedBytes = snap.downloadedBytes,
+                                    totalBytes = snap.totalBytes,
+                                    speedBps = snap.speedBytesPerSec,
+                                    connections = snap.activeConnections
+                                )
+                            }
+                        }
+                    )
+                    val finalMime = fast.mimeType ?: mimeType
+                    var finalName = safeName
+                    val serverExt = fast.filename.substringAfterLast('.', "")
+                    if (!finalName.contains('.') && serverExt.isNotBlank()) {
+                        finalName = "$finalName.$serverExt"
+                    }
+                    finalName = DeviceDownloadExporter.resolveFilenameWithExtension(finalName, finalMime, fast.file)
+
+                    var appMsg: String? = null
+                    var deviceMsg: String? = null
+                    if (destination == ExternalDownloadDestination.APP_ONLY ||
+                        destination == ExternalDownloadDestination.APP_AND_DEVICE
+                    ) {
+                        val imp = importExternalDownloadedFile(fast.file, finalName, finalMime)
+                        if (imp.isSuccess) appMsg = imp.getOrNull()
+                    }
+                    if (destination == ExternalDownloadDestination.DEVICE_ONLY ||
+                        destination == ExternalDownloadDestination.APP_AND_DEVICE ||
+                        appMsg == null
+                    ) {
+                        val devRes = DeviceDownloadExporter.saveFileToDeviceDownloads(
+                            context = app,
+                            sourceFile = fast.file,
+                            desiredFilename = finalName,
+                            mimeType = finalMime
+                        )
+                        deviceMsg = devRes.displayLocation
+                    }
+                    Triple(finalName, appMsg, deviceMsg)
+                }
+                res.onSuccess { (finalName, appMsg, deviceMsg) ->
+                    val msg = when {
+                        appMsg != null && deviceMsg != null -> "$appMsg y en $deviceMsg"
+                        appMsg != null -> appMsg
+                        deviceMsg != null -> "Guardado en $deviceMsg ($finalName)"
+                        else -> "Descarga completada: $finalName"
+                    }
+                    showSnackbar(msg)
+                }.onFailure { err ->
+                    if (err !is CancellationException && !externalWebDownloadCancelled) {
+                        showSnackbar(err.message ?: "Error al descargar \"$safeName\"")
+                    }
+                }
+            } finally {
+                HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(targetTmp)
+                runCatching { targetTmp.delete() }
+                _externalWebDownloadState.value = ExternalWebBackgroundDownloadState()
+                if (!_videoDownloaderState.value.isDownloading) {
+                    VideoDownloadForegroundService.stop(app)
+                }
+            }
+        }
+    }
+
+    fun cancelExternalWebBackgroundDownload() {
+        externalWebDownloadCancelled = true
+        externalWebDownloadJob?.cancel()
+        externalWebDownloadJob = null
+        _externalWebDownloadState.value = ExternalWebBackgroundDownloadState()
+        if (!_videoDownloaderState.value.isDownloading) {
+            VideoDownloadForegroundService.stop(getApplication())
+        }
+        showSnackbar("Descarga web cancelada")
     }
 
     @OptIn(UnstableApi::class)

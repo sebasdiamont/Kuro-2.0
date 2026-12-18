@@ -842,6 +842,8 @@ object YoutubeHybridExtractor {
         }
         val primaryFormat = when {
             formatSelector.isBlank() -> relaxedFormat
+            isYoutube && !isAudioOnly && !formatSelector.contains("bestvideo") ->
+                "${formatSelector.removeSuffix("/best")}/$relaxedFormat"
             formatSelector.endsWith("/best") && !isAudioOnly ->
                 "${formatSelector.removeSuffix("/best")}/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
             else -> formatSelector
@@ -849,7 +851,7 @@ object YoutubeHybridExtractor {
 
         val attempts = if (isYoutube) {
             buildList {
-                add(YtdlpAttempt("android_vr,tv", useCookies = false, primaryFormat, clearCache = false, tryNightlyUpdateFirst = false))
+                add(YtdlpAttempt("ios,android_vr", useCookies = false, primaryFormat, clearCache = false, tryNightlyUpdateFirst = false))
                 add(YtdlpAttempt("android_vr,mweb", useCookies = false, relaxedFormat, clearCache = false, tryNightlyUpdateFirst = false))
                 add(YtdlpAttempt("tv,web_safari,android_vr", useCookies = false, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = true))
                 if (siteCookies.isNotBlank()) {
@@ -900,17 +902,26 @@ object YoutubeHybridExtractor {
                     val lastProgressMono = AtomicLong(System.nanoTime())
                     val sawRealProgress = AtomicBoolean(false)
                     val stalledReason = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                    val initialNoProgressTimeoutMs = if (isYoutube) 15_000L else 24_000L
                     withContext(Dispatchers.IO) {
                         val req = YoutubeDLRequest(videoUrl).apply {
                             addOption("--no-playlist")
                             addOption("--no-update")
                             addOption("--no-warnings")
                             addOption("--no-mtime")
+                            addOption("--no-color")
+                            addOption("--progress")
                             addOption("--geo-bypass")
                             addOption("--newline")
                             addOption("--force-ipv4")
-                            addOption("--socket-timeout", "12")
-                            addOption("--concurrent-fragments", if (idx == 0) "2" else "1")
+                            addOption("--socket-timeout", "10")
+                            if (isYoutube) {
+                                // Prevent googlevideo.com bandwidth throttling & 0 B / 200 MB hangs
+                                addOption("--http-chunk-size", "10M")
+                                addOption("--concurrent-fragments", "1")
+                            } else {
+                                addOption("--concurrent-fragments", if (idx == 0) "2" else "1")
+                            }
                             addOption("--retries", "2")
                             addOption("--fragment-retries", "2")
                             addOption("--buffer-size", "16k")
@@ -943,8 +954,8 @@ object YoutubeHybridExtractor {
                                 val nowNano = System.nanoTime()
                                 val silenceMs = (nowNano - lastCallbackMono.get()) / 1_000_000L
                                 val noProgressMs = (nowNano - lastProgressMono.get()) / 1_000_000L
-                                if (!sawRealProgress.get() && noProgressMs > 24_000L) {
-                                    stalledReason.compareAndSet(null, "Sin progreso inicial en yt-dlp (timeout 24s)")
+                                if (!sawRealProgress.get() && noProgressMs > initialNoProgressTimeoutMs) {
+                                    stalledReason.compareAndSet(null, "Sin progreso inicial en yt-dlp (timeout ${initialNoProgressTimeoutMs / 1000L}s)")
                                     runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
                                     break
                                 }
