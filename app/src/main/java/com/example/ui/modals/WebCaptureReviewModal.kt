@@ -171,7 +171,7 @@ fun WebCaptureReviewModal(
     val canCreate = !isCreating && (selectedCount > 0 || stagedChapters.isNotEmpty())
 
     Dialog(
-        onDismissRequest = { if (!isCreating) onDismiss() else onCancelCreate() },
+        onDismissRequest = { onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -194,12 +194,12 @@ fun WebCaptureReviewModal(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         IconButton(
-                            onClick = { if (isCreating) onCancelCreate() else onDismiss() },
+                            onClick = { onDismiss() },
                             modifier = Modifier
                                 .defaultMinSize(48.dp, 48.dp)
                                 .testTag("capture_close_button")
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = if (isCreating) "Cancelar descarga" else "Cerrar", tint = kuro.textPrimary)
+                            Icon(Icons.Default.Close, contentDescription = "Segundo plano", tint = kuro.textPrimary)
                         }
                         Column {
                             Text(
@@ -701,23 +701,38 @@ fun WebCaptureReviewModal(
                         }
 
                         if (isCreating) {
-                            OutlinedButton(
-                                onClick = onCancelCreate,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("capture_cancel_download_button")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.Close, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (s.isEnglish) "Cancel download" else "Cancelar descarga",
-                                    color = kuro.danger,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("capture_background_btn")
+                                ) {
+                                    Text("Segundo plano", color = kuro.accent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = onCancelCreate,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("capture_cancel_download_button")
+                                    ) {
+                                    Icon(Icons.Default.Close, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (s.isEnglish) "Cancel" else "Cancelar",
+                                        color = kuro.danger,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         } else {
                             OutlinedButton(
@@ -1175,7 +1190,7 @@ fun WebCaptureFinalizeDialog(
     val canBuild = !isCreating && stagedChapters.isNotEmpty() && totalPages > 0
 
     Dialog(
-        onDismissRequest = { if (!isCreating) onDismiss() else onCancelCreate() },
+        onDismissRequest = { onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -1198,10 +1213,10 @@ fun WebCaptureFinalizeDialog(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         IconButton(
-                            onClick = { if (isCreating) onCancelCreate() else onDismiss() },
+                            onClick = { onDismiss() },
                             modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = if (isCreating) "Cancelar descarga" else "Cerrar", tint = kuro.textPrimary)
+                            Icon(Icons.Default.Close, contentDescription = "Segundo plano", tint = kuro.textPrimary)
                         }
                         Column {
                             Text(
@@ -1525,17 +1540,32 @@ fun WebCaptureFinalizeDialog(
                         }
 
                         if (isCreating) {
-                            OutlinedButton(
-                                onClick = onCancelCreate,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("finalize_cancel_download_btn")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.Close, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Cancelar descarga", color = kuro.danger, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("finalize_background_btn")
+                                ) {
+                                    Text("Segundo plano", color = kuro.accent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = onCancelCreate,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("finalize_cancel_download_btn")
+                                ) {
+                                    Icon(Icons.Default.Close, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Cancelar", color = kuro.danger, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
                             }
                         } else {
                             Row(

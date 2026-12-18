@@ -502,11 +502,29 @@ data class AiChatMemoryConfig(
 ) {
     fun clamped(): AiChatMemoryConfig = copy(
         autoSummarizeAfterMessages = autoSummarizeAfterMessages.coerceIn(8, 120),
-        contextWindowMessages = contextWindowMessages.coerceIn(4, 120)
+        contextWindowMessages = contextWindowMessages.coerceIn(1, 120)
     )
 
     companion object {
         val DEFAULT = AiChatMemoryConfig()
+    }
+}
+
+@Serializable
+data class AiChatPromptControlConfig(
+    val includeDescription: Boolean = true,
+    val includePersonality: Boolean = true,
+    val includeBehaviorInstructions: Boolean = true,
+    val includeScenario: Boolean = true,
+    val includeExampleDialogues: Boolean = true,
+    val includeExtraModelInstructions: Boolean = true,
+    val includePersonaDescription: Boolean = true,
+    val includeGlobalInstructions: Boolean = true,
+    val includeGreetingInHistory: Boolean = true,
+    val autoTrimToModelContext: Boolean = true
+) {
+    companion object {
+        val DEFAULT = AiChatPromptControlConfig()
     }
 }
 
@@ -719,14 +737,21 @@ object AiChatCharacterImportParser {
         fallbackName: String,
         nowMs: Long
     ): AiChatCharacter {
-        val inner = listOf("data", "character", "card", "char", "profile")
+        val inner = listOf("data", "character", "bot", "card", "char", "profile", "character_data", "definition")
             .firstNotNullOfOrNull { key -> findKeyCaseInsensitive(outer, key) as? JsonObject }
+        val nestedDef = inner?.let {
+            (findKeyCaseInsensitive(it, "definition") ?: findKeyCaseInsensitive(it, "data")) as? JsonObject
+        }
         val primary = inner ?: outer
 
         fun firstText(vararg keys: String): String {
             for (k in keys) {
                 val fromPrimary = extractStringValue(findKeyCaseInsensitive(primary, k))
                 if (fromPrimary.isNotBlank()) return fromPrimary
+                if (nestedDef != null) {
+                    val fromDef = extractStringValue(findKeyCaseInsensitive(nestedDef, k))
+                    if (fromDef.isNotBlank()) return fromDef
+                }
                 if (inner != null) {
                     val fromOuter = extractStringValue(findKeyCaseInsensitive(outer, k))
                     if (fromOuter.isNotBlank()) return fromOuter
@@ -994,6 +1019,7 @@ data class AiChatGlobalConfig(
     val defaultAppearance: AiChatAppearance = AiChatAppearance.DEFAULT,
     val defaultMemoryConfig: AiChatMemoryConfig = AiChatMemoryConfig.DEFAULT,
     val defaultExtraInstructions: AiChatExtraInstructions = AiChatExtraInstructions.EMPTY,
+    val promptControl: AiChatPromptControlConfig = AiChatPromptControlConfig.DEFAULT,
     val localModels: List<AiChatLocalModel> = emptyList(),
     val activeCharacterId: String? = null,
     val activeConversationByCharacter: Map<String, String> = emptyMap()
@@ -1051,49 +1077,77 @@ data class AiChatBuiltPrompt(
     val omittedEarlierCount: Int
 )
 
+enum class AiChatPromptSectionKey(val labelEs: String, val toggleable: Boolean = true) {
+    IDENTITY("Nombre del personaje", toggleable = false),
+    DESCRIPTION("Descripción del personaje"),
+    PERSONALITY("Personalidad"),
+    BEHAVIOR("Instrucciones de comportamiento"),
+    SCENARIO("Escenario y contexto"),
+    EXAMPLES("Diálogos de ejemplo"),
+    EXTRA_CHARACTER("Lorebook / Notas del personaje"),
+    PERSONA("Descripción de tu Persona"),
+    GLOBAL_INSTRUCTIONS("Instrucciones extra de la app"),
+    MEMORY("Memoria (resumen y notas)"),
+    GREETING("Saludo inicial en el historial"),
+    HISTORY("Mensajes recientes del chat", toggleable = false),
+    CURRENT_INPUT("Tu mensaje actual / borrador", toggleable = false)
+}
+
+data class AiChatPromptSectionStat(
+    val key: AiChatPromptSectionKey,
+    val label: String,
+    val enabled: Boolean,
+    val rawTokens: Int,
+    val sentTokens: Int,
+    val charCount: Int,
+    val wasTrimmed: Boolean = false,
+    val preview: String = ""
+)
+
+data class AiChatPromptInspection(
+    val modelLabel: String,
+    val isLocalModel: Boolean,
+    val totalContextLimitTokens: Int?,
+    val reservedOutputTokens: Int,
+    val availableInputBudgetTokens: Int?,
+    val systemPromptTokens: Int,
+    val historyTokens: Int,
+    val totalInputTokens: Int,
+    val totalEstimatedTokens: Int,
+    val sentHistoryCount: Int,
+    val omittedHistoryCount: Int,
+    val droppedForBudgetCount: Int,
+    val wasAutoTrimmed: Boolean,
+    val exceedsLimit: Boolean,
+    val trimNotes: List<String>,
+    val sections: List<AiChatPromptSectionStat>,
+    val builtPrompt: AiChatBuiltPrompt,
+    val localTranscriptPreview: String? = null
+)
+
 object AiChatPromptBuilder {
 
     fun resolveEffectiveConfig(
         global: AiChatGlobalConfig,
-        character: AiChatCharacter?
+        @Suppress("UNUSED_PARAMETER") character: AiChatCharacter?
     ): AiChatEffectiveConfig {
         val providers = global.normalizedProviders()
-        val overrides = character?.overrides
-        val overrideProvider = overrides?.providerId?.let { id -> providers.firstOrNull { it.id == id } }
-        val defaultProvider = providers.firstOrNull { it.id == global.defaultProviderId } ?: providers.first()
-        val resolvedProvider = overrideProvider ?: defaultProvider
+        val resolvedProvider = providers.firstOrNull { it.id == global.defaultProviderId } ?: providers.first()
 
-        val overrideModel = overrides?.modelId?.trim().orEmpty()
         val resolvedModel = when {
-            overrideModel.isNotEmpty() -> overrideModel
-            overrideProvider != null -> resolvedProvider.modelId.trim()
             global.defaultModelId.trim().isNotEmpty() -> global.defaultModelId.trim()
+            resolvedProvider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL ->
+                resolvedProvider.modelId.trim().ifEmpty { global.localModels.firstOrNull()?.id.orEmpty() }
             else -> resolvedProvider.modelId.trim()
         }
 
-        // Resolve message translation provider & model (character override -> global override -> same as chat)
-        val charTxProvider = overrides?.translationProviderId?.let { id -> providers.firstOrNull { it.id == id } }
-        val charTxModel = overrides?.translationModelId?.trim().orEmpty()
-        val hasCharTxOverride = charTxProvider != null || charTxModel.isNotEmpty()
-
+        // Resolve message translation provider & model from app-wide global settings
         val globalTxProvider = global.translationProviderId?.let { id -> providers.firstOrNull { it.id == id } }
         val globalTxModel = global.translationModelId?.trim().orEmpty()
         val hasGlobalTxConfig = globalTxProvider != null || globalTxModel.isNotEmpty()
 
-        val resolvedTxProvider = when {
-            charTxProvider != null -> charTxProvider
-            charTxModel.isNotEmpty() -> resolvedProvider
-            globalTxProvider != null -> globalTxProvider
-            globalTxModel.isNotEmpty() -> resolvedProvider
-            else -> resolvedProvider
-        }
+        val resolvedTxProvider = globalTxProvider ?: resolvedProvider
         val resolvedTxModel = when {
-            hasCharTxOverride -> when {
-                charTxModel.isNotEmpty() -> charTxModel
-                resolvedTxProvider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL ->
-                    resolvedTxProvider.modelId.trim().ifEmpty { global.localModels.firstOrNull()?.id.orEmpty() }
-                else -> resolvedTxProvider.modelId.trim()
-            }
             hasGlobalTxConfig -> when {
                 globalTxModel.isNotEmpty() -> globalTxModel
                 resolvedTxProvider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL ->
@@ -1104,8 +1158,7 @@ object AiChatPromptBuilder {
         }
         val isSeparateTx = resolvedTxProvider.id != resolvedProvider.id || resolvedTxModel != resolvedModel
 
-        val rawParams = overrides?.generationParams ?: global.defaultGenerationParams
-        val validatedParams = rawParams.validatedFor(resolvedProvider.format)
+        val validatedParams = global.defaultGenerationParams.validatedFor(resolvedProvider.format)
 
         return AiChatEffectiveConfig(
             provider = resolvedProvider,
@@ -1113,17 +1166,17 @@ object AiChatPromptBuilder {
             translationProvider = resolvedTxProvider,
             translationModelId = resolvedTxModel,
             generationParams = validatedParams,
-            appearance = (overrides?.appearance ?: global.defaultAppearance).clamped(),
-            memoryConfig = (overrides?.memoryConfig ?: global.defaultMemoryConfig).clamped(),
+            appearance = global.defaultAppearance.clamped(),
+            memoryConfig = global.defaultMemoryConfig.clamped(),
             globalInstructions = global.defaultExtraInstructions,
-            characterInstructions = overrides?.extraInstructions ?: AiChatExtraInstructions.EMPTY,
-            usesProviderOverride = overrideProvider != null,
-            usesModelOverride = overrideModel.isNotEmpty(),
-            usesTranslationOverride = hasCharTxOverride,
+            characterInstructions = AiChatExtraInstructions.EMPTY,
+            usesProviderOverride = false,
+            usesModelOverride = false,
+            usesTranslationOverride = false,
             usesSeparateTranslationModel = isSeparateTx,
-            usesParamsOverride = overrides?.generationParams != null,
-            usesAppearanceOverride = overrides?.appearance != null,
-            usesMemoryOverride = overrides?.memoryConfig != null
+            usesParamsOverride = false,
+            usesAppearanceOverride = false,
+            usesMemoryOverride = false
         )
     }
 
@@ -1136,53 +1189,89 @@ object AiChatPromptBuilder {
             .replace("{{user}}", safeUser, ignoreCase = true)
     }
 
-    fun buildSystemPrompt(
+    fun resolveLocalOutputReserve(contextTokens: Int, requestedMaxOutput: Int): Int {
+        val safeCtx = AiChatLocalModelValidator.clampContextTokens(contextTokens)
+        val sensibleMax = (safeCtx * 0.32f).roundToInt().coerceIn(192, 1024)
+        return requestedMaxOutput.coerceIn(64, sensibleMax)
+    }
+
+    private data class PromptSystemPiece(
+        val key: AiChatPromptSectionKey,
+        val header: String,
+        val body: String,
+        val enabled: Boolean,
+        val trimPriority: Int // higher = trimmed first when tight on context; 0 = protected
+    ) {
+        val formatted: String
+            get() = if (body.isBlank()) "" else "[$header]\n$body"
+    }
+
+    private fun extractSystemPieces(
         character: AiChatCharacter,
         effective: AiChatEffectiveConfig,
         memory: AiChatConversationMemory,
         userName: String,
-        activePersona: AiChatUserPersona? = null
-    ): String {
+        activePersona: AiChatUserPersona?,
+        control: AiChatPromptControlConfig
+    ): List<PromptSystemPiece> {
         val effectiveUserName = activePersona?.name?.trim()?.ifEmpty { null } ?: userName
-        val sections = mutableListOf<String>()
+        val pieces = mutableListOf<PromptSystemPiece>()
         val seen = linkedSetOf<String>()
 
-        fun addSection(header: String, rawBody: String) {
+        fun addPiece(
+            key: AiChatPromptSectionKey,
+            header: String,
+            rawBody: String,
+            enabled: Boolean,
+            trimPriority: Int
+        ) {
             val cleaned = replacePlaceholders(rawBody.trim(), character.name, effectiveUserName)
             if (cleaned.isEmpty()) return
-            val key = "$header::${cleaned.lowercase()}"
-            if (seen.add(key)) {
-                sections += "[$header]\n$cleaned"
+            val dedupKey = "$header::${cleaned.lowercase()}"
+            if (seen.add(dedupKey)) {
+                pieces += PromptSystemPiece(
+                    key = key,
+                    header = header,
+                    body = cleaned,
+                    enabled = enabled,
+                    trimPriority = trimPriority
+                )
             }
         }
 
-        addSection("Identidad del personaje", "Nombre: ${character.name.trim()}")
-        addSection("Descripción", character.description)
-        addSection("Personalidad", character.personality)
-        addSection("Instrucciones de comportamiento", character.behaviorInstructions)
-        addSection("Escenario y contexto", character.scenario)
-        addSection("Diálogos de ejemplo", character.exampleDialogues)
-        addSection("Instrucciones adicionales del personaje", character.extraModelInstructions)
+        addPiece(AiChatPromptSectionKey.IDENTITY, "Identidad del personaje", "Nombre: ${character.name.trim()}", true, 0)
+        addPiece(AiChatPromptSectionKey.DESCRIPTION, "Descripción", character.description, control.includeDescription, 2)
+        addPiece(AiChatPromptSectionKey.PERSONALITY, "Personalidad", character.personality, control.includePersonality, 3)
+        addPiece(AiChatPromptSectionKey.BEHAVIOR, "Instrucciones de comportamiento", character.behaviorInstructions, control.includeBehaviorInstructions, 4)
+        addPiece(AiChatPromptSectionKey.SCENARIO, "Escenario y contexto", character.scenario, control.includeScenario, 5)
+        addPiece(AiChatPromptSectionKey.EXAMPLES, "Diálogos de ejemplo", character.exampleDialogues, control.includeExampleDialogues, 9)
+        addPiece(AiChatPromptSectionKey.EXTRA_CHARACTER, "Instrucciones adicionales del personaje", character.extraModelInstructions, control.includeExtraModelInstructions, 8)
 
         if (activePersona != null) {
             val pName = activePersona.name.trim()
             val pDesc = activePersona.description.trim()
             if (pDesc.isNotEmpty()) {
-                addSection("Usuario ($pName)", pDesc)
+                addPiece(AiChatPromptSectionKey.PERSONA, "Usuario ($pName)", pDesc, control.includePersonaDescription, 4)
             } else if (pName.isNotEmpty()) {
-                addSection("Usuario", pName)
+                addPiece(AiChatPromptSectionKey.PERSONA, "Usuario", pName, true, 0)
             }
         }
 
-        // Combine global & per-character instructions cleanly without duplicates.
         val g = effective.globalInstructions
-        val c = effective.characterInstructions
-        addSection("Instrucciones del sistema (general)", g.systemInstructions)
-        addSection("Instrucciones del sistema", c.systemInstructions)
-        addSection("Instrucciones de personaje", c.characterInstructions.ifBlank { g.characterInstructions })
-        addSection("Estilo y personalidad de respuesta", c.personalityAndStyle.ifBlank { g.personalityAndStyle })
-        addSection("Formato de mensajes", c.messageFormat.ifBlank { g.messageFormat })
-        addSection("Contexto adicional", listOf(g.additionalContext, c.additionalContext).filter { it.isNotBlank() }.joinToString("\n\n"))
+        val combinedGlobal = buildList {
+            if (g.systemInstructions.isNotBlank()) add(g.systemInstructions.trim())
+            if (g.characterInstructions.isNotBlank()) add(g.characterInstructions.trim())
+            if (g.personalityAndStyle.isNotBlank()) add("Estilo: ${g.personalityAndStyle.trim()}")
+            if (g.messageFormat.isNotBlank()) add("Formato: ${g.messageFormat.trim()}")
+            if (g.additionalContext.isNotBlank()) add(g.additionalContext.trim())
+        }.joinToString("\n")
+        addPiece(
+            AiChatPromptSectionKey.GLOBAL_INSTRUCTIONS,
+            "Instrucciones generales",
+            combinedGlobal,
+            control.includeGlobalInstructions,
+            7
+        )
 
         if (effective.memoryConfig.enabled && !memory.isEmpty) {
             val memParts = mutableListOf<String>()
@@ -1192,13 +1281,29 @@ object AiChatPromptBuilder {
             if (memory.summary.isNotBlank()) {
                 memParts += "Resumen de la conversación previa:\n${memory.summary.trim()}"
             }
-            addSection(
-                "Memoria de la conversación (hechos confirmados, no inventar recuerdos)",
-                memParts.joinToString("\n\n")
+            addPiece(
+                AiChatPromptSectionKey.MEMORY,
+                "Memoria de la conversación (hechos confirmados)",
+                memParts.joinToString("\n\n"),
+                true,
+                6
             )
         }
 
-        return sections.joinToString("\n\n")
+        return pieces
+    }
+
+    fun buildSystemPrompt(
+        character: AiChatCharacter,
+        effective: AiChatEffectiveConfig,
+        memory: AiChatConversationMemory,
+        userName: String,
+        activePersona: AiChatUserPersona? = null,
+        promptControl: AiChatPromptControlConfig = AiChatPromptControlConfig.DEFAULT
+    ): String {
+        return extractSystemPieces(character, effective, memory, userName, activePersona, promptControl)
+            .filter { it.enabled }
+            .joinToString("\n\n") { it.formatted }
     }
 
     /**
@@ -1210,27 +1315,287 @@ object AiChatPromptBuilder {
         conversation: AiChatConversation,
         effective: AiChatEffectiveConfig,
         userName: String,
-        activePersona: AiChatUserPersona? = null
+        activePersona: AiChatUserPersona? = null,
+        promptControl: AiChatPromptControlConfig = AiChatPromptControlConfig.DEFAULT,
+        localModel: AiChatLocalModel? = null
     ): AiChatBuiltPrompt {
+        return inspectAndBuildRequest(
+            character = character,
+            conversation = conversation,
+            effective = effective,
+            userName = userName,
+            activePersona = activePersona,
+            promptControl = promptControl,
+            localModel = localModel,
+            draftMessage = null
+        ).builtPrompt
+    }
+
+    /**
+     * Full transparent prompt builder & budget inspector. Computes exact token costs per section,
+     * optionally previews an unsent [draftMessage], and auto-fits to [localModel]'s context
+     * window when [AiChatPromptControlConfig.autoTrimToModelContext] is enabled.
+     */
+    fun inspectAndBuildRequest(
+        character: AiChatCharacter,
+        conversation: AiChatConversation,
+        effective: AiChatEffectiveConfig,
+        userName: String,
+        activePersona: AiChatUserPersona? = null,
+        promptControl: AiChatPromptControlConfig = AiChatPromptControlConfig.DEFAULT,
+        localModel: AiChatLocalModel? = null,
+        draftMessage: String? = null
+    ): AiChatPromptInspection {
         val effectiveUserName = activePersona?.name?.trim()?.ifEmpty { null } ?: userName
-        val systemPrompt = buildSystemPrompt(character, effective, conversation.memory, effectiveUserName, activePersona)
-        val validMessages = conversation.messages
+        val isLocal = effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL
+        val rawPieces = extractSystemPieces(
+            character = character,
+            effective = effective,
+            memory = conversation.memory,
+            userName = effectiveUserName,
+            activePersona = activePersona,
+            control = promptControl
+        )
+
+        val validHistory = conversation.messages
             .filter { !it.isError && it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") }
 
-        val windowSize = effective.memoryConfig.contextWindowMessages.coerceIn(4, 120)
-        val omitted = (validMessages.size - windowSize).coerceAtLeast(0)
-        val windowed = if (omitted > 0) validMessages.takeLast(windowSize) else validMessages
+        val greetingMsg = validHistory.firstOrNull { msg ->
+            msg.isGreeting || (msg == validHistory.firstOrNull() && msg.role == "assistant" && msg.editedAtMs == null)
+        }
+        val greetingIncluded = promptControl.includeGreetingInHistory
 
-        val mapped = windowed.map { msg ->
+        val filteredMessages = if (greetingMsg != null && !greetingIncluded && validHistory.size > 1) {
+            validHistory.filterNot { it.id == greetingMsg.id }
+        } else {
+            validHistory
+        }
+
+        val withDraft = if (!draftMessage.isNullOrBlank()) {
+            filteredMessages + AiChatMessage(
+                id = "__draft__",
+                role = "user",
+                content = draftMessage.trim()
+            )
+        } else {
+            filteredMessages
+        }
+
+        val windowSize = effective.memoryConfig.contextWindowMessages.coerceIn(1, 120)
+        val omittedByWindow = (withDraft.size - windowSize).coerceAtLeast(0)
+        val windowedMessages = if (omittedByWindow > 0) withDraft.takeLast(windowSize) else withDraft
+
+        var sentMessages = windowedMessages.map { msg ->
             AiChatPromptMessage(
                 role = msg.role,
                 content = replacePlaceholders(msg.content, character.name, effectiveUserName)
             )
         }
-        return AiChatBuiltPrompt(
-            systemPrompt = systemPrompt,
-            messages = mapped,
-            omittedEarlierCount = omitted
+
+        val workingPieces = rawPieces.map { it.copy() }.toMutableList()
+        val trimNotes = mutableListOf<String>()
+        var droppedForBudget = 0
+
+        val totalCtxLimit = if (isLocal && localModel != null) {
+            AiChatLocalModelValidator.clampContextTokens(localModel.contextTokens)
+        } else null
+
+        val reservedOutput = if (totalCtxLimit != null) {
+            resolveLocalOutputReserve(totalCtxLimit, effective.generationParams.maxOutputTokens)
+        } else {
+            effective.generationParams.maxOutputTokens
+        }
+
+        // Reserve ~40 tokens for model chat template delimiters (<start_of_turn>, role headers, etc.)
+        val templateOverhead = if (isLocal) 40 else 16
+        val inputBudget = totalCtxLimit?.let { (it - reservedOutput - templateOverhead).coerceAtLeast(160) }
+
+        fun currentSystemString(): String =
+            workingPieces.filter { it.enabled && it.body.isNotBlank() }.joinToString("\n\n") { it.formatted }
+
+        fun currentTranscriptString(msgs: List<AiChatPromptMessage>): String = if (isLocal) {
+            AiChatLocalModelValidator.buildTranscriptUserPrompt(msgs, character.name, effectiveUserName)
+        } else {
+            msgs.joinToString("\n") { "${it.role}: ${it.content}" }
+        }
+
+        fun totalInputTokensFor(sys: String, msgs: List<AiChatPromptMessage>): Int {
+            val sysTok = AiChatLocalModelValidator.estimateTokens(sys)
+            val msgTok = if (isLocal) {
+                AiChatLocalModelValidator.estimateTokens(currentTranscriptString(msgs))
+            } else {
+                msgs.sumOf { AiChatLocalModelValidator.estimateTokens(it.content) + 6 }
+            }
+            return sysTok + msgTok
+        }
+
+        if (inputBudget != null && promptControl.autoTrimToModelContext) {
+            // Step 1: Trim oldest conversation messages while preserving the latest message
+            while (sentMessages.size > 1 &&
+                totalInputTokensFor(currentSystemString(), sentMessages) > inputBudget
+            ) {
+                sentMessages = sentMessages.drop(1)
+                droppedForBudget++
+            }
+            if (droppedForBudget > 0) {
+                trimNotes += "Se omitieron $droppedForBudget mensaje(s) antiguos del historial para ajustar al límite local."
+            }
+
+            // Step 2: Trim or compact lower-priority system pieces if still over budget
+            val sortedByTrimPriority = workingPieces.indices
+                .filter { workingPieces[it].enabled && workingPieces[it].trimPriority > 0 }
+                .sortedByDescending { workingPieces[it].trimPriority }
+
+            for (idx in sortedByTrimPriority) {
+                val sysNow = currentSystemString()
+                val totalNow = totalInputTokensFor(sysNow, sentMessages)
+                if (totalNow <= inputBudget) break
+
+                val piece = workingPieces[idx]
+                val pieceTokens = AiChatLocalModelValidator.estimateTokens(piece.formatted)
+                val overflow = totalNow - inputBudget
+                val targetPieceTokens = (pieceTokens - overflow - 6).coerceAtLeast(0)
+
+                if (targetPieceTokens < 32) {
+                    workingPieces[idx] = piece.copy(body = "")
+                    trimNotes += "Se omitió «${piece.key.labelEs}» (-$pieceTokens tok) para no superar los $totalCtxLimit tokens."
+                } else {
+                    val compacted = AiChatLocalModelValidator.truncateToTokenBudget(piece.body, targetPieceTokens)
+                    val newTokens = AiChatLocalModelValidator.estimateTokens("[${piece.header}]\n$compacted")
+                    workingPieces[idx] = piece.copy(body = compacted)
+                    val saved = (pieceTokens - newTokens).coerceAtLeast(0)
+                    if (saved > 0) {
+                        trimNotes += "Se compactó «${piece.key.labelEs}» (-$saved tok) para ajustarse a $totalCtxLimit tokens."
+                    }
+                }
+            }
+
+            // Step 3: Last-resort compaction if the single remaining user message itself exceeds budget
+            val remainingAfterSys = totalInputTokensFor(currentSystemString(), sentMessages) - inputBudget
+            if (remainingAfterSys > 0 && sentMessages.isNotEmpty()) {
+                val last = sentMessages.last()
+                val lastTok = AiChatLocalModelValidator.estimateTokens(last.content)
+                val allowedLastTok = (lastTok - remainingAfterSys - 12).coerceAtLeast(48)
+                if (allowedLastTok < lastTok) {
+                    val compactedLast = AiChatLocalModelValidator.truncateToTokenBudget(last.content, allowedLastTok)
+                    sentMessages = sentMessages.dropLast(1) + last.copy(content = compactedLast)
+                    trimNotes += "Tu último mensaje era muy largo para $totalCtxLimit tokens y se compactó al final."
+                }
+            }
+        }
+
+        val finalSystem = currentSystemString()
+        val sysTokens = AiChatLocalModelValidator.estimateTokens(finalSystem)
+        val localTranscript = if (isLocal) {
+            AiChatLocalModelValidator.buildTranscriptUserPrompt(sentMessages, character.name, effectiveUserName)
+        } else null
+        val histTokens = if (localTranscript != null) {
+            AiChatLocalModelValidator.estimateTokens(localTranscript)
+        } else {
+            sentMessages.sumOf { AiChatLocalModelValidator.estimateTokens(it.content) + 6 }
+        }
+        val totalInput = sysTokens + histTokens
+        val totalEst = totalInput + reservedOutput
+        val exceeds = totalCtxLimit != null && totalInput > inputBudget!!
+
+        // Build per-section breakdown stats
+        val stats = mutableListOf<AiChatPromptSectionStat>()
+        for (raw in rawPieces) {
+            val working = workingPieces.firstOrNull { it.key == raw.key && it.header == raw.header }
+            val rawTok = AiChatLocalModelValidator.estimateTokens(raw.formatted)
+            val sentBody = if (raw.enabled) working?.body.orEmpty() else ""
+            val sentTok = if (sentBody.isBlank()) 0 else AiChatLocalModelValidator.estimateTokens("[${raw.header}]\n$sentBody")
+            stats += AiChatPromptSectionStat(
+                key = raw.key,
+                label = raw.key.labelEs,
+                enabled = raw.enabled,
+                rawTokens = rawTok,
+                sentTokens = sentTok,
+                charCount = sentBody.length,
+                wasTrimmed = raw.enabled && sentTok < rawTok,
+                preview = sentBody.replace('\n', ' ').trim().take(120)
+            )
+        }
+
+        if (greetingMsg != null) {
+            val renderedGreeting = replacePlaceholders(greetingMsg.content, character.name, effectiveUserName)
+            val rawGreetingTok = AiChatLocalModelValidator.estimateTokens(renderedGreeting)
+            val sentGreeting = if (greetingIncluded) {
+                sentMessages.firstOrNull { it.role == "assistant" && it.content == renderedGreeting }
+            } else null
+            stats += AiChatPromptSectionStat(
+                key = AiChatPromptSectionKey.GREETING,
+                label = AiChatPromptSectionKey.GREETING.labelEs,
+                enabled = greetingIncluded,
+                rawTokens = rawGreetingTok,
+                sentTokens = if (sentGreeting != null) rawGreetingTok else 0,
+                charCount = if (sentGreeting != null) renderedGreeting.length else 0,
+                wasTrimmed = greetingIncluded && sentGreeting == null,
+                preview = renderedGreeting.replace('\n', ' ').trim().take(120)
+            )
+        }
+
+        val newestIsDraft = !draftMessage.isNullOrBlank()
+        val newestMsg = sentMessages.lastOrNull()
+        val currentInputText = if (newestIsDraft || newestMsg?.role == "user") newestMsg?.content.orEmpty() else ""
+        val currentInputTokens = AiChatLocalModelValidator.estimateTokens(currentInputText)
+        val historyOnlyTokens = (histTokens - currentInputTokens).coerceAtLeast(0)
+
+        stats += AiChatPromptSectionStat(
+            key = AiChatPromptSectionKey.HISTORY,
+            label = "${AiChatPromptSectionKey.HISTORY.labelEs} (${sentMessages.size} msgs)",
+            enabled = true,
+            rawTokens = historyOnlyTokens,
+            sentTokens = historyOnlyTokens,
+            charCount = sentMessages.sumOf { it.content.length },
+            wasTrimmed = droppedForBudget > 0 || omittedByWindow > 0,
+            preview = when {
+                droppedForBudget > 0 -> "$droppedForBudget omitidos por límite · $omittedByWindow por ventana"
+                omittedByWindow > 0 -> "$omittedByWindow omitidos por ventana de memoria"
+                else -> "${sentMessages.size} mensaje(s) activos"
+            }
+        )
+        if (currentInputText.isNotBlank()) {
+            stats += AiChatPromptSectionStat(
+                key = AiChatPromptSectionKey.CURRENT_INPUT,
+                label = if (newestIsDraft) "Tu borrador actual" else "Tu último mensaje",
+                enabled = true,
+                rawTokens = currentInputTokens,
+                sentTokens = currentInputTokens,
+                charCount = currentInputText.length,
+                wasTrimmed = false,
+                preview = currentInputText.replace('\n', ' ').trim().take(120)
+            )
+        }
+
+        val built = AiChatBuiltPrompt(
+            systemPrompt = finalSystem,
+            messages = sentMessages,
+            omittedEarlierCount = omittedByWindow + droppedForBudget
+        )
+
+        val modelName = localModel?.displayName
+            ?: effective.modelId.ifBlank { effective.provider.name }
+
+        return AiChatPromptInspection(
+            modelLabel = modelName,
+            isLocalModel = isLocal,
+            totalContextLimitTokens = totalCtxLimit,
+            reservedOutputTokens = reservedOutput,
+            availableInputBudgetTokens = inputBudget,
+            systemPromptTokens = sysTokens,
+            historyTokens = histTokens,
+            totalInputTokens = totalInput,
+            totalEstimatedTokens = totalEst,
+            sentHistoryCount = sentMessages.size,
+            omittedHistoryCount = omittedByWindow,
+            droppedForBudgetCount = droppedForBudget,
+            wasAutoTrimmed = trimNotes.isNotEmpty(),
+            exceedsLimit = exceeds,
+            trimNotes = trimNotes,
+            sections = stats,
+            builtPrompt = built,
+            localTranscriptPreview = localTranscript
         )
     }
 
@@ -1506,6 +1871,56 @@ object AiChatLocalModelValidator {
     }
 
     fun clampContextTokens(value: Int): Int = value.coerceIn(MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS)
+
+    /**
+     * Conservative multilingual token estimator (~3.2 chars/token average for ES/EN + roleplay
+     * punctuation + UTF-8 accents) so on-device KV cache limits are never underestimated.
+     */
+    fun estimateTokens(text: String): Int {
+        val clean = text.trim()
+        if (clean.isEmpty()) return 0
+        var weight = 0f
+        for (ch in clean) {
+            weight += when {
+                ch == '\n' -> 0.55f
+                ch.isWhitespace() -> 0.22f
+                ch.code > 127 -> 0.62f
+                ch.isLetterOrDigit() -> 0.29f
+                else -> 0.45f
+            }
+        }
+        return weight.roundToInt().coerceAtLeast(1)
+    }
+
+    /**
+     * Compacts [text] cleanly to fit within [maxTokens] at a natural word/sentence boundary.
+     */
+    fun truncateToTokenBudget(text: String, maxTokens: Int): String {
+        val clean = text.trim()
+        if (clean.isEmpty() || maxTokens <= 0) return ""
+        if (estimateTokens(clean) <= maxTokens) return clean
+
+        val suffix = "… [recortado por límite]"
+        val suffixTokens = estimateTokens(suffix)
+        val target = (maxTokens - suffixTokens).coerceAtLeast(8)
+        var lo = 0
+        var hi = clean.length
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            if (estimateTokens(clean.substring(0, mid)) <= target) {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        if (lo <= 0) return ""
+        var cut = clean.substring(0, lo)
+        val lastSpace = cut.lastIndexOfAny(charArrayOf(' ', '\n', '.', ',', ';'))
+        if (lastSpace > cut.length * 0.65f) {
+            cut = cut.substring(0, lastSpace)
+        }
+        return cut.trimEnd() + suffix
+    }
 
     /**
      * Formats multi-turn conversation messages for a single LiteRT-LM `sendMessageAsync`

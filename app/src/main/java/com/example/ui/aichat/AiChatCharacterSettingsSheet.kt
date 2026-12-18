@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -97,23 +98,24 @@ fun AiChatCharacterSettingsSheet(
     aiChatViewModel: AiChatViewModel,
     onDismiss: () -> Unit,
     onOpenGeneralProviders: () -> Unit,
-    onOpenLocalModels: () -> Unit
+    onOpenLocalModels: () -> Unit,
+    onOpenPromptInspector: () -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     val character = state.activeCharacter ?: return
     val conversation = state.activeConversation
+    val global = state.globalConfig
     val effective = state.effectiveConfig
-    val overrides = character.overrides
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var section by remember(character.id) { mutableIntStateOf(0) }
-    var modelSlot by remember(character.id) { mutableIntStateOf(0) } // 0 = mensajes, 1 = traducir
+    var section by remember { mutableIntStateOf(0) }
+    var modelSlot by remember { mutableIntStateOf(0) } // 0 = mensajes, 1 = traducir
     var confirmClearMemory by remember { mutableStateOf(false) }
 
     val bgPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        if (uri != null) aiChatViewModel.pickCharacterBackgroundImage(uri)
+        if (uri != null) aiChatViewModel.pickGlobalBackgroundImage(uri)
     }
 
     BackHandler(enabled = section != 0) {
@@ -148,7 +150,7 @@ fun AiChatCharacterSettingsSheet(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Ajustes · ${character.name}",
+                            text = "Ajustes de Conversación IA",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = kuro.textPrimary,
@@ -156,7 +158,7 @@ fun AiChatCharacterSettingsSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Solo afectan a este personaje y conversación",
+                            text = "Se aplican a toda la app (todos los personajes)",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textSecondary
                         )
@@ -167,8 +169,8 @@ fun AiChatCharacterSettingsSheet(
                 }
             } else {
                 val sectionTitle = when (section) {
-                    1 -> "Modelos de ${character.name}"
-                    2 -> "Memoria de esta charla"
+                    1 -> "Modelos e IAs (toda la app)"
+                    2 -> "Memoria del chat y reglas"
                     3 -> "Reglas e instrucciones extra"
                     4 -> "Parámetros de respuesta"
                     5 -> "Fondo y colores del chat"
@@ -176,7 +178,7 @@ fun AiChatCharacterSettingsSheet(
                 }
                 AiChatSubPageHeader(
                     title = sectionTitle,
-                    subtitle = character.name,
+                    subtitle = if (section == 2) "Resumen de ${character.name} · reglas globales" else "Aplicado a toda Conversación IA",
                     onBack = { section = 0 },
                     onClose = onDismiss
                 )
@@ -203,8 +205,8 @@ fun AiChatCharacterSettingsSheet(
                                 icon = Icons.Default.Memory,
                                 label = "Para mensajes",
                                 value = state.activeChatModelDisplayLabel,
-                                hint = if (overrides.providerId != null) "Propio de este chat" else "Heredado · tocar para cambiar",
-                                accentHighlight = overrides.providerId != null,
+                                hint = effective.provider.name,
+                                accentHighlight = true,
                                 onClick = {
                                     modelSlot = 0
                                     section = 1
@@ -219,7 +221,7 @@ fun AiChatCharacterSettingsSheet(
                                 } else {
                                     "Igual que mensajes"
                                 },
-                                hint = if (overrides.translationProviderId != null) "Propio de este chat" else "Tocar para elegir otro",
+                                hint = if (effective.usesSeparateTranslationModel) effective.translationProvider.name else "Tocar para elegir otro",
                                 accentHighlight = effective.usesSeparateTranslationModel,
                                 onClick = {
                                     modelSlot = 1
@@ -229,7 +231,18 @@ fun AiChatCharacterSettingsSheet(
                             )
                         }
 
-                        // Clean menu rows covering 100% of character & conversation options
+                        AiChatSettingsMenuRow(
+                            icon = Icons.Default.Visibility,
+                            title = "Qué se envía al bot y límite",
+                            subtitle = if (global.promptControl.autoTrimToModelContext) {
+                                "Controla secciones, tokens y ajuste automático"
+                            } else {
+                                "Control manual de secciones y contexto"
+                            },
+                            onClick = onOpenPromptInspector
+                        )
+
+                        // Clean menu rows covering 100% of app-wide options + current chat memory
                         val convMemory = conversation?.memory
                         val memSummaryInfo = buildString {
                             append(if (convMemory?.summary.isNullOrBlank()) "Sin resumen aún" else "Resumen guardado")
@@ -237,12 +250,12 @@ fun AiChatCharacterSettingsSheet(
                         }
                         AiChatSettingsMenuRow(
                             icon = Icons.Default.AutoAwesome,
-                            title = "Memoria de esta charla",
+                            title = "Memoria del chat y reglas",
                             subtitle = memSummaryInfo,
                             onClick = { section = 2 }
                         )
 
-                        val activeExtraCount = overrides.extraInstructions?.let { ex ->
+                        val activeExtraCount = global.defaultExtraInstructions.let { ex ->
                             listOf(
                                 ex.characterInstructions,
                                 ex.systemInstructions,
@@ -250,37 +263,35 @@ fun AiChatCharacterSettingsSheet(
                                 ex.messageFormat,
                                 ex.additionalContext
                             ).count { it.isNotBlank() }
-                        } ?: 0
+                        }
                         AiChatSettingsMenuRow(
                             icon = Icons.Default.EditNote,
                             title = "Reglas e instrucciones extra",
                             subtitle = if (activeExtraCount > 0) {
-                                "$activeExtraCount apartado(s) personalizado(s)"
+                                "$activeExtraCount apartado(s) activos en toda la app"
                             } else {
-                                "Usando ficha del personaje y reglas generales"
+                                "Se aplican a todos los personajes"
                             },
                             onClick = { section = 3 }
                         )
 
-                        val paramsScope = if (overrides.generationParams != null) "Propio" else "General"
                         AiChatSettingsMenuRow(
                             icon = Icons.Default.Tune,
                             title = "Estilo de respuesta (Parámetros)",
-                            subtitle = "$paramsScope · Creatividad ${effective.generationParams.temperature} · ${effective.generationParams.maxOutputTokens} tokens",
+                            subtitle = "Creatividad ${effective.generationParams.temperature} · ${effective.generationParams.maxOutputTokens} tokens",
                             onClick = { section = 4 }
                         )
 
-                        val appScope = if (overrides.appearance != null) "Personalizado" else "Apariencia general"
                         AiChatSettingsMenuRow(
                             icon = Icons.Default.Palette,
-                            title = "Fondo y colores de este chat",
-                            subtitle = "$appScope · Texto ${effective.appearance.fontSizeSp.toInt()}sp",
+                            title = "Fondo y colores del chat",
+                            subtitle = "Apariencia global · Texto ${effective.appearance.fontSizeSp.toInt()}sp",
                             onClick = { section = 5 }
                         )
                     }
 
                     1 -> {
-                        // Models sub-page: simple 2-pill switcher (Mensajes vs Traducción)
+                        // Models sub-page: simple 2-tab switcher (Mensajes vs Traducción) -> edits globalConfig
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -309,32 +320,50 @@ fun AiChatCharacterSettingsSheet(
                         }
 
                         if (modelSlot == 0) {
-                            // Chat message model
-                            val useCustomProvider = overrides.providerId != null
-                            AiChatSectionCard(
-                                title = "Proveedor y modelo para mensajes",
-                                subtitle = "Puedes asignar un proveedor y modelo distintos solo para ${character.name}, o heredar los generales."
-                            ) {
-                                AiChatToggleRow(
-                                    title = "Usar proveedor propio para este personaje",
-                                    subtitle = if (useCustomProvider) "Anulación activa" else "Heredando: ${effective.provider.name}",
-                                    checked = useCustomProvider,
-                                    onCheckedChange = { enabled ->
-                                        aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                            if (enabled) {
-                                                ov.copy(providerId = effective.provider.id)
-                                            } else {
-                                                ov.copy(providerId = null, modelId = null)
-                                            }
+                            val providers = global.normalizedProviders()
+                            val activeProvider = effective.provider
+                            val activeHint = state.keyHintsByProviderId[activeProvider.id]
+                            val missingKey = activeProvider.requiresApiKey && activeHint.isNullOrBlank()
+                            val missingUrl = activeProvider.requiresBaseUrl && activeProvider.baseUrl.isBlank()
+                            if (missingKey || missingUrl) {
+                                Surface(
+                                    color = kuro.warning.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, kuro.warning.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                missingUrl -> "Falta configurar la URL base de «${activeProvider.name}»."
+                                                else -> "Falta la clave API de «${activeProvider.name}»."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = kuro.textPrimary
+                                        )
+                                        OutlinedButton(
+                                            onClick = onOpenGeneralProviders,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Configurar clave API / URL ahora")
                                         }
                                     }
-                                )
+                                }
                             }
 
-                            AiChatSectionCard(title = "Seleccionar proveedor guardado") {
-                                val providers = state.globalConfig.normalizedProviders()
+                            AiChatSectionCard(
+                                title = "Proveedor activo para toda la app",
+                                subtitle = "Cualquier proveedor o modelo que elijas aquí se aplicará a todos los personajes y chats."
+                            ) {
                                 providers.forEach { p ->
-                                    val selected = effective.provider.id == p.id
+                                    val selected = activeProvider.id == p.id
                                     val hint = state.keyHintsByProviderId[p.id]
                                     Surface(
                                         color = if (selected) kuro.accentSubtle else kuro.bgElevated,
@@ -344,9 +373,7 @@ fun AiChatCharacterSettingsSheet(
                                             .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                             .clip(RoundedCornerShape(10.dp))
                                             .clickable {
-                                                aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                                    ov.copy(providerId = p.id, modelId = p.modelId.takeIf { it.isNotBlank() })
-                                                }
+                                                aiChatViewModel.selectGlobalProvider(p.id)
                                             }
                                     ) {
                                         Row(
@@ -370,7 +397,7 @@ fun AiChatCharacterSettingsSheet(
                                                 Text(p.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
                                                 val keyStatus = when {
                                                     p.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL ->
-                                                        "${state.globalConfig.localModels.size} importado(s) · sin conexión"
+                                                        "${global.localModels.size} importado(s) · sin conexión"
                                                     !p.requiresApiKey -> "Sin clave API requerida"
                                                     !hint.isNullOrBlank() -> "Clave: $hint"
                                                     else -> "Falta clave API"
@@ -393,15 +420,15 @@ fun AiChatCharacterSettingsSheet(
                                 ) {
                                     Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Administrar proveedores, claves y proxy")
+                                    Text("Editar APIs, claves y proxy")
                                 }
                             }
 
-                            if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
-                                val localModels = state.globalConfig.localModels
+                            if (activeProvider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                                val localModels = global.localModels
                                 AiChatSectionCard(
                                     title = "Modelo privado local",
-                                    subtitle = "Elige qué archivo privado importado usará ${character.name} sin conexión."
+                                    subtitle = "Elige el archivo privado sin conexión para todos los chats."
                                 ) {
                                     if (localModels.isEmpty()) {
                                         Text(
@@ -420,9 +447,7 @@ fun AiChatCharacterSettingsSheet(
                                                     .border(1.dp, if (isSel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .clickable {
-                                                        aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                                            ov.copy(providerId = effective.provider.id, modelId = m.id)
-                                                        }
+                                                        aiChatViewModel.selectDefaultLocalModel(m.id)
                                                     }
                                             ) {
                                                 Row(
@@ -454,7 +479,7 @@ fun AiChatCharacterSettingsSheet(
                                             }
                                         }
                                         Button(
-                                            onClick = { aiChatViewModel.testProviderConnection(effective.provider, effective.modelId) },
+                                            onClick = { aiChatViewModel.testProviderConnection(activeProvider, effective.modelId) },
                                             enabled = !state.isTestingConnection && effective.modelId.isNotBlank(),
                                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                             modifier = Modifier.fillMaxWidth()
@@ -475,28 +500,26 @@ fun AiChatCharacterSettingsSheet(
                                     }
                                 }
                             } else {
-                                var modelDraft by remember(character.id, effective.provider.id, effective.modelId) {
+                                var modelDraft by remember(activeProvider.id, effective.modelId) {
                                     mutableStateOf(effective.modelId)
                                 }
                                 AiChatSectionCard(
                                     title = "Modelo (ID manual)",
-                                    subtitle = "Escribe el identificador exacto que acepta tu proveedor sin depender de una lista cerrada."
+                                    subtitle = "Escribe el identificador exacto que acepta «${activeProvider.name}»."
                                 ) {
                                     OutlinedTextField(
                                         value = modelDraft,
                                         onValueChange = { raw ->
                                             modelDraft = raw.take(120)
-                                            aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                                ov.copy(modelId = raw.trim().takeIf { it.isNotEmpty() })
-                                            }
+                                            aiChatViewModel.updateGlobalModelId(raw)
                                         },
                                         label = { Text("Nombre o ID del modelo") },
-                                        placeholder = { Text(effective.provider.modelExamples.firstOrNull() ?: "gemini-2.5-flash") },
+                                        placeholder = { Text(activeProvider.modelExamples.firstOrNull() ?: "gemini-2.5-flash") },
                                         singleLine = true,
                                         colors = kuroTextFieldColors(kuro),
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                    val examples = effective.provider.modelExamples
+                                    val examples = activeProvider.modelExamples
                                     if (examples.isNotEmpty()) {
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -511,7 +534,7 @@ fun AiChatCharacterSettingsSheet(
                                                         .clip(RoundedCornerShape(8.dp))
                                                         .clickable {
                                                             modelDraft = ex
-                                                            aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(modelId = ex) }
+                                                            aiChatViewModel.updateGlobalModelId(ex)
                                                         }
                                                 ) {
                                                     Text(
@@ -526,7 +549,7 @@ fun AiChatCharacterSettingsSheet(
                                         }
                                     }
                                     Button(
-                                        onClick = { aiChatViewModel.testProviderConnection(effective.provider, modelDraft.ifBlank { effective.modelId }) },
+                                        onClick = { aiChatViewModel.testProviderConnection(activeProvider, modelDraft.ifBlank { effective.modelId }) },
                                         enabled = !state.isTestingConnection,
                                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                         modifier = Modifier.fillMaxWidth()
@@ -542,38 +565,40 @@ fun AiChatCharacterSettingsSheet(
                                 }
                             }
                         } else {
-                            // Translation model override for this character
-                            val useCustomTx = overrides.translationProviderId != null || !overrides.translationModelId.isNullOrBlank()
+                            // Global translation model selector (app-wide)
+                            val useSeparateTx = effective.usesSeparateTranslationModel
                             val txProvider = effective.translationProvider
-                            val providers = state.globalConfig.normalizedProviders()
-                            val localModels = state.globalConfig.localModels
+                            val providers = global.normalizedProviders()
+                            val localModels = global.localModels
 
                             AiChatSectionCard(
                                 title = "Modelo para traducir mensajes",
-                                subtitle = "Elige una IA distinta para traducir mensajes en esta charla, o usa la misma configuración de mensajes/general."
+                                subtitle = "Elige una IA específica para traducir mensajes en toda la app, o usa la misma de mensajes."
                             ) {
                                 AiChatToggleRow(
-                                    title = "Usar modelo de traducción propio en esta charla",
-                                    subtitle = if (useCustomTx) {
+                                    title = "Usar modelo separado para traducir",
+                                    subtitle = if (useSeparateTx) {
                                         "Activo: ${state.activeTranslationModelDisplayLabel}"
                                     } else {
-                                        "Siguiendo configuración general / mensajes"
+                                        "Usando el mismo modelo de mensajes"
                                     },
-                                    checked = useCustomTx,
+                                    checked = useSeparateTx,
                                     onCheckedChange = { enabled ->
                                         if (enabled) {
-                                            aiChatViewModel.setCharacterTranslationModel(
-                                                providerId = txProvider.id,
-                                                modelId = effective.translationModelId.ifBlank { txProvider.modelId }
-                                            )
+                                            val fallback = if (txProvider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                                                txProvider.modelId.ifBlank { localModels.firstOrNull()?.id.orEmpty() }
+                                            } else {
+                                                effective.translationModelId.ifBlank { txProvider.modelId }
+                                            }
+                                            aiChatViewModel.setGlobalTranslationModel(txProvider.id, fallback)
                                         } else {
-                                            aiChatViewModel.setCharacterTranslationModel(null, null)
+                                            aiChatViewModel.setGlobalTranslationModel(null, null)
                                         }
                                     }
                                 )
                             }
 
-                            if (useCustomTx) {
+                            if (useSeparateTx) {
                                 AiChatSectionCard(title = "Proveedor para traducir") {
                                     providers.forEach { p ->
                                         val selected = txProvider.id == p.id
@@ -589,9 +614,9 @@ fun AiChatCharacterSettingsSheet(
                                                     val fallbackModel = if (p.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
                                                         p.modelId.ifBlank { localModels.firstOrNull()?.id.orEmpty() }
                                                     } else {
-                                                        p.modelId
+                                                        p.modelId.ifBlank { p.modelExamples.firstOrNull().orEmpty() }
                                                     }
-                                                    aiChatViewModel.setCharacterTranslationModel(p.id, fallbackModel.ifBlank { null })
+                                                    aiChatViewModel.setGlobalTranslationModel(p.id, fallbackModel.ifBlank { null })
                                                 }
                                         ) {
                                             Row(
@@ -645,7 +670,7 @@ fun AiChatCharacterSettingsSheet(
                                                         .border(1.dp, if (isSel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                                         .clip(RoundedCornerShape(10.dp))
                                                         .clickable {
-                                                            aiChatViewModel.setCharacterTranslationModel(AI_CHAT_PROVIDER_ON_DEVICE_ID, m.id)
+                                                            aiChatViewModel.setGlobalTranslationModel(AI_CHAT_PROVIDER_ON_DEVICE_ID, m.id)
                                                         }
                                                 ) {
                                                     Row(
@@ -671,7 +696,7 @@ fun AiChatCharacterSettingsSheet(
                                         }
                                     }
                                 } else {
-                                    var txModelDraft by remember(character.id, txProvider.id, effective.translationModelId) {
+                                    var txModelDraft by remember(txProvider.id, effective.translationModelId) {
                                         mutableStateOf(effective.translationModelId)
                                     }
                                     AiChatSectionCard(title = "Modelo para traducir (ID manual)") {
@@ -679,7 +704,7 @@ fun AiChatCharacterSettingsSheet(
                                             value = txModelDraft,
                                             onValueChange = { raw ->
                                                 txModelDraft = raw.take(120)
-                                                aiChatViewModel.setCharacterTranslationModel(txProvider.id, raw.trim())
+                                                aiChatViewModel.setGlobalTranslationModel(txProvider.id, raw.trim())
                                             },
                                             label = { Text("Nombre o ID del modelo") },
                                             placeholder = { Text(txProvider.modelExamples.firstOrNull() ?: "gemini-2.5-flash-lite") },
@@ -702,7 +727,7 @@ fun AiChatCharacterSettingsSheet(
                                                             .clip(RoundedCornerShape(8.dp))
                                                             .clickable {
                                                                 txModelDraft = ex
-                                                                aiChatViewModel.setCharacterTranslationModel(txProvider.id, ex)
+                                                                aiChatViewModel.setGlobalTranslationModel(txProvider.id, ex)
                                                             }
                                                     ) {
                                                         Text(
@@ -796,44 +821,27 @@ fun AiChatCharacterSettingsSheet(
                             }
                         }
 
-                        val customMem = overrides.memoryConfig != null
-                        val memCfg = effective.memoryConfig
-                        AiChatSectionCard(title = "Reglas de retención y ventana") {
-                            AiChatToggleRow(
-                                title = "Personalizar reglas para este personaje",
-                                checked = customMem,
-                                onCheckedChange = { on ->
-                                    aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                        ov.copy(memoryConfig = if (on) memCfg else null)
-                                    }
+                        AiChatSectionCard(
+                            title = "Reglas globales de retención y ventana",
+                            subtitle = "Se aplican a todas las conversaciones de la app."
+                        ) {
+                            AiChatMemoryConfigFields(
+                                config = effective.memoryConfig,
+                                onChange = { next ->
+                                    aiChatViewModel.updateGlobalConfig { cfg -> cfg.copy(defaultMemoryConfig = next) }
                                 }
                             )
-                            if (customMem) {
-                                HorizontalDivider(color = kuro.border)
-                                AiChatMemoryConfigFields(
-                                    config = memCfg,
-                                    onChange = { next ->
-                                        aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(memoryConfig = next) }
-                                    }
-                                )
-                            } else {
-                                Text(
-                                    text = "Heredando reglas generales: ventana de ${memCfg.contextWindowMessages} mensajes, resumen automático ${if (memCfg.autoSummarizeEnabled) "activado" else "desactivado"}.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = kuro.textSecondary
-                                )
-                            }
                         }
                     }
 
                     3 -> {
-                        // Additional instructions
-                        val initial = overrides.extraInstructions ?: AiChatExtraInstructions.EMPTY
-                        var charInstr by remember(character.id) { mutableStateOf(initial.characterInstructions) }
-                        var sysInstr by remember(character.id) { mutableStateOf(initial.systemInstructions) }
-                        var styleInstr by remember(character.id) { mutableStateOf(initial.personalityAndStyle) }
-                        var formatInstr by remember(character.id) { mutableStateOf(initial.messageFormat) }
-                        var extraCtx by remember(character.id) { mutableStateOf(initial.additionalContext) }
+                        // Global additional instructions (applied across the whole app)
+                        val initial = global.defaultExtraInstructions
+                        var charInstr by remember(initial) { mutableStateOf(initial.characterInstructions) }
+                        var sysInstr by remember(initial) { mutableStateOf(initial.systemInstructions) }
+                        var styleInstr by remember(initial) { mutableStateOf(initial.personalityAndStyle) }
+                        var formatInstr by remember(initial) { mutableStateOf(initial.messageFormat) }
+                        var extraCtx by remember(initial) { mutableStateOf(initial.additionalContext) }
 
                         fun persist(
                             ci: String = charInstr,
@@ -849,19 +857,19 @@ fun AiChatCharacterSettingsSheet(
                                 messageFormat = fm,
                                 additionalContext = ac
                             )
-                            aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                ov.copy(extraInstructions = if (next.isBlank) null else next)
+                            aiChatViewModel.updateGlobalConfig { cfg ->
+                                cfg.copy(defaultExtraInstructions = next)
                             }
                         }
 
                         AiChatSectionCard(
-                            title = "Instrucciones adicionales",
-                            subtitle = "Se combinan con la ficha del personaje, las instrucciones generales y la memoria sin duplicar mensajes ni alterar el historial. Admite {{char}} y {{user}}."
+                            title = "Instrucciones adicionales (toda la app)",
+                            subtitle = "Se aplican a todos los personajes y se combinan con su ficha sin alterar el historial. Admite {{char}} y {{user}}."
                         ) {
                             OutlinedTextField(
                                 value = charInstr,
                                 onValueChange = { charInstr = it; persist(ci = it) },
-                                label = { Text("Instrucciones del personaje") },
+                                label = { Text("Instrucciones de rol") },
                                 minLines = 2,
                                 maxLines = 5,
                                 colors = kuroTextFieldColors(kuro),
@@ -879,7 +887,7 @@ fun AiChatCharacterSettingsSheet(
                             OutlinedTextField(
                                 value = styleInstr,
                                 onValueChange = { styleInstr = it; persist(st = it) },
-                                label = { Text("Personalidad y estilo de respuesta") },
+                                label = { Text("Estilo de respuesta") },
                                 minLines = 2,
                                 maxLines = 5,
                                 colors = kuroTextFieldColors(kuro),
@@ -908,62 +916,36 @@ fun AiChatCharacterSettingsSheet(
                     }
 
                     4 -> {
-                        // Generation parameters
-                        val customParams = overrides.generationParams != null
-                        AiChatSectionCard(title = "Alcance de parámetros") {
-                            AiChatToggleRow(
-                                title = "Usar parámetros propios para ${character.name}",
-                                subtitle = if (customParams) "Anulación activa" else "Heredando parámetros generales",
-                                checked = customParams,
-                                onCheckedChange = { on ->
-                                    aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                        ov.copy(generationParams = if (on) effective.generationParams else null)
-                                    }
-                                }
-                            )
-                        }
+                        // App-wide generation parameters
                         AiChatGenerationParamsEditorContent(
                             format = effective.provider.format,
-                            params = overrides.generationParams ?: state.globalConfig.defaultGenerationParams,
+                            params = global.defaultGenerationParams,
                             onChange = { next ->
-                                aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(generationParams = next) }
+                                aiChatViewModel.updateGlobalConfig { cfg -> cfg.copy(defaultGenerationParams = next) }
                             },
                             onReset = {
-                                aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(generationParams = AiChatGenerationParams.DEFAULT) }
+                                aiChatViewModel.updateGlobalConfig { cfg -> cfg.copy(defaultGenerationParams = AiChatGenerationParams.DEFAULT) }
                             }
                         )
                     }
 
                     5 -> {
-                        // Visual customization
-                        val customApp = overrides.appearance != null
-                        AiChatSectionCard(title = "Alcance de apariencia") {
-                            AiChatToggleRow(
-                                title = "Personalizar apariencia solo para ${character.name}",
-                                subtitle = if (customApp) "Usando estilo propio" else "Heredando apariencia general",
-                                checked = customApp,
-                                onCheckedChange = { on ->
-                                    aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                        ov.copy(appearance = if (on) effective.appearance else null)
-                                    }
-                                }
-                            )
-                        }
+                        // App-wide visual customization
                         AiChatAppearanceEditorContent(
                             appearance = effective.appearance,
                             onChange = { next ->
-                                aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(appearance = next) }
+                                aiChatViewModel.updateGlobalConfig { cfg -> cfg.copy(defaultAppearance = next) }
                             },
                             onPickBackground = {
                                 bgPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
                             onClearBackground = {
-                                aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                    ov.copy(appearance = (ov.appearance ?: effective.appearance).copy(backgroundImagePath = null))
+                                aiChatViewModel.updateGlobalConfig { cfg ->
+                                    cfg.copy(defaultAppearance = cfg.defaultAppearance.copy(backgroundImagePath = null))
                                 }
                             },
                             onResetDefaults = {
-                                aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(appearance = AiChatAppearance.DEFAULT) }
+                                aiChatViewModel.updateGlobalConfig { cfg -> cfg.copy(defaultAppearance = AiChatAppearance.DEFAULT) }
                             }
                         )
                     }
@@ -1194,7 +1176,7 @@ fun AiChatMemoryConfigFields(
         label = "Mensajes enviados en la ventana",
         valueLabel = "${config.contextWindowMessages} msgs",
         value = config.contextWindowMessages.toFloat(),
-        valueRange = 4f..120f,
+        valueRange = 1f..120f,
         onValueChange = { onChange(config.copy(contextWindowMessages = it.roundToInt())) },
         helper = "Los mensajes anteriores no se borran; solo se omiten de la solicitud y pueden conservarse en el resumen."
     )

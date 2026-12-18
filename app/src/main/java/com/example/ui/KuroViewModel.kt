@@ -2256,7 +2256,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val firstCh = validChapters.first()
         val buildTitle = st.stagedMangaTitle.ifBlank { "Manga Web" }
         val resumeKey = if (total >= 15) computeStagedBuildResumeKey(validChapters) else null
-        val useForegroundService = total >= 25
+        val useForegroundService = true
         webMangaCreateJob?.cancel()
         webMangaCreateJob = viewModelScope.launch {
             val prevCancelCallback = VideoDownloadForegroundService.onCancelRequested

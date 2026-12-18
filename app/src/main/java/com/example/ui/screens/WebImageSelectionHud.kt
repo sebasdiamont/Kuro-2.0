@@ -332,12 +332,21 @@ fun BoxScope.WebImageSelectionHud(
                         }
                     }
                     if (isDownloading) {
-                        TextButton(
-                            onClick = onCancelDownload,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.heightIn(min = 36.dp)
-                        ) {
-                            Text("Cancelar", color = kuro.danger, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = onClose,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.heightIn(min = 36.dp)
+                            ) {
+                                Text("Segundo plano", color = kuro.accent, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(
+                                onClick = onCancelDownload,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                modifier = Modifier.heightIn(min = 36.dp)
+                            ) {
+                                Text("Cancelar", color = kuro.danger, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }

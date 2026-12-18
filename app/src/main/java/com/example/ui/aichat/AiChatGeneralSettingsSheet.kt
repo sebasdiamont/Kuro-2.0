@@ -36,7 +36,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
@@ -823,7 +822,7 @@ fun AiChatGeneralSettingsSheet(
                                         value = defaultModelDraft,
                                         onValueChange = { raw ->
                                             defaultModelDraft = raw.take(120)
-                                            aiChatViewModel.updateGlobalConfig { it.copy(defaultModelId = raw.trim()) }
+                                            aiChatViewModel.updateGlobalModelId(raw)
                                         },
                                         label = { Text("ID de modelo predeterminado (manual)") },
                                         placeholder = { Text(defaultProvider.modelExamples.firstOrNull() ?: "gemini-2.5-flash") },
@@ -988,14 +987,12 @@ fun AiChatGeneralSettingsSheet(
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable {
                                             if (providerSlot == 0) {
-                                                aiChatViewModel.updateGlobalConfig {
-                                                    it.copy(defaultProviderId = p.id, defaultModelId = p.modelId)
-                                                }
+                                                aiChatViewModel.selectGlobalProvider(p.id)
                                             } else {
                                                 val fallbackModel = if (p.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
                                                     p.modelId.ifBlank { global.localModels.firstOrNull()?.id.orEmpty() }
                                                 } else {
-                                                    p.modelId
+                                                    p.modelId.ifBlank { p.modelExamples.firstOrNull().orEmpty() }
                                                 }
                                                 aiChatViewModel.setGlobalTranslationModel(p.id, fallbackModel)
                                             }
@@ -1483,41 +1480,10 @@ fun AiChatGeneralSettingsSheet(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
                             )
-                            var linkDraft by remember { mutableStateOf("") }
                             OutlinedButton(onClick = onImportCharacter, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Importar personaje desde JSON / PNG")
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                OutlinedTextField(
-                                    value = linkDraft,
-                                    onValueChange = { linkDraft = it },
-                                    label = { Text("Enlace público (JanitorAI, Chub, JSON)") },
-                                    placeholder = { Text("https://janitorai.com/characters/...") },
-                                    singleLine = true,
-                                    colors = kuroTextFieldColors(kuro),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Button(
-                                    onClick = {
-                                        val url = linkDraft
-                                        linkDraft = ""
-                                        aiChatViewModel.importCharacterFromUrl(url)
-                                    },
-                                    enabled = !state.isImportingFromLink && linkDraft.isNotBlank(),
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                                ) {
-                                    if (state.isImportingFromLink) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                                    } else {
-                                        Icon(Icons.Default.Link, contentDescription = "Importar desde enlace", modifier = Modifier.size(18.dp))
-                                    }
-                                }
+                                Text("Importar personaje (Enlace / JSON / PNG)")
                             }
                             Text(
                                 text = "Para exportar un personaje, abre «Editar personaje» desde el menú lateral. Las exportaciones jamás incluyen claves API.",
@@ -2092,7 +2058,7 @@ private fun AiChatLocalModelEditorDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(2048, 4096, 8192).forEach { preset ->
+                    listOf(1024, 1280, 2048, 4096, 8192).forEach { preset ->
                         val sel = parsedContext == preset
                         Surface(
                             color = if (sel) kuro.accentSubtle else kuro.bgCard,

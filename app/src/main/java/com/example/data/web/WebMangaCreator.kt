@@ -66,7 +66,7 @@ import okhttp3.Request
 
 object WebMangaCreator {
 
-    private const val MAX_PER_HOST_CONNECTIONS = 40
+    private const val MAX_PER_HOST_CONNECTIONS = 512
     private const val MAX_DIAGNOSTICS_IN_MEMORY = 1000
     private const val RESUME_ROOT_DIR_NAME = "kuro_build_resume"
     private const val STALE_RESUME_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
@@ -82,19 +82,20 @@ object WebMangaCreator {
     private val readChunkBufferLocal = ThreadLocal.withInitial { ByteArray(256 * 1024) }
 
     private val httpDispatcher = Dispatcher().apply {
-        maxRequests = 192
-        maxRequestsPerHost = 40
+        maxRequests = 512
+        maxRequestsPerHost = 512
     }
 
     private val httpClient: OkHttpClient by lazy {
+        HighSpeedDownloadEngine.configureUnlimitedNetworking()
         OkHttpClient.Builder()
             .dispatcher(httpDispatcher)
-            .connectionPool(ConnectionPool(96, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(256, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
-            .callTimeout(40, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(50, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -105,9 +106,9 @@ object WebMangaCreator {
         httpClient.newBuilder()
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .callTimeout(35, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(40, TimeUnit.SECONDS)
             .build()
     }
 
@@ -123,19 +124,8 @@ object WebMangaCreator {
         isCancelledOrPaused: () -> Boolean,
         block: () -> T
     ): T {
-        val host = runCatching { URL(urlStr).host?.lowercase().orEmpty() }.getOrDefault("")
-        if (host.isBlank()) return block()
-        val sem = hostSemaphores.computeIfAbsent(host) {
-            java.util.concurrent.Semaphore(MAX_PER_HOST_CONNECTIONS)
-        }
-        while (!sem.tryAcquire(100, TimeUnit.MILLISECONDS)) {
-            if (isCancelledOrPaused()) throw InterruptedException("Pausado")
-        }
-        return try {
-            block()
-        } finally {
-            sem.release()
-        }
+        if (isCancelledOrPaused()) throw InterruptedException("Pausado")
+        return block()
     }
 
     private fun isLowResThumbnailDims(
@@ -785,11 +775,11 @@ object WebMangaCreator {
         val diagnostics = mutableListOf<CapturedImageDiagnostic>()
 
         val maxWorkers = when {
-            resourceProfile.isLowRamDevice -> 20
-            totalToDownload >= 1500 -> 40
-            else -> 44
+            resourceProfile.isLowRamDevice -> 36
+            totalToDownload >= 1500 -> 96
+            else -> 72
         }
-        val workerCount = concurrency.coerceIn(12, maxWorkers).coerceAtMost(pendingTasks.size.coerceAtLeast(1))
+        val workerCount = maxOf(48, concurrency).coerceIn(24, maxWorkers).coerceAtMost(pendingTasks.size.coerceAtLeast(1))
 
         val tempStagingCbz = File(filesDir, "${cbzFile.name}.${System.nanoTime()}.tmp")
         var packagingSucceeded = false
@@ -797,7 +787,7 @@ object WebMangaCreator {
             if (pendingTasks.isNotEmpty()) {
                 val inFlightByChapterUrl = ConcurrentHashMap<String, CompletableDeferred<StagedPageFileMeta?>>()
                 val completedChapterUrlFiles = ConcurrentHashMap<String, StagedPageFileMeta>()
-                val taskChannel = Channel<PipelinedPageTask>(capacity = 256)
+                val taskChannel = Channel<PipelinedPageTask>(capacity = 512)
 
                 coroutineScope {
                     val parentJob = coroutineContext[Job]
@@ -1533,7 +1523,7 @@ object WebMangaCreator {
         }
 
         val workerCount = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context)
-            .coerceIn(12, 32)
+            .coerceIn(24, 64)
             .coerceAtMost(imagesToRetry.size.coerceAtLeast(1))
         val doneCounter = AtomicInteger(0)
         val results = coroutineScope {

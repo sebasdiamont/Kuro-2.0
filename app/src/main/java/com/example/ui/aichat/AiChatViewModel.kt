@@ -20,6 +20,8 @@ import com.example.data.aichat.AiChatEffectiveConfig
 import com.example.data.aichat.AiChatExtraInstructions
 import com.example.data.aichat.AiChatGenerationParams
 import com.example.data.aichat.AiChatGlobalConfig
+import com.example.data.aichat.AiChatLinkImportOutcome
+import com.example.data.aichat.AiChatLinkImportResult
 import com.example.data.aichat.AiChatLinkImporter
 import com.example.data.aichat.AiChatLocalModel
 import com.example.data.aichat.AiChatLocalModelEngine
@@ -27,6 +29,8 @@ import com.example.data.aichat.AiChatLocalModelValidator
 import com.example.data.aichat.AiChatMemoryConfig
 import com.example.data.aichat.AiChatMessage
 import com.example.data.aichat.AiChatPromptBuilder
+import com.example.data.aichat.AiChatPromptControlConfig
+import com.example.data.aichat.AiChatPromptInspection
 import com.example.data.aichat.AiChatPromptMessage
 import com.example.data.aichat.AiChatProviderFormat
 import com.example.data.aichat.AiChatProviderProfile
@@ -86,7 +90,11 @@ data class AiChatUiState(
     val translationsByMessageId: Map<String, AiChatMessageTranslation> = emptyMap(),
     val isSummarizing: Boolean = false,
     val isTestingConnection: Boolean = false,
+    val showImportCharacterSheet: Boolean = false,
     val isImportingFromLink: Boolean = false,
+    val importProgressMessage: String? = null,
+    val pendingLinkVerificationUrl: String? = null,
+    val pendingLinkVerificationReason: String? = null,
     val modelImportState: AiChatModelImportState? = null,
     val repoDownloads: Map<String, AiChatRepoDownloadState> = emptyMap(),
     val loadedLocalModelId: String? = null,
@@ -95,6 +103,7 @@ data class AiChatUiState(
     val keyHintsByProviderId: Map<String, String> = emptyMap(),
     val hasProxyPassword: Boolean = false,
     val storageBytes: Long = 0L,
+    val lastPromptInspection: AiChatPromptInspection? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null
 ) {
@@ -154,6 +163,21 @@ data class AiChatUiState(
 
     fun summariesForCharacter(characterId: String): List<AiChatConversationSummary> =
         conversationSummaries.filter { it.characterId == characterId }
+
+    fun inspectPrompt(draftMessage: String? = null): AiChatPromptInspection? {
+        val ch = activeCharacter ?: return null
+        val conv = activeConversation ?: return null
+        return AiChatPromptBuilder.inspectAndBuildRequest(
+            character = ch,
+            conversation = conv,
+            effective = effectiveConfig,
+            userName = effectiveUserName,
+            activePersona = activePersona,
+            promptControl = globalConfig.promptControl,
+            localModel = activeLocalModel,
+            draftMessage = draftMessage
+        )
+    }
 }
 
 /**
@@ -205,7 +229,14 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             rawConfig
         }
-        val characters = store.loadCharacters(seedIfFirstLaunch = true)
+        val rawCharacters = store.loadCharacters(seedIfFirstLaunch = true)
+        val characters = if (rawCharacters.any { it.overrides.hasAnyOverride }) {
+            rawCharacters.map {
+                if (it.overrides.hasAnyOverride) it.copy(overrides = AiChatCharacterOverrides()) else it
+            }.also { store.saveCharacters(it) }
+        } else {
+            rawCharacters
+        }
         var summaries = store.loadConversationIndex()
 
         val activeChar = characters.firstOrNull { it.id == config.activeCharacterId }
@@ -471,6 +502,25 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun openImportCharacterSheet() {
+        _uiState.update {
+            it.copy(
+                showImportCharacterSheet = true,
+                errorMessage = null,
+                statusMessage = null
+            )
+        }
+    }
+
+    fun dismissImportCharacterSheet() {
+        _uiState.update {
+            it.copy(
+                showImportCharacterSheet = false,
+                importProgressMessage = null
+            )
+        }
+    }
+
     fun importCharacterFromUri(uri: Uri) {
         viewModelScope.launch {
             val bytes = store.readUriBytesLimited(uri)
@@ -494,6 +544,22 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun importCharacterFromRawJson(rawJsonText: String) {
+        val clean = rawJsonText.trim()
+        if (clean.isEmpty()) {
+            showError("Pega un JSON válido para importar.")
+            return
+        }
+        viewModelScope.launch {
+            val parsedList = store.parseImportedCharactersJson(clean.toByteArray(Charsets.UTF_8))
+                .getOrElse {
+                    showError(it.message ?: "El texto pegado no es un JSON de personaje válido.")
+                    return@launch
+                }
+            applyImportedCharacters(parsedList)
+        }
+    }
+
     fun importCharacterFromUrl(rawUrl: String) {
         if (_uiState.value.isImportingFromLink) return
         val cleanInput = rawUrl.trim()
@@ -502,27 +568,77 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isImportingFromLink = true, errorMessage = null, statusMessage = null) }
-            val result = AiChatLinkImporter.importFromUrl(getApplication(), cleanInput)
-            result.onSuccess { imported ->
-                val avatarPath = imported.avatarBytes?.let { bytes ->
-                    store.saveImportedAvatarBytes(bytes, imported.avatarMimeType, "avatar")
+            _uiState.update {
+                it.copy(
+                    isImportingFromLink = true,
+                    importProgressMessage = "Conectando con el enlace…",
+                    errorMessage = null,
+                    statusMessage = null
+                )
+            }
+            val outcome = AiChatLinkImporter.importFromUrlDetailed(
+                context = getApplication(),
+                rawUrl = cleanInput,
+                onProgress = { msg ->
+                    _uiState.update { st -> st.copy(importProgressMessage = msg) }
                 }
-                val finalChars = if (avatarPath != null) {
-                    imported.characters.mapIndexed { idx, ch -> if (idx == 0) ch.copy(avatarPath = avatarPath) else ch }
-                } else {
-                    imported.characters
+            )
+            when (outcome) {
+                is AiChatLinkImportOutcome.Success -> {
+                    completeLinkImportResult(outcome.result)
                 }
-                _uiState.update { it.copy(isImportingFromLink = false) }
-                applyImportedCharacters(finalChars)
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isImportingFromLink = false,
-                        errorMessage = err.message ?: "No se pudo importar el personaje desde ese enlace."
-                    )
+                is AiChatLinkImportOutcome.NeedsInteractiveVerification -> {
+                    _uiState.update {
+                        it.copy(
+                            isImportingFromLink = false,
+                            importProgressMessage = null,
+                            pendingLinkVerificationUrl = outcome.url,
+                            pendingLinkVerificationReason = outcome.reason
+                        )
+                    }
+                }
+                is AiChatLinkImportOutcome.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isImportingFromLink = false,
+                            importProgressMessage = null,
+                            errorMessage = outcome.message
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    fun cancelPendingLinkVerification() {
+        _uiState.update {
+            it.copy(
+                pendingLinkVerificationUrl = null,
+                pendingLinkVerificationReason = null,
+                importProgressMessage = null
+            )
+        }
+    }
+
+    fun completeLinkImportResult(imported: AiChatLinkImportResult) {
+        viewModelScope.launch {
+            val avatarPath = imported.avatarBytes?.let { bytes ->
+                store.saveImportedAvatarBytes(bytes, imported.avatarMimeType, "avatar")
+            }
+            val finalChars = if (avatarPath != null) {
+                imported.characters.mapIndexed { idx, ch -> if (idx == 0) ch.copy(avatarPath = avatarPath) else ch }
+            } else {
+                imported.characters
+            }
+            _uiState.update {
+                it.copy(
+                    isImportingFromLink = false,
+                    importProgressMessage = null,
+                    pendingLinkVerificationUrl = null,
+                    pendingLinkVerificationReason = null
+                )
+            }
+            applyImportedCharacters(finalChars)
         }
     }
 
@@ -568,6 +684,10 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                 activeConversation = selectedConv,
                 globalConfig = newConfig,
                 storageBytes = store.estimateStorageBytes(),
+                showImportCharacterSheet = false,
+                pendingLinkVerificationUrl = null,
+                pendingLinkVerificationReason = null,
+                importProgressMessage = null,
                 statusMessage = statusText,
                 errorMessage = null
             )
@@ -1056,13 +1176,20 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         val activePersona = global.resolvePersonaFor(baseConversation)
         val effectiveUserName = global.resolveEffectiveUserName(baseConversation)
         val effective = AiChatPromptBuilder.resolveEffectiveConfig(global, character)
-        val builtPrompt = AiChatPromptBuilder.buildRequest(
+        val localModel = if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+            global.localModels.firstOrNull { it.id == effective.modelId }
+        } else null
+        val inspection = AiChatPromptBuilder.inspectAndBuildRequest(
             character = character,
             conversation = baseConversation,
             effective = effective,
             userName = effectiveUserName,
-            activePersona = activePersona
+            activePersona = activePersona,
+            promptControl = global.promptControl,
+            localModel = localModel,
+            draftMessage = null
         )
+        val builtPrompt = inspection.builtPrompt
         val apiKey = vault.getApiKey(effective.provider.id)
         val proxyPassword = vault.getProxyPassword()
 
@@ -1070,12 +1197,12 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     streamingByConversation = it.streamingByConversation + (convId to AiChatStreamingState(convId)),
+                    lastPromptInspection = inspection,
                     errorMessage = null
                 )
             }
 
             val result = if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
-                val localModel = global.localModels.firstOrNull { it.id == effective.modelId }
                 if (localModel == null) {
                     AiChatCompletionResult.Failure(
                         "No hay ningún modelo privado local seleccionado. Importa un archivo de modelo en Ajustes generales → Modelos locales."
@@ -1418,45 +1545,8 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // -------------------------------------------------------------------------
-    // Per-character overrides (never mutate other characters or global defaults)
+    // App-wide background & appearance (shared across all characters/chats)
     // -------------------------------------------------------------------------
-
-    fun updateActiveCharacterOverrides(transform: (AiChatCharacterOverrides) -> AiChatCharacterOverrides) {
-        val state = _uiState.value
-        val active = state.activeCharacter ?: return
-        val updatedOverrides = transform(active.overrides)
-        val updatedChar = active.copy(overrides = updatedOverrides, updatedAtMs = System.currentTimeMillis())
-        val updatedChars = state.characters.map { if (it.id == active.id) updatedChar else it }
-        viewModelScope.launch {
-            store.saveCharacters(updatedChars)
-            val oldBg = active.overrides.appearance?.backgroundImagePath
-            val newBg = updatedChar.overrides.appearance?.backgroundImagePath
-            if (oldBg != null && oldBg != newBg) {
-                store.deleteManagedMediaIfUnused(oldBg, collectReferencedMedia(updatedChars, state.globalConfig))
-            }
-            _uiState.update {
-                it.copy(
-                    characters = updatedChars,
-                    storageBytes = store.estimateStorageBytes()
-                )
-            }
-        }
-    }
-
-    fun pickCharacterBackgroundImage(uri: Uri) {
-        viewModelScope.launch {
-            val copied = store.copyPickedMedia(uri, "bg")
-            copied.onSuccess { path ->
-                val base = _uiState.value.effectiveConfig.appearance
-                updateActiveCharacterOverrides { ov ->
-                    ov.copy(appearance = (ov.appearance ?: base).copy(backgroundImagePath = path))
-                }
-                showStatus("Fondo del chat actualizado.")
-            }.onFailure {
-                showError(it.message ?: "No se pudo copiar la imagen de fondo.")
-            }
-        }
-    }
 
     fun pickGlobalBackgroundImage(uri: Uri) {
         viewModelScope.launch {
@@ -1465,10 +1555,63 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                 updateGlobalConfig { cfg ->
                     cfg.copy(defaultAppearance = cfg.defaultAppearance.copy(backgroundImagePath = path))
                 }
-                showStatus("Fondo predeterminado actualizado.")
+                showStatus("Fondo de Conversación IA actualizado.")
             }.onFailure {
                 showError(it.message ?: "No se pudo copiar la imagen de fondo.")
             }
+        }
+    }
+
+    fun selectGlobalProvider(providerId: String, explicitModelId: String? = null) {
+        updateGlobalConfig { cfg ->
+            val providers = cfg.normalizedProviders()
+            val target = providers.firstOrNull { it.id == providerId } ?: return@updateGlobalConfig cfg
+            val resolvedModel = explicitModelId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (target.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                    target.modelId.trim().ifBlank { cfg.localModels.firstOrNull()?.id.orEmpty() }
+                } else {
+                    target.modelId.trim().ifBlank { target.modelExamples.firstOrNull().orEmpty() }
+                }
+            val syncedProviders = if (resolvedModel.isNotEmpty() && target.modelId != resolvedModel) {
+                providers.map { if (it.id == target.id) it.copy(modelId = resolvedModel) else it }
+            } else {
+                providers
+            }
+            cfg.copy(
+                providers = syncedProviders,
+                defaultProviderId = target.id,
+                defaultModelId = resolvedModel
+            )
+        }
+    }
+
+    fun updateGlobalModelId(rawModelId: String) {
+        val clean = rawModelId.trim()
+        updateGlobalConfig { cfg ->
+            val syncedProviders = cfg.normalizedProviders().map { p ->
+                if (p.id == cfg.defaultProviderId) p.copy(modelId = clean) else p
+            }
+            cfg.copy(
+                providers = syncedProviders,
+                defaultModelId = clean
+            )
+        }
+    }
+
+    fun updatePromptControl(transform: (AiChatPromptControlConfig) -> AiChatPromptControlConfig) {
+        updateGlobalConfig { cfg ->
+            cfg.copy(promptControl = transform(cfg.promptControl))
+        }
+    }
+
+    fun setQuickLocalContextTokens(modelId: String, contextTokens: Int) {
+        val clampedCtx = AiChatLocalModelValidator.clampContextTokens(contextTokens)
+        updateGlobalConfig { cfg ->
+            cfg.copy(
+                localModels = cfg.localModels.map { m ->
+                    if (m.id == modelId) m.copy(contextTokens = clampedCtx) else m
+                }
+            )
         }
     }
 
@@ -1540,7 +1683,17 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             state.globalConfig.normalizedProviders().map { if (it.id == cleanProfile.id) cleanProfile else it }
         }
-        updateGlobalConfig { cfg -> cfg.copy(providers = updatedList) }
+        updateGlobalConfig { cfg ->
+            val nextDefaultModel = if (cfg.defaultProviderId == cleanProfile.id && cleanProfile.modelId.isNotBlank()) {
+                cleanProfile.modelId
+            } else {
+                cfg.defaultModelId
+            }
+            cfg.copy(
+                providers = updatedList,
+                defaultModelId = nextDefaultModel
+            )
+        }
         showStatus("Proveedor «${cleanProfile.name}» guardado.")
     }
 
@@ -1558,16 +1711,14 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         }
         val remaining = current.filterNot { it.id == providerId }
         vault.deleteApiKey(providerId)
-        val newDefaultId = if (state.globalConfig.defaultProviderId == providerId) {
-            remaining.first().id
-        } else {
-            state.globalConfig.defaultProviderId
-        }
+        val switchingDefault = state.globalConfig.defaultProviderId == providerId
+        val newDefaultId = if (switchingDefault) remaining.first().id else state.globalConfig.defaultProviderId
         val clearTx = state.globalConfig.translationProviderId == providerId
         updateGlobalConfig { cfg ->
             cfg.copy(
                 providers = remaining,
                 defaultProviderId = newDefaultId,
+                defaultModelId = if (switchingDefault) remaining.first().modelId else cfg.defaultModelId,
                 translationProviderId = if (clearTx) null else cfg.translationProviderId,
                 translationModelId = if (clearTx) null else cfg.translationModelId
             )
@@ -1580,17 +1731,6 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         val cleanModel = modelId?.trim()?.takeIf { it.isNotEmpty() }
         updateGlobalConfig { cfg ->
             cfg.copy(
-                translationProviderId = cleanProvider,
-                translationModelId = cleanModel
-            )
-        }
-    }
-
-    fun setCharacterTranslationModel(providerId: String?, modelId: String?) {
-        val cleanProvider = providerId?.trim()?.takeIf { it.isNotEmpty() }
-        val cleanModel = modelId?.trim()?.takeIf { it.isNotEmpty() }
-        updateActiveCharacterOverrides { ov ->
-            ov.copy(
                 translationProviderId = cleanProvider,
                 translationModelId = cleanModel
             )

@@ -22,6 +22,7 @@ import com.example.data.aichat.AiChatLocalModelValidator
 import com.example.data.aichat.AiChatMemoryConfig
 import com.example.data.aichat.AiChatMessage
 import com.example.data.aichat.AiChatPromptBuilder
+import com.example.data.aichat.AiChatPromptControlConfig
 import com.example.data.aichat.AiChatPromptMessage
 import com.example.data.aichat.AiChatProviderFormat
 import com.example.data.aichat.AiChatProviderProfile
@@ -104,21 +105,23 @@ class AiChatTest {
     }
 
     @Test
-    fun promptBuilderKeepsOverridesIsolatedAndNeverMutatesHistory() {
+    fun promptBuilderAppliesAppWideConfigAndNeverMutatesHistory() {
         val global = AiChatGlobalConfig(
             defaultProviderId = AI_CHAT_PROVIDER_GEMINI_ID,
             defaultModelId = "gemini-2.5-flash",
             userDisplayName = "Sebas",
-            defaultMemoryConfig = AiChatMemoryConfig(contextWindowMessages = 4)
+            defaultMemoryConfig = AiChatMemoryConfig(contextWindowMessages = 4),
+            defaultExtraInstructions = AiChatExtraInstructions(messageFormat = "Usa comillas para {{char}} y {{user}}.")
         )
         val charA = AiChatCharacter(
             id = "a",
             name = "Aoi",
             personality = "Serena",
+            // Legacy overrides on a character must be ignored in favor of app-wide settings
             overrides = AiChatCharacterOverrides(
                 providerId = AI_CHAT_PROVIDER_OPENAI_ID,
                 modelId = "gpt-4.1",
-                extraInstructions = AiChatExtraInstructions(messageFormat = "Usa comillas para {{char}} y {{user}}.")
+                extraInstructions = AiChatExtraInstructions(messageFormat = "Ignorado")
             )
         )
         val charB = AiChatCharacter(id = "b", name = "Ren")
@@ -126,10 +129,12 @@ class AiChatTest {
         val effA = AiChatPromptBuilder.resolveEffectiveConfig(global, charA)
         val effB = AiChatPromptBuilder.resolveEffectiveConfig(global, charB)
 
-        assertEquals(AI_CHAT_PROVIDER_OPENAI_ID, effA.provider.id)
-        assertEquals("gpt-4.1", effA.modelId)
+        assertEquals(AI_CHAT_PROVIDER_GEMINI_ID, effA.provider.id)
+        assertEquals("gemini-2.5-flash", effA.modelId)
         assertEquals(AI_CHAT_PROVIDER_GEMINI_ID, effB.provider.id)
         assertEquals("gemini-2.5-flash", effB.modelId)
+        assertFalse(effA.usesProviderOverride)
+        assertFalse(effA.usesModelOverride)
 
         val originalMessages = (1..6).map { i ->
             AiChatMessage(
@@ -152,6 +157,7 @@ class AiChatTest {
         assertEquals(2, built.omittedEarlierCount)
         assertTrue(built.systemPrompt.contains("Se conocieron bajo la lluvia."))
         assertTrue(built.systemPrompt.contains("Usa comillas para Aoi y Sebas."))
+        assertFalse(built.systemPrompt.contains("Ignorado"))
         assertTrue(built.messages.none { it.role == "system" }) // No duplicate system prompt
         assertEquals("Mensaje 6 para Aoi", built.messages.last().content)
     }
@@ -544,5 +550,132 @@ class AiChatTest {
         writeChunk("IEND", ByteArray(0))
         val extracted = AiChatLinkImporter.extractPngCharacterCardJson(out.toByteArray())
         assertEquals(cardJson, extracted)
+
+        // Shell/Cloudflare JanitorAI page MUST NOT fabricate a fake bot named "Janitor"
+        val shellHtml = """
+            <html>
+              <head><title>Janitor</title></head>
+              <body>
+                <nav>Sign up Log in Explore Characters Trending</nav>
+                <main><p>Loading character card please wait enable javascript and cookies...</p></main>
+              </body>
+            </html>
+        """.trimIndent()
+        val rejectedShell = AiChatLinkImporter.parseHtmlToCharacter(
+            shellHtml,
+            "https://janitorai.com/characters/11111111-2222-3333-4444-555555555555_character-test"
+        )
+        assertNull(rejectedShell)
+
+        // Intercepted fetch/XHR JSON payload + relative JanitorAI avatar filename extraction
+        val capturedPayload = """
+            {
+              "id": "11111111-2222-3333-4444-555555555555",
+              "name": "Nyx Valen",
+              "description": "Cazarrecompensas ciberpunk en Neo-Veridia.",
+              "personality": "Fría, calculadora pero leal.",
+              "scenario": "Bar clandestino bajo la lluvia ácida.",
+              "first_message": "*Nyx ajusta su visor.* «Llegas tarde, {{user}}.»",
+              "example_dialogs": "{{user}}: ¿Cuánto falta?\n{{char}}: Cinco minutos.",
+              "avatar": "nyx_valen_01.webp"
+            }
+        """.trimIndent()
+        val capturedParsed = AiChatLinkImporter.parseCapturedPayloadsAndHtml(
+            html = shellHtml,
+            capturedPayloads = listOf(capturedPayload),
+            pageUrl = "https://janitorai.com/characters/11111111-2222-3333-4444-555555555555_character-nyx-valen"
+        )
+        assertNotNull(capturedParsed)
+        assertEquals("Nyx Valen", capturedParsed!!.character.name)
+        assertEquals("Fría, calculadora pero leal.", capturedParsed.character.personality)
+        assertEquals("Bar clandestino bajo la lluvia ácida.", capturedParsed.character.scenario)
+        assertEquals("*Nyx ajusta su visor.* «Llegas tarde, {{user}}.»", capturedParsed.character.firstMessage)
+        assertEquals("https://ella.janitorai.com/bot-avatars/nyx_valen_01.webp", capturedParsed.avatarUrl)
+    }
+
+    @Test
+    fun promptInspectorControlsSectionsAndFitsLocalContextBudget() {
+        val localModel = AiChatLocalModel(
+            id = "local_qwen",
+            displayName = "Qwen 2.5 1.5B",
+            fileName = "qwen.litertlm",
+            filePath = "/tmp/qwen.litertlm",
+            contextTokens = 1280
+        )
+        val global = AiChatGlobalConfig(
+            defaultProviderId = AI_CHAT_PROVIDER_ON_DEVICE_ID,
+            defaultModelId = localModel.id,
+            localModels = listOf(localModel),
+            defaultGenerationParams = AiChatGenerationParams(maxOutputTokens = 1024),
+            defaultMemoryConfig = AiChatMemoryConfig(contextWindowMessages = 20)
+        )
+        val hugeLore = "Lorebook secreto muy extenso con detalles de facciones y magia antigua. ".repeat(40)
+        val hugeExamples = "{{user}}: Hola.\n{{char}}: Respuesta de ejemplo muy larga. ".repeat(35)
+        val charCard = AiChatCharacter(
+            id = "nyx",
+            name = "Nyx",
+            description = "Cazarrecompensas ciberpunk.",
+            personality = "Directa y astuta.",
+            scenario = "Callejón bajo neón.",
+            exampleDialogues = hugeExamples,
+            extraModelInstructions = hugeLore,
+            firstMessage = "Saludo inicial largo. ".repeat(25)
+        )
+        val conv = AiChatConversation(
+            id = "c_local",
+            characterId = "nyx",
+            title = "Local",
+            messages = listOf(
+                AiChatMessage(id = "g1", role = "assistant", content = charCard.firstMessage, isGreeting = true),
+                AiChatMessage(id = "u1", role = "user", content = "Hola Nyx, ¿qué ves en el callejón?")
+            )
+        )
+        val effective = AiChatPromptBuilder.resolveEffectiveConfig(global, charCard)
+
+        // 1. With autoTrim enabled on a 1280-token local model, huge card must fit within budget cleanly
+        val autoFit = AiChatPromptBuilder.inspectAndBuildRequest(
+            character = charCard,
+            conversation = conv,
+            effective = effective,
+            userName = "Sebas",
+            promptControl = AiChatPromptControlConfig(autoTrimToModelContext = true),
+            localModel = localModel
+        )
+        assertFalse(autoFit.exceedsLimit)
+        assertTrue(autoFit.wasAutoTrimmed)
+        assertTrue(autoFit.totalInputTokens <= autoFit.availableInputBudgetTokens!!)
+        assertTrue(autoFit.builtPrompt.messages.last().content.contains("¿qué ves en el callejón?"))
+        assertNotNull(autoFit.localTranscriptPreview)
+
+        // 2. Disabling autoTrim exposes exact overflow so the user is warned transparently
+        val manualOver = AiChatPromptBuilder.inspectAndBuildRequest(
+            character = charCard,
+            conversation = conv,
+            effective = effective,
+            userName = "Sebas",
+            promptControl = AiChatPromptControlConfig(autoTrimToModelContext = false),
+            localModel = localModel
+        )
+        assertTrue(manualOver.exceedsLimit)
+        assertFalse(manualOver.wasAutoTrimmed)
+
+        // 3. Disabling heavy sections + greeting manually brings prompt back inside local limit without auto-trim
+        val manualLight = AiChatPromptBuilder.inspectAndBuildRequest(
+            character = charCard,
+            conversation = conv,
+            effective = effective,
+            userName = "Sebas",
+            promptControl = AiChatPromptControlConfig(
+                includeExampleDialogues = false,
+                includeExtraModelInstructions = false,
+                includeGreetingInHistory = false,
+                autoTrimToModelContext = false
+            ),
+            localModel = localModel
+        )
+        assertFalse(manualLight.exceedsLimit)
+        assertFalse(manualLight.builtPrompt.systemPrompt.contains("Lorebook secreto"))
+        assertFalse(manualLight.builtPrompt.systemPrompt.contains("Respuesta de ejemplo"))
+        assertEquals(1, manualLight.builtPrompt.messages.size)
     }
 }

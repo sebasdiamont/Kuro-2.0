@@ -103,9 +103,17 @@ object AiChatLocalModelEngine {
 
         val validated = params.validatedFor(AiChatProviderFormat.LOCAL_PRIVATE_MODEL)
         val contextTokens = AiChatLocalModelValidator.clampContextTokens(model.contextTokens)
-        val maxOutput = validated.maxOutputTokens.coerceAtMost((contextTokens / 2).coerceAtLeast(128))
         val userText = AiChatLocalModelValidator.buildTranscriptUserPrompt(prompt.messages, charName, userName)
         val systemText = prompt.systemPrompt.ifBlank { "Eres $charName. Responde de forma natural en español." }
+        val estimatedInputTokens = AiChatLocalModelValidator.estimateTokens(systemText) +
+            AiChatLocalModelValidator.estimateTokens(userText) + 40
+        val remainingTokens = contextTokens - estimatedInputTokens
+        if (remainingTokens < 48) {
+            return@withContext AiChatCompletionResult.Failure(
+                "El texto enviado (~$estimatedInputTokens tokens) supera el límite de «${model.displayName}» ($contextTokens tokens en total). Toca el contador de tokens en el chat para desactivar secciones largas o activar el ajuste automático."
+            )
+        }
+        val maxOutput = validated.maxOutputTokens.coerceAtMost(remainingTokens.coerceAtLeast(64))
 
         val accumulated = StringBuilder()
         return@withContext try {
@@ -146,11 +154,22 @@ object AiChatLocalModelEngine {
             val isMemory = rawMsg.contains("memory", ignoreCase = true) ||
                 rawMsg.contains("oom", ignoreCase = true) ||
                 rawMsg.contains("alloc", ignoreCase = true)
+            val isContextLimit = rawMsg.contains("kv-cache", ignoreCase = true) ||
+                rawMsg.contains("kv cache", ignoreCase = true) ||
+                rawMsg.contains("max_num_tokens", ignoreCase = true) ||
+                rawMsg.contains("maxnumtokens", ignoreCase = true) ||
+                rawMsg.contains("token", ignoreCase = true) && (
+                    rawMsg.contains("limit", ignoreCase = true) ||
+                        rawMsg.contains("exceed", ignoreCase = true) ||
+                        rawMsg.contains("reach", ignoreCase = true)
+                    ) ||
+                rawMsg.contains("context length", ignoreCase = true)
             if (isMemory) {
                 runCatching { unloadModel() }
             }
             val friendly = when {
                 isMemory -> "RAM insuficiente para «${model.displayName}». Reduce el contexto o prueba un modelo más ligero."
+                isContextLimit -> "Se superó el límite de contexto del modelo local ($contextTokens tokens en total entre la ficha, el historial y la respuesta; estimado enviado: ~$estimatedInputTokens tok). Toca el contador de tokens en la barra de chat para ver qué se envía y controlarlo."
                 rawMsg.isNotEmpty() -> "Error al ejecutar «${model.displayName}»: ${rawMsg.take(220)}"
                 else -> "Error al ejecutar el modelo privado «${model.displayName}»."
             }

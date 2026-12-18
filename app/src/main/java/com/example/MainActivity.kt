@@ -1971,11 +1971,65 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
     val videoDownloaderState by viewModel.videoDownloaderState.collectAsStateWithLifecycle()
     val autoMangaState by viewModel.autoMangaDownloaderState.collectAsStateWithLifecycle()
     val autoNovelState by viewModel.autoNovelDownloaderState.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     BackgroundTaskMiniBanner(
         tasks = backgroundTasks,
         onOpenTasks = viewModel::openBackgroundTasksModal
     )
+
+    if (uiState.isCreatingWebManga) {
+        val done = uiState.webCreateProgress?.first ?: 0
+        val total = uiState.webCreateProgress?.second ?: 0
+        val pct = if (total > 0) ((done * 100) / total).coerceIn(0, 100) else 0
+        Surface(
+            color = kuro.bgCard,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .testTag("minimized_cbz_packaging_banner")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = kuro.accent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (total > 0) "Empaquetando .cbz ($done/$total págs.) · $pct%" else "Empaquetando .cbz…",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    LinearProgressIndicator(
+                        progress = { if (total > 0) (done.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) else 0f },
+                        color = kuro.accent,
+                        trackColor = kuro.bgElevated,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                    )
+                }
+                IconButton(
+                    onClick = viewModel::cancelWebMangaCreation,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.Close, "Cancelar empaquetado", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
 
     if ((videoDownloaderState.isDownloading || videoDownloaderState.isResolving) && !videoDownloaderState.isOpen) {
         Surface(
