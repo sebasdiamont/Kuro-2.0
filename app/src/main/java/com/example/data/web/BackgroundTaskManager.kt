@@ -3396,7 +3396,7 @@ class BackgroundTaskManager(
                             failedImages = failedList,
                             requestedCount = totalExpectedImgs,
                             onProgress = { packed, totalPacked ->
-                                runBlocking(coroutineContext) {
+                                scope.launch(Dispatchers.IO) {
                                     updateStage(
                                         taskId = taskId,
                                         stage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
