@@ -37,6 +37,8 @@ import java.net.URL
 import java.net.URLDecoder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
 /**
@@ -156,7 +158,7 @@ object YoutubeHybridExtractor {
             return@withLock true
         }
         withContext(Dispatchers.IO) {
-            withTimeoutOrNull(25_000L) {
+            withTimeoutOrNull(10_000L) {
                 runCatching {
                     val channel = if (forceNightly) {
                         ytdlpNightlyCheckedThisSession = true
@@ -862,15 +864,23 @@ object YoutubeHybridExtractor {
                         )
                     )
                     var lastKnownTotalBytes = -1L
+                    var lastKnownPct: Float? = null
+                    var lastSeenBytes = 0L
+                    val lastCallbackMono = AtomicLong(System.nanoTime())
+                    val lastProgressMono = AtomicLong(System.nanoTime())
+                    val sawRealProgress = AtomicBoolean(false)
+                    val stalledReason = java.util.concurrent.atomic.AtomicReference<String?>(null)
                     withContext(Dispatchers.IO) {
                         val req = YoutubeDLRequest(videoUrl).apply {
                             addOption("--no-playlist")
                             addOption("--no-update")
                             addOption("--no-warnings")
+                            addOption("--no-mtime")
+                            addOption("--geo-bypass")
                             addOption("--newline")
                             addOption("--force-ipv4")
-                            addOption("--socket-timeout", "15")
-                            addOption("--concurrent-fragments", if (idx == 0) "4" else "3")
+                            addOption("--socket-timeout", "12")
+                            addOption("--concurrent-fragments", if (idx == 0) "2" else "1")
                             addOption("--retries", "2")
                             addOption("--fragment-retries", "2")
                             addOption("--buffer-size", "16k")
@@ -900,8 +910,21 @@ object YoutubeHybridExtractor {
                                     runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
                                     break
                                 }
+                                val nowNano = System.nanoTime()
+                                val silenceMs = (nowNano - lastCallbackMono.get()) / 1_000_000L
+                                val noProgressMs = (nowNano - lastProgressMono.get()) / 1_000_000L
+                                if (!sawRealProgress.get() && noProgressMs > 35_000L) {
+                                    stalledReason.compareAndSet(null, "Sin progreso inicial en yt-dlp (timeout 35s)")
+                                    runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+                                    break
+                                }
+                                if (sawRealProgress.get() && silenceMs > 45_000L) {
+                                    stalledReason.compareAndSet(null, "La descarga se detuvo sin respuesta de yt-dlp")
+                                    runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+                                    break
+                                }
                                 try {
-                                    Thread.sleep(200L)
+                                    Thread.sleep(250L)
                                 } catch (_: InterruptedException) {
                                     break
                                 }
@@ -910,16 +933,41 @@ object YoutubeHybridExtractor {
 
                         try {
                             YoutubeDL.getInstance().execute(req, processId) { progress, etaSec, line ->
+                                lastCallbackMono.set(System.nanoTime())
                                 if (isCancelled()) {
                                     runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
                                 } else {
-                                    val parsed = parseYtdlpProgressLine(progress, etaSec, line, lastKnownTotalBytes)
+                                    val parsed = parseYtdlpProgressLine(
+                                        rawProgress = progress,
+                                        etaSec = etaSec,
+                                        rawLine = line,
+                                        previousTotalBytes = lastKnownTotalBytes,
+                                        previousPercent = lastKnownPct
+                                    )
                                     if (parsed.totalBytes > 0L) lastKnownTotalBytes = parsed.totalBytes
+                                    val pctAdvanced = parsed.percent != null && parsed.percent > 0f && parsed.percent != lastKnownPct
+                                    val bytesAdvanced = parsed.downloadedBytes > lastSeenBytes
+                                    val postProcessing = parsed.stageText.contains("Combinando") ||
+                                        parsed.stageText.contains("Finalizando") ||
+                                        parsed.stageText.contains("Extrayendo")
+                                    if (pctAdvanced || bytesAdvanced || postProcessing) {
+                                        sawRealProgress.set(true)
+                                        lastProgressMono.set(System.nanoTime())
+                                    }
+                                    if (parsed.percent != null && parsed.percent > 0f) {
+                                        lastKnownPct = parsed.percent
+                                    }
+                                    if (parsed.downloadedBytes > lastSeenBytes) {
+                                        lastSeenBytes = parsed.downloadedBytes
+                                    }
                                     onProgress(parsed)
                                 }
                             }
                         } finally {
                             watchCancel.interrupt()
+                        }
+                        stalledReason.get()?.let { reason ->
+                            if (!isCancelled()) throw IOException(reason)
                         }
                     }
 
@@ -973,13 +1021,28 @@ object YoutubeHybridExtractor {
         rawProgress: Float,
         etaSec: Long,
         rawLine: String,
-        previousTotalBytes: Long = -1L
+        previousTotalBytes: Long = -1L,
+        previousPercent: Float? = null
     ): YtdlpProgressUpdate {
         val line = rawLine.trim()
         val pctFromRegex = Regex("""(\d+(?:\.\d+)?)%""").find(line)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+        val fragMatch = Regex("""fragment\s+(\d+)\s+of\s+(\d+)""", RegexOption.IGNORE_CASE).find(line)
+        val fragDone = fragMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val fragTotal = fragMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
+        val pctFromFrag = if (fragDone != null && fragTotal != null && fragTotal > 0 && fragDone >= 0) {
+            ((fragDone.toFloat() / fragTotal.toFloat()) * 100f).coerceIn(0f, 100f)
+        } else null
+        val isPostProcessing = line.contains("[Merger]", ignoreCase = true) ||
+            line.contains("Merging formats", ignoreCase = true) ||
+            line.contains("[Fixup", ignoreCase = true) ||
+            line.contains("[ExtractAudio]", ignoreCase = true) ||
+            line.contains("Deleting original file", ignoreCase = true)
+
         val resolvedPct: Float? = when {
-            rawProgress in 0f..100f -> rawProgress
-            pctFromRegex != null -> pctFromRegex.coerceIn(0f, 100f)
+            isPostProcessing -> (previousPercent ?: 99f).coerceIn(99f, 100f)
+            rawProgress > 0f && rawProgress <= 100f -> rawProgress
+            pctFromRegex != null && pctFromRegex > 0f -> pctFromRegex.coerceIn(0f, 100f)
+            pctFromFrag != null && pctFromFrag > 0f -> pctFromFrag
             else -> null
         }
         val totalBytesMatch = Regex("""\bof\s+~?\s*([\d.]+)\s*(GiB|GB|MiB|MB|KiB|KB|B)\b""", RegexOption.IGNORE_CASE)
@@ -1008,6 +1071,8 @@ object YoutubeHybridExtractor {
                 "${resolvedPct.toInt()}% · ETA ${etaSec}s"
             resolvedPct != null ->
                 "${resolvedPct.toInt()}%"
+            fragDone != null && fragTotal != null && fragTotal > 0 ->
+                "Fragmento $fragDone/$fragTotal…"
             line.contains("Destination:", ignoreCase = true) ->
                 "Preparando descarga…"
             else -> ""

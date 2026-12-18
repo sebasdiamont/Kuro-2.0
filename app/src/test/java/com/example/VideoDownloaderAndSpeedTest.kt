@@ -571,5 +571,171 @@ class VideoDownloaderAndSpeedTest {
         assertEquals("@reel_creator: Clip en HD", gqlRes.title)
         assertEquals("https://scontent.cdninstagram.com/gql_reel.mp4", gqlRes.videos.first().options.first().downloadUrl)
     }
+
+    @Test
+    fun youtubeHybridExtractor_parseYtdlpProgressLine_ignoresSpuriousZeroPercentAndTracksFragments() {
+        val extractor = com.example.data.web.YoutubeHybridExtractor
+
+        // Spurious 0f callback before download actually starts must keep percent == null (not freeze UI at "0%")
+        val prep = extractor.parseYtdlpProgressLine(
+            rawProgress = 0f,
+            etaSec = -1L,
+            rawLine = "[download] Destination: /tmp/video.mp4"
+        )
+        assertEquals(null, prep.percent)
+        assertTrue(prep.stageText.contains("Preparando"))
+
+        // Explicit percentage & total size in stdout line works even when rawProgress == 0f
+        val linePct = extractor.parseYtdlpProgressLine(
+            rawProgress = 0f,
+            etaSec = 12L,
+            rawLine = "[download]  25.0% of ~ 20.00MiB at  2.00MiB/s ETA 00:12"
+        )
+        assertEquals(25.0f, linePct.percent)
+        assertTrue(linePct.totalBytes > 0L)
+        assertTrue(linePct.downloadedBytes > 0L)
+        assertTrue(linePct.speedBytesPerSec > 0L)
+
+        // Fragment-based progress works when percent is not emitted yet
+        val frag = extractor.parseYtdlpProgressLine(
+            rawProgress = -1f,
+            etaSec = -1L,
+            rawLine = "[download] Downloading fragment 3 of 10"
+        )
+        assertEquals(30.0f, frag.percent)
+        assertTrue(frag.stageText.contains("Fragmento 3/10"))
+
+        // Post-processing merger preserves ~99% instead of dropping back to 0%
+        val merge = extractor.parseYtdlpProgressLine(
+            rawProgress = 0f,
+            etaSec = -1L,
+            rawLine = "[Merger] Merging formats into \"out.mp4\"",
+            previousTotalBytes = 10_000_000L,
+            previousPercent = 98.4f
+        )
+        assertEquals(99.0f, merge.percent)
+        assertTrue(merge.stageText.contains("Combinando"))
+    }
+
+    @Test
+    fun highSpeedDownloadEngine_hlsByterangeAndInitMap_reassemblesExactBytes() = runBlocking {
+        val fullMedia = ByteArray(180_000) { i -> ((i * 17 + 3) and 0xFF).toByte() }
+        val initSlice = fullMedia.copyOfRange(0, 20_000)
+        val seg1Slice = fullMedia.copyOfRange(20_000, 100_000)
+        val seg2Slice = fullMedia.copyOfRange(100_000, 180_000)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newFixedThreadPool(4)
+        server.createContext("/stream.m3u8") { exchange ->
+            val m3u8 = """
+                #EXTM3U
+                #EXT-X-VERSION:7
+                #EXT-X-TARGETDURATION:4
+                #EXT-X-MAP:URI="/all.mp4",BYTERANGE="20000@0"
+                #EXTINF:4.0,
+                #EXT-X-BYTERANGE:80000@20000
+                /all.mp4
+                #EXTINF:4.0,
+                #EXT-X-BYTERANGE:80000@100000
+                /all.mp4
+                #EXT-X-ENDLIST
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/vnd.apple.mpegurl")
+            exchange.sendResponseHeaders(200, m3u8.size.toLong())
+            exchange.responseBody.use { it.write(m3u8) }
+        }
+        server.createContext("/all.mp4") { exchange ->
+            val rangeHdr = exchange.requestHeaders.getFirst("Range").orEmpty()
+            if (rangeHdr.startsWith("bytes=")) {
+                val spec = rangeHdr.removePrefix("bytes=")
+                val start = spec.substringBefore('-').toInt()
+                val end = spec.substringAfter('-').toInt().coerceAtMost(fullMedia.lastIndex)
+                val len = (end - start) + 1
+                exchange.responseHeaders.add("Content-Type", "video/mp4")
+                exchange.responseHeaders.add("Content-Range", "bytes $start-$end/${fullMedia.size}")
+                exchange.sendResponseHeaders(206, len.toLong())
+                exchange.responseBody.use { it.write(fullMedia, start, len) }
+            } else {
+                exchange.responseHeaders.add("Content-Type", "video/mp4")
+                exchange.sendResponseHeaders(200, fullMedia.size.toLong())
+                exchange.responseBody.use { it.write(fullMedia) }
+            }
+        }
+        server.start()
+        val port = server.address.port
+        val tmpDir = Files.createTempDirectory("kuro_hls_byterange_").toFile()
+        try {
+            val dest = File(tmpDir, "hls_out.mp4")
+            var sawProgressUpdate = false
+            val res = HighSpeedDownloadEngine.downloadHlsToFileFast(
+                m3u8Url = "http://127.0.0.1:$port/stream.m3u8",
+                destFile = dest,
+                onProgress = { snap ->
+                    if (snap.downloadedBytes > 0L) sawProgressUpdate = true
+                }
+            )
+            assertTrue(sawProgressUpdate)
+            assertEquals(fullMedia.size.toLong(), res.byteCount)
+            assertArrayEquals(initSlice + seg1Slice + seg2Slice, dest.readBytes())
+        } finally {
+            server.stop(0)
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun highSpeedDownloadEngine_cancellationAbortsStalledStreamPromptly() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newFixedThreadPool(4)
+        server.createContext("/stall.mp4") { exchange ->
+            exchange.responseHeaders.add("Content-Type", "video/mp4")
+            if (exchange.requestMethod.equals("HEAD", ignoreCase = true)) {
+                exchange.sendResponseHeaders(200, 10_000_000L)
+                exchange.close()
+                return@createContext
+            }
+            // Send headers with 200 OK but hang body silently to simulate dead CDN socket
+            exchange.sendResponseHeaders(200, 10_000_000L)
+            try {
+                Thread.sleep(20_000L)
+            } catch (_: InterruptedException) {
+            } finally {
+                exchange.close()
+            }
+        }
+        server.start()
+        val port = server.address.port
+        val tmpDir = Files.createTempDirectory("kuro_cancel_stall_").toFile()
+        val startMs = System.currentTimeMillis()
+        var cancelled = false
+        val timerThread = Thread {
+            try {
+                Thread.sleep(450L)
+                cancelled = true
+            } catch (_: InterruptedException) {
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val dest = File(tmpDir, "stalled.mp4")
+            var threwCancellation = false
+            try {
+                HighSpeedDownloadEngine.downloadToFileFast(
+                    urlStr = "http://127.0.0.1:$port/stall.mp4",
+                    destFile = dest,
+                    isCancelled = { cancelled }
+                )
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                threwCancellation = true
+            }
+            val elapsedMs = System.currentTimeMillis() - startMs
+            assertTrue(threwCancellation)
+            assertTrue("Expected stalled stream cancellation < 5000ms, took ${elapsedMs}ms", elapsedMs < 5_000L)
+        } finally {
+            timerThread.interrupt()
+            server.stop(0)
+            tmpDir.deleteRecursively()
+        }
+    }
 }
+
 

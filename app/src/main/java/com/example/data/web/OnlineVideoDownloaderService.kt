@@ -188,7 +188,9 @@ object OnlineVideoDownloaderService {
                             }.getOrDefault(resolved.videos)
                             val verified = filterPlayableMediaItems(expanded)
                             if (verified.isNotEmpty()) {
-                                return@withContext Result.success(resolved.copy(videos = verified))
+                                return@withContext Result.success(
+                                    attachYtdlpFallbackSource(resolved.copy(videos = verified), cleanUrl)
+                                )
                             }
                         }
                     }
@@ -204,7 +206,9 @@ object OnlineVideoDownloaderService {
                     }.getOrDefault(resolved.videos)
                     val verified = filterPlayableMediaItems(expanded)
                     if (verified.isNotEmpty()) {
-                        return@withContext Result.success(resolved.copy(videos = verified))
+                        return@withContext Result.success(
+                            attachYtdlpFallbackSource(resolved.copy(videos = verified), cleanUrl)
+                        )
                     }
                 }
             }
@@ -218,7 +222,9 @@ object OnlineVideoDownloaderService {
             )?.let { resolved ->
                 val verified = filterPlayableMediaItems(resolved.videos)
                 if (verified.isNotEmpty()) {
-                    return@withContext Result.success(resolved.copy(videos = verified))
+                    return@withContext Result.success(
+                        attachYtdlpFallbackSource(resolved.copy(videos = verified), cleanUrl)
+                    )
                 }
             }
 
@@ -2245,9 +2251,39 @@ object OnlineVideoDownloaderService {
         .replace("&amp;", "&")
         .trim()
 
-    private fun verifyOptionReachableAsMedia(opt: VideoQualityOption): Boolean = runCatching {
-        var curUrl = opt.downloadUrl
-        val ua = opt.userAgent.ifBlank { DESKTOP_UA }
+    private fun attachYtdlpFallbackSource(
+        source: ResolvedVideoSource,
+        pageUrl: String
+    ): ResolvedVideoSource {
+        val cleanPage = pageUrl.trim()
+        if (!cleanPage.startsWith("http://", true) && !cleanPage.startsWith("https://", true)) {
+            return source
+        }
+        val pathNoQuery = cleanPage.lowercase(Locale.ROOT).substringBefore('?').substringBefore('#')
+        val looksDirectFile = pathNoQuery.endsWith(".mp4") || pathNoQuery.endsWith(".webm") ||
+            pathNoQuery.endsWith(".mkv") || pathNoQuery.endsWith(".m3u8") ||
+            pathNoQuery.endsWith(".mp3") || pathNoQuery.endsWith(".m4a")
+        if (looksDirectFile) return source
+        val updatedVideos = source.videos.map { item ->
+            item.copy(
+                options = item.options.map { opt ->
+                    if (opt.ytdlpSourceUrl.isBlank()) opt.copy(ytdlpSourceUrl = cleanPage) else opt
+                }
+            )
+        }
+        return source.copy(videos = updatedVideos)
+    }
+
+    private fun verifyUrlReachableAsMedia(
+        targetUrl: String,
+        userAgent: String,
+        referer: String,
+        cookies: String,
+        headers: Map<String, String>,
+        isHls: Boolean
+    ): Boolean = runCatching {
+        var curUrl = targetUrl
+        val ua = userAgent.ifBlank { DESKTOP_UA }
         repeat(6) {
             val conn = (URL(curUrl).openConnection() as? HttpURLConnection ?: return@runCatching false).apply {
                 instanceFollowRedirects = false
@@ -2256,10 +2292,10 @@ object OnlineVideoDownloaderService {
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", ua)
                 setRequestProperty("Accept", "*/*")
-                if (!opt.isHls) setRequestProperty("Range", "bytes=0-1023")
-                if (opt.referer.isNotBlank()) setRequestProperty("Referer", opt.referer)
-                if (opt.cookies.isNotBlank()) setRequestProperty("Cookie", opt.cookies)
-                opt.headers.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) setRequestProperty(k, v) }
+                if (!isHls) setRequestProperty("Range", "bytes=0-1023")
+                if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+                headers.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) setRequestProperty(k, v) }
             }
             try {
                 val code = conn.responseCode
@@ -2272,7 +2308,7 @@ object OnlineVideoDownloaderService {
                 val ct = conn.contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
                 if (HighSpeedDownloadEngine.isRejectedNonMediaMime(ct)) {
                     // For HLS manifests allow application/vnd.apple.mpegurl or text-like m3u8 if starting with #EXTM3U
-                    if (!(opt.isHls && (ct.contains("mpegurl") || ct.startsWith("text/") || ct.isBlank()))) {
+                    if (!(isHls && (ct.contains("mpegurl") || ct.startsWith("text/") || ct.isBlank()))) {
                         return@runCatching false
                     }
                 }
@@ -2280,7 +2316,7 @@ object OnlineVideoDownloaderService {
                 val readCount = runCatching { conn.inputStream.use { it.read(headBuf) } }.getOrDefault(0)
                 if (readCount > 0) {
                     val sample = String(headBuf, 0, readCount, Charsets.UTF_8).trimStart().lowercase(Locale.ROOT)
-                    if (opt.isHls) {
+                    if (isHls) {
                         return@runCatching sample.startsWith("#extm3u") || sample.contains("#ext-x-")
                     }
                     if (sample.startsWith("<!doctype") || sample.startsWith("<html") || sample.startsWith("<head") || sample.startsWith("{")) {
@@ -2294,6 +2330,29 @@ object OnlineVideoDownloaderService {
         }
         false
     }.getOrDefault(false)
+
+    private fun verifyOptionReachableAsMedia(opt: VideoQualityOption): Boolean {
+        val primaryOk = verifyUrlReachableAsMedia(
+            targetUrl = opt.downloadUrl,
+            userAgent = opt.userAgent,
+            referer = opt.referer,
+            cookies = opt.cookies,
+            headers = opt.headers,
+            isHls = opt.isHls
+        )
+        if (!primaryOk) return false
+        if (opt.isDashMuxedPair && opt.auxiliaryAudioUrl.isNotBlank()) {
+            return verifyUrlReachableAsMedia(
+                targetUrl = opt.auxiliaryAudioUrl,
+                userAgent = opt.userAgent,
+                referer = opt.referer,
+                cookies = opt.cookies,
+                headers = opt.auxiliaryAudioHeaders.ifEmpty { opt.headers },
+                isHls = false
+            )
+        }
+        return true
+    }
 
     private fun hasReachableMediaOption(source: ResolvedVideoSource): Boolean {
         val opts = source.videos.firstOrNull()?.options ?: return false

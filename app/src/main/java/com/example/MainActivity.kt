@@ -2198,6 +2198,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val ytdlpPct = videoDownloaderState.ytdlpPercent?.takeIf { it > 0f }
                     val pctText = if (videoDownloaderState.isDownloading && videoDownloaderState.musicBatchTotalCount > 0) {
                         val base = "${videoDownloaderState.musicBatchCompletedCount}/${videoDownloaderState.musicBatchTotalCount} canciones"
                         if (videoDownloaderState.musicBatchCurrentTitle.isNotBlank()) {
@@ -2205,6 +2206,11 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                         } else {
                             base
                         }
+                    } else if (videoDownloaderState.isDownloading && ytdlpPct != null) {
+                        val speedSuffix = if (videoDownloaderState.speedBytesPerSec > 0L) {
+                            " · ${KuroDownloadWorker.formatSpeedBytesPerSec(videoDownloaderState.speedBytesPerSec)}"
+                        } else ""
+                        "${ytdlpPct.toInt()}%$speedSuffix"
                     } else if (videoDownloaderState.isDownloading && videoDownloaderState.totalBytes > 0L) {
                         val pct = ((videoDownloaderState.downloadedBytes * 100L) / videoDownloaderState.totalBytes).coerceIn(0L, 100L)
                         "$pct% · ${KuroDownloadWorker.formatSpeedBytesPerSec(videoDownloaderState.speedBytesPerSec)}"

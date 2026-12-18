@@ -6802,7 +6802,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             var lastServiceNotifMs = System.currentTimeMillis()
             var lastUiEmitMs = 0L
 
-            suspend fun runYtdlpDownload(statusLabel: String): FastDownloadResult {
+            suspend fun runYtdlpDownload(statusLabel: String, targetOption: VideoQualityOption = option): FastDownloadResult {
                 _videoDownloaderState.update { st ->
                     st.copy(
                         isPauseSupported = false,
@@ -6812,34 +6812,50 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         downloadStatusText = statusLabel
                     )
                 }
+                var bestSeenPct = 0f
                 return YoutubeHybridExtractor.downloadWithYtdlp(
                     context = app,
-                    videoUrl = option.ytdlpSourceUrl,
-                    formatSelector = option.ytdlpFormatSelector,
+                    videoUrl = targetOption.ytdlpSourceUrl,
+                    formatSelector = targetOption.ytdlpFormatSelector,
                     destFile = stageFile,
-                    isAudioOnly = option.isAudioOnly,
+                    isAudioOnly = targetOption.isAudioOnly,
                     isCancelled = { videoDownloadCancelled },
                     onProgress = { upd ->
                         val now = System.currentTimeMillis()
                         val msg = if (upd.stageText.isNotBlank()) "$statusLabel (${upd.stageText})" else statusLabel
-                        val pct = upd.percent
-                        val forceUi = pct == null || pct >= 99.5f || upd.downloadedBytes > 0L && _videoDownloaderState.value.downloadedBytes == 0L
+                        val isMuxingStage = upd.stageText.contains("Combinando") ||
+                            upd.stageText.contains("Finalizando") ||
+                            upd.stageText.contains("Extrayendo")
+                        val rawPct = upd.percent?.takeIf { it > 0f }
+                        val effectivePct = when {
+                            isMuxingStage -> maxOf(bestSeenPct, 99f).coerceAtMost(100f)
+                            rawPct != null -> {
+                                if (rawPct > bestSeenPct) bestSeenPct = rawPct
+                                rawPct
+                            }
+                            bestSeenPct > 0f -> bestSeenPct
+                            else -> null
+                        }
+                        val forceUi = effectivePct == null || effectivePct >= 99.5f ||
+                            (effectivePct > 0f && _videoDownloaderState.value.ytdlpPercent == null) ||
+                            (upd.downloadedBytes > 0L && _videoDownloaderState.value.downloadedBytes == 0L)
                         if (forceUi || now - lastUiEmitMs >= 160L) {
                             lastUiEmitMs = now
                             _videoDownloaderState.update { st ->
                                 val resolvedTotal = when {
                                     upd.totalBytes > 0L -> upd.totalBytes
                                     st.totalBytes > 0L -> st.totalBytes
-                                    option.fileSizeBytes > 0L -> option.fileSizeBytes
+                                    targetOption.fileSizeBytes > 0L -> targetOption.fileSizeBytes
                                     else -> -1L
                                 }
                                 val resolvedDone = when {
                                     upd.downloadedBytes > 0L -> upd.downloadedBytes
-                                    resolvedTotal > 0L && pct != null -> ((pct / 100f) * resolvedTotal).toLong().coerceIn(0L, resolvedTotal)
+                                    resolvedTotal > 0L && effectivePct != null ->
+                                        ((effectivePct / 100f) * resolvedTotal).toLong().coerceIn(0L, resolvedTotal)
                                     else -> st.downloadedBytes
                                 }
                                 st.copy(
-                                    ytdlpPercent = pct,
+                                    ytdlpPercent = effectivePct,
                                     downloadedBytes = resolvedDone,
                                     totalBytes = resolvedTotal,
                                     speedBytesPerSec = if (upd.speedBytesPerSec > 0L) upd.speedBytesPerSec else st.speedBytesPerSec,
@@ -6853,12 +6869,13 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             val notifTotal = when {
                                 upd.totalBytes > 0L -> upd.totalBytes
                                 currentSt.totalBytes > 0L -> currentSt.totalBytes
-                                pct != null -> 100L
+                                effectivePct != null -> 100L
                                 else -> -1L
                             }
                             val notifDone = when {
                                 upd.downloadedBytes > 0L -> upd.downloadedBytes
-                                notifTotal > 0L && pct != null -> ((pct / 100f) * notifTotal).toLong().coerceIn(0L, notifTotal)
+                                notifTotal > 0L && effectivePct != null ->
+                                    ((effectivePct / 100f) * notifTotal).toLong().coerceIn(0L, notifTotal)
                                 else -> 0L
                             }
                             VideoDownloadForegroundService.startOrUpdate(
@@ -6875,23 +6892,23 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            suspend fun runDashMuxedDownload(): FastDownloadResult {
-                val isWebmVideo = option.mimeType.contains("webm", true) ||
-                    option.downloadUrl.contains("mime=video%2Fwebm", true) ||
-                    option.downloadUrl.contains("mime=video/webm", true)
+            suspend fun runDashMuxedDownload(targetOption: VideoQualityOption = option): FastDownloadResult {
+                val isWebmVideo = targetOption.mimeType.contains("webm", true) ||
+                    targetOption.downloadUrl.contains("mime=video%2Fwebm", true) ||
+                    targetOption.downloadUrl.contains("mime=video/webm", true)
                 val videoTrackExt = if (isWebmVideo) "webm" else "mp4"
-                val audioTrackExt = if (option.auxiliaryAudioMimeType.contains("webm", true)) "webm" else "m4a"
+                val audioTrackExt = if (targetOption.auxiliaryAudioMimeType.contains("webm", true)) "webm" else "m4a"
                 val stageVideoFile = File(stageDir, "dash_v_${stamp}.$videoTrackExt")
                 val stageAudioFile = File(stageDir, "dash_a_${stamp}.$audioTrackExt")
                 val vDone = AtomicLong(0L)
                 val aDone = AtomicLong(0L)
-                val initialVTotal = if (option.fileSizeBytes > 0L && option.auxiliaryAudioSizeBytes > 0L) {
-                    (option.fileSizeBytes - option.auxiliaryAudioSizeBytes).coerceAtLeast(0L)
+                val initialVTotal = if (targetOption.fileSizeBytes > 0L && targetOption.auxiliaryAudioSizeBytes > 0L) {
+                    (targetOption.fileSizeBytes - targetOption.auxiliaryAudioSizeBytes).coerceAtLeast(0L)
                 } else {
-                    option.fileSizeBytes
+                    targetOption.fileSizeBytes
                 }
                 val vTotal = AtomicLong(initialVTotal)
-                val aTotal = AtomicLong(option.auxiliaryAudioSizeBytes)
+                val aTotal = AtomicLong(targetOption.auxiliaryAudioSizeBytes)
                 val vSpeed = AtomicLong(0L)
                 val aSpeed = AtomicLong(0L)
                 val vConns = AtomicInteger(0)
@@ -6902,17 +6919,25 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     val totDone = vDone.get() + aDone.get()
                     val vt = vTotal.get()
                     val at = aTotal.get()
-                    val combinedTot = if (vt > 0L && at > 0L) vt + at else -1L
+                    val combinedTot = when {
+                        vt > 0L && at > 0L -> vt + at
+                        vt > 0L -> vt
+                        at > 0L -> at
+                        else -> -1L
+                    }
                     val spd = vSpeed.get() + aSpeed.get()
                     val conns = (vConns.get() + aConns.get()).coerceAtLeast(1)
+                    val activeStatus = if (totDone > 0L) "Descargando vídeo y audio…" else initialStatus
                     if (force || now - lastUiEmitMs >= 160L) {
                         lastUiEmitMs = now
                         _videoDownloaderState.update { st ->
                             st.copy(
+                                ytdlpPercent = null,
                                 downloadedBytes = totDone,
                                 totalBytes = combinedTot,
                                 speedBytesPerSec = spd,
-                                activeConnections = conns
+                                activeConnections = conns,
+                                downloadStatusText = activeStatus
                             )
                         }
                     }
@@ -6921,7 +6946,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         VideoDownloadForegroundService.startOrUpdate(
                             context = app,
                             title = notifTitle,
-                            status = initialStatus,
+                            status = activeStatus,
                             downloadedBytes = totDone,
                             totalBytes = combinedTot,
                             speedBps = spd,
@@ -6931,21 +6956,21 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 return try {
-                    val effectiveReferer = if (option.id.startsWith("yt_")) {
-                        option.referer
+                    val effectiveReferer = if (targetOption.id.startsWith("yt_")) {
+                        targetOption.referer
                     } else {
-                        option.referer.ifBlank { video.sourcePageUrl }
+                        targetOption.referer.ifBlank { video.sourcePageUrl }
                     }
-                    val audioHeaders = option.auxiliaryAudioHeaders.ifEmpty { option.headers }
+                    val audioHeaders = targetOption.auxiliaryAudioHeaders.ifEmpty { targetOption.headers }
                     coroutineScope {
                         val videoDeferred = async {
                             HighSpeedDownloadEngine.downloadToFileFast(
-                                urlStr = option.downloadUrl,
+                                urlStr = targetOption.downloadUrl,
                                 destFile = stageVideoFile,
-                                initialCookies = option.cookies,
-                                userAgent = option.userAgent,
+                                initialCookies = targetOption.cookies,
+                                userAgent = targetOption.userAgent,
                                 referer = effectiveReferer,
-                                extraHeaders = option.headers,
+                                extraHeaders = targetOption.headers,
                                 isCancelled = { videoDownloadCancelled },
                                 isPaused = { false },
                                 allowResumeFromPart = false,
@@ -6961,10 +6986,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         val audioDeferred = async {
                             HighSpeedDownloadEngine.downloadToFileFast(
-                                urlStr = option.auxiliaryAudioUrl,
+                                urlStr = targetOption.auxiliaryAudioUrl,
                                 destFile = stageAudioFile,
-                                initialCookies = option.cookies,
-                                userAgent = option.userAgent,
+                                initialCookies = targetOption.cookies,
+                                userAgent = targetOption.userAgent,
                                 referer = effectiveReferer,
                                 extraHeaders = audioHeaders,
                                 isCancelled = { videoDownloadCancelled },
@@ -7026,18 +7051,30 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            suspend fun runSingleFastDownload(): FastDownloadResult {
+            suspend fun runSingleFastDownload(targetOption: VideoQualityOption = option): FastDownloadResult {
                 val onFastProgress: (com.example.data.web.DownloadProgressSnapshot) -> Unit = { snap ->
                     val now = System.currentTimeMillis()
                     val isTerminal = snap.totalBytes > 0L && snap.downloadedBytes >= snap.totalBytes
-                    if (isTerminal || now - lastUiEmitMs >= 160L) {
+                    val firstBytes = snap.downloadedBytes > 0L && _videoDownloaderState.value.downloadedBytes == 0L
+                    val activeStatus = if (snap.downloadedBytes > 0L) {
+                        when {
+                            targetOption.isAudioOnly -> "Descargando audio…"
+                            targetOption.isHls -> "Descargando segmentos HLS…"
+                            else -> "Descargando vídeo…"
+                        }
+                    } else {
+                        initialStatus
+                    }
+                    if (isTerminal || firstBytes || now - lastUiEmitMs >= 160L) {
                         lastUiEmitMs = now
                         _videoDownloaderState.update { st ->
                             st.copy(
+                                ytdlpPercent = null,
                                 downloadedBytes = snap.downloadedBytes,
                                 totalBytes = snap.totalBytes,
                                 speedBytesPerSec = snap.speedBytesPerSec,
-                                activeConnections = snap.activeConnections
+                                activeConnections = snap.activeConnections,
+                                downloadStatusText = activeStatus
                             )
                         }
                     }
@@ -7046,7 +7083,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         VideoDownloadForegroundService.startOrUpdate(
                             context = app,
                             title = notifTitle,
-                            status = initialStatus,
+                            status = activeStatus,
                             downloadedBytes = snap.downloadedBytes,
                             totalBytes = snap.totalBytes,
                             speedBps = snap.speedBytesPerSec,
@@ -7054,61 +7091,109 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                val singleReferer = if (option.id.startsWith("yt_")) {
-                    option.referer
+                val singleReferer = if (targetOption.id.startsWith("yt_")) {
+                    targetOption.referer
                 } else {
-                    option.referer.ifBlank { video.sourcePageUrl }
+                    targetOption.referer.ifBlank { video.sourcePageUrl }
                 }
-                return if (option.isHls) {
+                return if (targetOption.isHls) {
                     HighSpeedDownloadEngine.downloadHlsToFileFast(
-                        m3u8Url = option.downloadUrl,
+                        m3u8Url = targetOption.downloadUrl,
                         destFile = stageFile,
-                        initialCookies = option.cookies,
-                        userAgent = option.userAgent,
+                        initialCookies = targetOption.cookies,
+                        userAgent = targetOption.userAgent,
                         referer = singleReferer,
-                        extraHeaders = option.headers,
+                        extraHeaders = targetOption.headers,
                         isCancelled = { videoDownloadCancelled },
                         isPaused = { videoDownloadPaused },
                         allowResumeFromPart = true,
-                        validateMediaPayload = !option.isAudioOnly,
+                        validateMediaPayload = !targetOption.isAudioOnly,
                         onProgress = onFastProgress
                     )
                 } else {
                     HighSpeedDownloadEngine.downloadToFileFast(
-                        urlStr = option.downloadUrl,
+                        urlStr = targetOption.downloadUrl,
                         destFile = stageFile,
-                        initialCookies = option.cookies,
-                        userAgent = option.userAgent,
+                        initialCookies = targetOption.cookies,
+                        userAgent = targetOption.userAgent,
                         referer = singleReferer,
-                        extraHeaders = option.headers,
+                        extraHeaders = targetOption.headers,
                         isCancelled = { videoDownloadCancelled },
                         isPaused = { videoDownloadPaused },
                         allowResumeFromPart = true,
-                        validateMediaPayload = !option.isAudioOnly,
+                        validateMediaPayload = !targetOption.isAudioOnly,
                         onProgress = onFastProgress
                     )
+                }
+            }
+
+            suspend fun executeOptionAttempt(targetOption: VideoQualityOption): FastDownloadResult {
+                return if (targetOption.isDashMuxedPair) {
+                    runDashMuxedDownload(targetOption)
+                } else {
+                    runSingleFastDownload(targetOption)
                 }
             }
 
             val result = try {
                 runCatching {
                     val dlRes = if (option.preferYtdlpDownload && option.ytdlpSourceUrl.isNotBlank()) {
-                        runYtdlpDownload("Descargando con motor avanzado (yt-dlp)…")
+                        runYtdlpDownload("Descargando con motor avanzado (yt-dlp)…", option)
                     } else {
                         try {
-                            if (option.isDashMuxedPair) runDashMuxedDownload() else runSingleFastDownload()
+                            executeOptionAttempt(option)
                         } catch (tier1Err: Throwable) {
                             if (tier1Err is DownloadPausedException || videoDownloadPaused ||
                                 tier1Err is CancellationException || videoDownloadCancelled
                             ) {
                                 throw tier1Err
                             }
-                            if (option.ytdlpSourceUrl.isNotBlank()) {
+                            val fallbackCandidates = video.options
+                                .filter { cand ->
+                                    cand.id != option.id &&
+                                        cand.downloadUrl != option.downloadUrl &&
+                                        cand.isAudioOnly == option.isAudioOnly &&
+                                        !cand.preferYtdlpDownload &&
+                                        cand.downloadUrl.isNotBlank()
+                                }
+                                .take(2)
+
+                            var recoveredResult: FastDownloadResult? = null
+                            var latestErr: Throwable = tier1Err
+                            for (cand in fallbackCandidates) {
+                                if (videoDownloadPaused || videoDownloadCancelled) break
                                 HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
                                 runCatching { stageFile.delete() }
-                                runYtdlpDownload("Reintentando con motor avanzado (yt-dlp)…")
+                                _videoDownloaderState.update { st ->
+                                    st.copy(
+                                        downloadedBytes = 0L,
+                                        totalBytes = if (cand.fileSizeBytes > 0L) cand.fileSizeBytes else -1L,
+                                        speedBytesPerSec = 0L,
+                                        ytdlpPercent = null,
+                                        downloadStatusText = "Reintentando con fuente alternativa (${cand.qualityLabel})…"
+                                    )
+                                }
+                                val attemptRes = runCatching { executeOptionAttempt(cand) }
+                                if (attemptRes.isSuccess) {
+                                    recoveredResult = attemptRes.getOrNull()
+                                    break
+                                } else {
+                                    val err = attemptRes.exceptionOrNull()
+                                    if (err is DownloadPausedException || videoDownloadPaused ||
+                                        err is CancellationException || videoDownloadCancelled
+                                    ) {
+                                        throw (err ?: CancellationException("Descarga cancelada"))
+                                    }
+                                    if (err != null) latestErr = err
+                                }
+                            }
+
+                            recoveredResult ?: if (option.ytdlpSourceUrl.isNotBlank()) {
+                                HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
+                                runCatching { stageFile.delete() }
+                                runYtdlpDownload("Reintentando con motor avanzado (yt-dlp)…", option)
                             } else {
-                                throw tier1Err
+                                throw latestErr
                             }
                         }
                     }
