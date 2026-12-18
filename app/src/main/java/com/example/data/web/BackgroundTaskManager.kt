@@ -3396,15 +3396,17 @@ class BackgroundTaskManager(
                             failedImages = failedList,
                             requestedCount = totalExpectedImgs,
                             onProgress = { packed, totalPacked ->
-                                updateStage(
-                                    taskId = taskId,
-                                    stage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
-                                    detail = "Empaquetando .CBZ: $packed/$totalPacked págs...",
-                                    completed = packed,
-                                    total = totalPacked.coerceAtLeast(1),
-                                    stageDurations = stageTimers,
-                                    forcePersist = false
-                                )
+                                runBlocking(coroutineContext) {
+                                    updateStage(
+                                        taskId = taskId,
+                                        stage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
+                                        detail = "Empaquetando .CBZ: $packed/$totalPacked págs...",
+                                        completed = packed,
+                                        total = totalPacked.coerceAtLeast(1),
+                                        stageDurations = stageTimers,
+                                        forcePersist = false
+                                    )
+                                }
                             },
                             isCancelledOrPaused = { !isTokenActive(taskId) }
                         )
