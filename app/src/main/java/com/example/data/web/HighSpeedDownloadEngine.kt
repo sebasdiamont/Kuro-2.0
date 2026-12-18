@@ -83,7 +83,7 @@ object HighSpeedDownloadEngine {
     const val DEFAULT_MAX_PARALLEL_SEGMENTS = 24
     const val DEFAULT_HLS_CONCURRENCY = 24
     private const val MULTI_STREAM_MIN_BYTES = 512 * 1024L // 512 KB
-    private const val YOUTUBE_CHUNK_BYTES = 9L * 1024L * 1024L // 9 MB sequential &range= chunks (bypasses googlevideo.com throttling)
+    private const val YOUTUBE_CHUNK_BYTES = 4L * 1024L * 1024L // 4 MB fresh chunks stay below YouTube's 6-10 MB cutoff
 
     private const val DEFAULT_UA =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
@@ -231,9 +231,9 @@ object HighSpeedDownloadEngine {
         }
     }
 
-    private fun appendQueryRangeParam(urlStr: String, start: Long, end: Long): String {
+    private fun appendQueryRangeParam(urlStr: String, start: Long, end: Long, requestNum: Int): String {
         val sep = if (urlStr.contains('?')) '&' else '?'
-        return "$urlStr${sep}range=$start-$end"
+        return "$urlStr${sep}range=$start-$end&rn=$requestNum"
     }
 
     private fun absorbCookieHeader(jar: LinkedHashMap<String, String>, header: String?) {
@@ -473,8 +473,8 @@ object HighSpeedDownloadEngine {
             singlePartFile.length() > 0L &&
             !multiMetaFile.exists()
 
-        // YouTube CDN (googlevideo.com): avoid parallel HTTP Range storms that stall at 0 B / trigger HTTP 403.
-        // Instead use sequential 9 MB &range=start-end chunks with a fast stall watchdog.
+        // YouTube CDN (googlevideo.com): avoid parallel HTTP Range storms and 9 MB keep-alive cutoffs.
+        // Use sequential 4 MB fresh-connection chunks with incrementing &rn= and fast stall escalation.
         if (isYtCdn) {
             val lowerTarget = targetUrl.lowercase(Locale.ROOT)
             val alreadyHasRangeQuery = lowerTarget.contains("?range=") || lowerTarget.contains("&range=")
@@ -622,6 +622,8 @@ object HighSpeedDownloadEngine {
         )
 
         coroutineScope {
+            val lastChunkProgressBytes = AtomicLong(bytesWritten)
+            val lastChunkProgressMono = AtomicLong(monoMs())
             val watchdog = launch(Dispatchers.IO) {
                 while (true) {
                     delay(400L)
@@ -629,9 +631,12 @@ object HighSpeedDownloadEngine {
                         abortActiveSockets()
                         break
                     }
-                    val idleMs = monoMs() - lastActivityMono.get()
+                    val now = monoMs()
+                    val idleMs = now - lastActivityMono.get()
+                    val sinceRealAdvanceMs = now - lastChunkProgressMono.get()
                     val stalled = (!firstPayloadRead.get() && idleMs > 7_500L) ||
-                        (firstPayloadRead.get() && idleMs > 18_000L)
+                        (firstPayloadRead.get() && idleMs > 10_000L) ||
+                        (firstPayloadRead.get() && sinceRealAdvanceMs > 16_000L)
                     if (stalled) {
                         stalledTimedOut.set(true)
                         abortActiveSockets()
@@ -643,91 +648,186 @@ object HighSpeedDownloadEngine {
                 BufferedOutputStream(FileOutputStream(tmp, bytesWritten > 0L), COPY_BUFFER_BYTES).use { out ->
                     val buf = ByteArray(STREAM_BUFFER_BYTES)
                     var emittedFirstRead = false
+                    var requestCounter = 0
+                    var activeBaseUrl = urlStr
                     while (bytesWritten < totalBytes) {
                         if (isPaused()) {
                             out.flush()
                             throw DownloadPausedException(bytesWritten)
                         }
                         if (isCancelled()) throw CancellationException("Descarga cancelada")
-                        val chunkEnd = minOf(totalBytes - 1L, bytesWritten + YOUTUBE_CHUNK_BYTES - 1L)
-                        val chunkUrl = appendQueryRangeParam(urlStr, bytesWritten, chunkEnd)
-                        val parsed = URL(chunkUrl)
-                        val cookieHeader = resolveCookiesForUrl(chunkUrl, jar)
-                        val conn = (parsed.openConnection() as HttpURLConnection).apply {
-                            instanceFollowRedirects = true
-                            connectTimeout = 8_000
-                            readTimeout = 12_000
-                            requestMethod = "GET"
-                            applyHeaders(this, ua, referer, cookieHeader, extraHeaders)
-                        }
-                        activeSockets.add(conn)
-                        try {
-                            val code = conn.responseCode
-                            if (code == 401 || code == 403 || code == 404 || code == 410 || code == 429) {
-                                throw PermanentHttpStatusException(code, "YouTube rechazó la descarga (HTTP $code).")
+                        val chunkStart = bytesWritten
+                        val chunkEnd = minOf(totalBytes - 1L, chunkStart + YOUTUBE_CHUNK_BYTES - 1L)
+                        val expectedChunk = (chunkEnd - chunkStart) + 1L
+                        var chunkCompletedBytes = 0L
+                        var chunkError: Throwable? = null
+
+                        // Try query &range= first, then retry with HTTP Range header on a fresh socket
+                        for (chunkAttempt in 0..2) {
+                            if (isPaused()) {
+                                out.flush()
+                                throw DownloadPausedException(bytesWritten)
                             }
-                            if (code !in 200..299) {
-                                throw IOException("El servidor de vídeo respondió HTTP $code.")
+                            if (isCancelled()) throw CancellationException("Descarga cancelada")
+                            requestCounter++
+                            val useHeaderRange = chunkAttempt == 1
+                            val reqStart = chunkStart + chunkCompletedBytes
+                            if (reqStart > chunkEnd) break
+                            val remainingExpected = (chunkEnd - reqStart) + 1L
+                            val initialChunkUrl = if (useHeaderRange) {
+                                activeBaseUrl
+                            } else {
+                                appendQueryRangeParam(activeBaseUrl, reqStart, chunkEnd, requestCounter)
                             }
-                            if (resolvedMime.isNullOrBlank()) {
-                                resolvedMime = conn.contentType?.substringBefore(';')?.trim()
-                            }
-                            if (resolvedDisp.isNullOrBlank()) {
-                                resolvedDisp = conn.getHeaderField("Content-Disposition")
-                            }
-                            if (validateMediaPayload && isRejectedNonMediaMime(resolvedMime)) {
-                                throw PermanentHttpStatusException(code, "Respuesta no multimedia ($resolvedMime).")
-                            }
-                            var chunkRead = 0L
-                            val expectedChunk = (chunkEnd - bytesWritten) + 1L
-                            BufferedInputStream(conn.inputStream, STREAM_BUFFER_BYTES).use { inp ->
-                                while (chunkRead < expectedChunk) {
-                                    if (isPaused()) {
-                                        out.flush()
-                                        throw DownloadPausedException(bytesWritten)
+
+                            var curUrl = initialChunkUrl
+                            var curRef = referer
+                            var conn: HttpURLConnection? = null
+                            try {
+                                var hop = 0
+                                while (hop < 6) {
+                                    hop++
+                                    val parsed = URL(curUrl)
+                                    val cookieHeader = resolveCookiesForUrl(curUrl, jar)
+                                    val candidate = (parsed.openConnection() as HttpURLConnection).apply {
+                                        instanceFollowRedirects = false
+                                        connectTimeout = 8_000
+                                        readTimeout = 10_000
+                                        requestMethod = "GET"
+                                        applyHeaders(this, ua, curRef, cookieHeader, extraHeaders)
+                                        // Fresh TCP connection per chunk prevents Google CDN keep-alive stalls at ~9 MB
+                                        setRequestProperty("Connection", "close")
+                                        if (useHeaderRange) {
+                                            setRequestProperty("Range", "bytes=$reqStart-$chunkEnd")
+                                        }
                                     }
-                                    if (isCancelled()) throw CancellationException("Descarga cancelada")
-                                    val toRead = minOf(buf.size.toLong(), expectedChunk - chunkRead).toInt()
-                                    val n = inp.read(buf, 0, toRead)
-                                    if (n <= 0) break
-                                    firstPayloadRead.set(true)
-                                    lastActivityMono.set(monoMs())
-                                    out.write(buf, 0, n)
-                                    chunkRead += n
-                                    bytesWritten += n
-                                    val now = monoMs()
-                                    val dt = now - lastTickMono
-                                    if (!emittedFirstRead || dt >= 160L) {
-                                        emittedFirstRead = true
-                                        val delta = (bytesWritten - lastTickBytes).coerceAtLeast(0L)
-                                        val inst = (delta * 1000L) / dt.coerceAtLeast(1L)
-                                        smoothedSpeed = if (smoothedSpeed == 0L) inst else ((smoothedSpeed * 3L + inst * 7L) / 10L)
-                                        if (smoothedSpeed > peakSpeed) peakSpeed = smoothedSpeed
-                                        lastTickMono = now
-                                        lastTickBytes = bytesWritten
-                                        onProgress(
-                                            DownloadProgressSnapshot(
-                                                downloadedBytes = bytesWritten.coerceAtMost(totalBytes),
-                                                totalBytes = totalBytes,
-                                                speedBytesPerSec = smoothedSpeed,
-                                                activeConnections = 1
+                                    activeSockets.add(candidate)
+                                    val code = try {
+                                        candidate.responseCode
+                                    } catch (e: Throwable) {
+                                        activeSockets.remove(candidate)
+                                        runCatching { candidate.disconnect() }
+                                        throw e
+                                    }
+                                    if (code in 300..399) {
+                                        val loc = candidate.getHeaderField("Location")
+                                        activeSockets.remove(candidate)
+                                        runCatching { candidate.disconnect() }
+                                        if (loc.isNullOrBlank()) throw IOException("Redirección sin destino (HTTP $code).")
+                                        curRef = curUrl
+                                        curUrl = URL(parsed, loc).toString()
+                                        // Preserve resolved non-range CDN host for subsequent chunks
+                                        if (useHeaderRange && !curUrl.contains("range=", ignoreCase = true)) {
+                                            activeBaseUrl = curUrl
+                                        }
+                                        continue
+                                    }
+                                    conn = candidate
+                                    break
+                                }
+                                val activeConn = conn ?: throw IOException("Demasiadas redirecciones en bloque de vídeo.")
+                                val code = activeConn.responseCode
+                                if (code == 401 || code == 403 || code == 404 || code == 410 || code == 429) {
+                                    throw PermanentHttpStatusException(code, "YouTube rechazó la descarga (HTTP $code).")
+                                }
+                                if (code !in 200..299) {
+                                    throw IOException("El servidor de vídeo respondió HTTP $code.")
+                                }
+                                // Guard against servers returning full 200 from byte 0 on mid-file Range header request
+                                if (useHeaderRange && reqStart > 0L && code == 200) {
+                                    throw IOException("El servidor ignoró el rango parcial (HTTP 200).")
+                                }
+                                if (resolvedMime.isNullOrBlank()) {
+                                    resolvedMime = activeConn.contentType?.substringBefore(';')?.trim()
+                                }
+                                if (resolvedDisp.isNullOrBlank()) {
+                                    resolvedDisp = activeConn.getHeaderField("Content-Disposition")
+                                }
+                                if (validateMediaPayload && isRejectedNonMediaMime(resolvedMime)) {
+                                    throw PermanentHttpStatusException(code, "Respuesta no multimedia ($resolvedMime).")
+                                }
+
+                                var readInAttempt = 0L
+                                BufferedInputStream(activeConn.inputStream, STREAM_BUFFER_BYTES).use { inp ->
+                                    while (readInAttempt < remainingExpected) {
+                                        if (isPaused()) {
+                                            out.flush()
+                                            throw DownloadPausedException(bytesWritten)
+                                        }
+                                        if (isCancelled()) throw CancellationException("Descarga cancelada")
+                                        val toRead = minOf(buf.size.toLong(), remainingExpected - readInAttempt).toInt()
+                                        val n = inp.read(buf, 0, toRead)
+                                        if (n <= 0) break
+                                        firstPayloadRead.set(true)
+                                        lastActivityMono.set(monoMs())
+                                        out.write(buf, 0, n)
+                                        readInAttempt += n
+                                        chunkCompletedBytes += n
+                                        bytesWritten += n
+                                        if (bytesWritten - lastChunkProgressBytes.get() >= 64L * 1024L) {
+                                            lastChunkProgressBytes.set(bytesWritten)
+                                            lastChunkProgressMono.set(monoMs())
+                                        }
+                                        val now = monoMs()
+                                        val dt = now - lastTickMono
+                                        if (!emittedFirstRead || dt >= 160L) {
+                                            emittedFirstRead = true
+                                            val delta = (bytesWritten - lastTickBytes).coerceAtLeast(0L)
+                                            val inst = (delta * 1000L) / dt.coerceAtLeast(1L)
+                                            smoothedSpeed = if (smoothedSpeed == 0L) inst else ((smoothedSpeed * 3L + inst * 7L) / 10L)
+                                            if (smoothedSpeed > peakSpeed) peakSpeed = smoothedSpeed
+                                            lastTickMono = now
+                                            lastTickBytes = bytesWritten
+                                            onProgress(
+                                                DownloadProgressSnapshot(
+                                                    downloadedBytes = bytesWritten.coerceAtMost(totalBytes),
+                                                    totalBytes = totalBytes,
+                                                    speedBytesPerSec = smoothedSpeed,
+                                                    activeConnections = 1
+                                                )
                                             )
-                                        )
+                                        }
                                     }
                                 }
+                                chunkError = null
+                                if (chunkCompletedBytes >= expectedChunk) break
+                                if (readInAttempt <= 0L) {
+                                    throw IOException("YouTube envió 0 bytes en el bloque actual.")
+                                }
+                            } catch (p: DownloadPausedException) {
+                                throw p
+                            } catch (c: CancellationException) {
+                                throw c
+                            } catch (perm: PermanentHttpStatusException) {
+                                throw perm
+                            } catch (t: Throwable) {
+                                chunkError = t
+                                if (stalledTimedOut.get()) {
+                                    // Reset stall flag only if we still have a fallback attempt; escalate fast on final attempt
+                                    if (chunkAttempt < 2) stalledTimedOut.set(false)
+                                }
+                                delay(250L)
+                            } finally {
+                                if (conn != null) {
+                                    activeSockets.remove(conn)
+                                    runCatching { conn.disconnect() }
+                                }
                             }
-                            if (chunkRead <= 0L) {
-                                throw IOException("YouTube envió 0 bytes en el bloque actual.")
+                        }
+
+                        if (chunkCompletedBytes < expectedChunk) {
+                            val cause = chunkError ?: IOException("YouTube detuvo el envío tras ${bytesWritten / (1024L * 1024L)} MB.")
+                            // If bytes were already received and chunking broke mid-file, escalate immediately to yt-dlp
+                            if (bytesWritten > 0L) {
+                                throw PermanentHttpStatusException(403, cause.message ?: "YouTube cortó la descarga a mitad del archivo.")
                             }
-                        } finally {
-                            activeSockets.remove(conn)
-                            runCatching { conn.disconnect() }
+                            throw cause
                         }
                     }
                     out.flush()
                 }
                 if (stalledTimedOut.get()) {
-                    throw IOException("YouTube dejó de enviar datos (0%).")
+                    throw PermanentHttpStatusException(408, "YouTube dejó de enviar datos.")
                 }
                 if (!tmp.exists() || tmp.length() <= 0L) {
                     runCatching { tmp.delete() }
@@ -769,8 +869,8 @@ object HighSpeedDownloadEngine {
                 if (!allowResumeFromPart || t !is CancellationException) {
                     runCatching { tmp.delete() }
                 }
-                if (stalledTimedOut.get()) {
-                    throw IOException("YouTube dejó de enviar datos (0%).", t)
+                if (stalledTimedOut.get() && t !is PermanentHttpStatusException) {
+                    throw PermanentHttpStatusException(408, "YouTube dejó de enviar datos.", t)
                 }
                 throw t
             } finally {

@@ -6840,12 +6840,21 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     isCancelled = { videoDownloadCancelled },
                     onProgress = { upd ->
                         val now = System.currentTimeMillis()
+                        val isRetryReset = upd.percent == null && upd.downloadedBytes <= 0L && (
+                            upd.stageText.startsWith("Reintentando") ||
+                                upd.stageText.startsWith("Actualizando") ||
+                                upd.stageText.startsWith("Iniciando")
+                        )
+                        if (isRetryReset) {
+                            bestSeenPct = 0f
+                        }
                         val msg = if (upd.stageText.isNotBlank()) "$statusLabel (${upd.stageText})" else statusLabel
                         val isMuxingStage = upd.stageText.contains("Combinando") ||
                             upd.stageText.contains("Finalizando") ||
                             upd.stageText.contains("Extrayendo")
                         val rawPct = upd.percent?.takeIf { it > 0f }
                         val effectivePct = when {
+                            isRetryReset -> null
                             isMuxingStage -> maxOf(bestSeenPct, 99f).coerceAtMost(100f)
                             rawPct != null -> {
                                 if (rawPct > bestSeenPct) bestSeenPct = rawPct
@@ -6854,7 +6863,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             bestSeenPct > 0f -> bestSeenPct
                             else -> null
                         }
-                        val forceUi = effectivePct == null || effectivePct >= 99.5f ||
+                        val forceUi = isRetryReset || effectivePct == null || effectivePct >= 99.5f ||
                             (effectivePct > 0f && _videoDownloaderState.value.ytdlpPercent == null) ||
                             (upd.downloadedBytes > 0L && _videoDownloaderState.value.downloadedBytes == 0L)
                         if (forceUi || now - lastUiEmitMs >= 160L) {
@@ -6867,6 +6876,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                     else -> -1L
                                 }
                                 val resolvedDone = when {
+                                    isRetryReset -> 0L
                                     upd.downloadedBytes > 0L -> upd.downloadedBytes
                                     resolvedTotal > 0L && effectivePct != null ->
                                         ((effectivePct / 100f) * resolvedTotal).toLong().coerceIn(0L, resolvedTotal)
@@ -6876,7 +6886,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                     ytdlpPercent = effectivePct,
                                     downloadedBytes = resolvedDone,
                                     totalBytes = resolvedTotal,
-                                    speedBytesPerSec = if (upd.speedBytesPerSec > 0L) upd.speedBytesPerSec else st.speedBytesPerSec,
+                                    speedBytesPerSec = if (isRetryReset) 0L else if (upd.speedBytesPerSec > 0L) upd.speedBytesPerSec else st.speedBytesPerSec,
                                     downloadStatusText = msg
                                 )
                             }

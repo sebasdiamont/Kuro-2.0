@@ -851,11 +851,13 @@ object YoutubeHybridExtractor {
 
         val attempts = if (isYoutube) {
             buildList {
-                add(YtdlpAttempt("ios,android_vr", useCookies = false, primaryFormat, clearCache = false, tryNightlyUpdateFirst = false))
-                add(YtdlpAttempt("android_vr,mweb", useCookies = false, relaxedFormat, clearCache = false, tryNightlyUpdateFirst = false))
-                add(YtdlpAttempt("tv,web_safari,android_vr", useCookies = false, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = true))
+                // android_vr first (avoids ios PO-token 403 cutoff around 6-10 MB)
+                add(YtdlpAttempt("android_vr", useCookies = false, primaryFormat, clearCache = false, tryNightlyUpdateFirst = false))
+                // web_embedded/web_safari/mweb without chunk-size override avoids chunk-2 403 disconnects
+                add(YtdlpAttempt("web_embedded,web_safari,mweb", useCookies = false, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = false))
+                add(YtdlpAttempt("tv,web,android_vr", useCookies = false, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = true))
                 if (siteCookies.isNotBlank()) {
-                    add(YtdlpAttempt("tv_simply,web_safari,mweb", useCookies = true, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = false))
+                    add(YtdlpAttempt("tv_simply,web_safari,web", useCookies = true, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = false))
                 }
             }
         } else {
@@ -902,7 +904,8 @@ object YoutubeHybridExtractor {
                     val lastProgressMono = AtomicLong(System.nanoTime())
                     val sawRealProgress = AtomicBoolean(false)
                     val stalledReason = java.util.concurrent.atomic.AtomicReference<String?>(null)
-                    val initialNoProgressTimeoutMs = if (isYoutube) 15_000L else 24_000L
+                    val initialNoProgressTimeoutMs = if (isYoutube) 16_000L else 24_000L
+                    val midDownloadStallTimeoutMs = if (isYoutube) 18_000L else 40_000L
                     withContext(Dispatchers.IO) {
                         val req = YoutubeDLRequest(videoUrl).apply {
                             addOption("--no-playlist")
@@ -916,8 +919,11 @@ object YoutubeHybridExtractor {
                             addOption("--force-ipv4")
                             addOption("--socket-timeout", "10")
                             if (isYoutube) {
-                                // Prevent googlevideo.com bandwidth throttling & 0 B / 200 MB hangs
-                                addOption("--http-chunk-size", "10M")
+                                // Only chunk on first attempt with smaller 4M blocks; fallback attempts stream continuously
+                                // so servers that cut off range chunk #2 at ~6-10 MB can complete uninterrupted.
+                                if (idx == 0) {
+                                    addOption("--http-chunk-size", "4M")
+                                }
                                 addOption("--concurrent-fragments", "1")
                             } else {
                                 addOption("--concurrent-fragments", if (idx == 0) "2" else "1")
@@ -959,8 +965,9 @@ object YoutubeHybridExtractor {
                                     runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
                                     break
                                 }
-                                if (sawRealProgress.get() && silenceMs > 40_000L) {
-                                    stalledReason.compareAndSet(null, "La descarga se detuvo sin respuesta de yt-dlp")
+                                // Check real progress advancement (not just stdout heartbeats/retries) so 6-9 MB freezes always rotate!
+                                if (sawRealProgress.get() && (noProgressMs > midDownloadStallTimeoutMs || silenceMs > 30_000L)) {
+                                    stalledReason.compareAndSet(null, "La descarga dejó de avanzar en yt-dlp")
                                     runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
                                     break
                                 }
