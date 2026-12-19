@@ -4208,7 +4208,7 @@ object WebSeriesCrawler {
             val u = URI(anchorUrl)
             "${u.scheme}://${u.authority}".lowercase()
         }.getOrDefault("")
-        val dynamicTimeoutMs = maxOf(75_000L, (cleanItems.size * 2_600L).coerceAtMost(240_000L))
+        val dynamicTimeoutMs = maxOf(45_000L, (cleanItems.size * 2_000L).coerceAtMost(150_000L))
         val successCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
         withOffscreenWebViewPermit {
@@ -4224,7 +4224,6 @@ object WebSeriesCrawler {
                         var destroyed = false
                         var finished = false
                         var startedScript = false
-                        var warmNavigationAttempted = false
                         var generation = 0
                         var pendingPollRunnable: Runnable? = null
                         val reportedSlots = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -4251,7 +4250,7 @@ object WebSeriesCrawler {
                             }
                         }
 
-                        fun launchBatchScript(isWarmed: Boolean) {
+                        fun launchBatchScript() {
                             if (destroyed || finished || startedScript) return
                             startedScript = true
                             val groupsJson = JSONArray().apply {
@@ -4263,9 +4262,8 @@ object WebSeriesCrawler {
                             }.toString()
                             val safeAnchorOrigin = org.json.JSONObject.quote(anchorOrigin)
                             val clampedConc = jsConcurrency.coerceIn(2, 10)
-                            val warmedLiteral = if (isWarmed) "true" else "false"
                             val script = """
-                                (async function(groups, anchorOrigin, isWarmed) {
+                                (async function(groups, anchorOrigin) {
                                   function blobToBase64(blob) {
                                     return new Promise(function(resolve) {
                                       try {
@@ -4447,21 +4445,6 @@ object WebSeriesCrawler {
                                   }
                                   var concurrency = $clampedConc;
                                   var cursor = 0;
-                                  if (!isWarmed && groups.length > 0) {
-                                    var firstOut = await fetchGroup(groups[0] || []);
-                                    if (firstOut && firstOut.ok && firstOut.b64) {
-                                      window.__kuroSameOriginBridge && window.__kuroSameOriginBridge.onImageData(0, firstOut.url || '', firstOut.mime || 'image/jpeg', firstOut.b64, '');
-                                      cursor = 1;
-                                    } else {
-                                      var ferr = (firstOut && firstOut.err) || '';
-                                      if (ferr.indexOf('403') !== -1 || ferr.indexOf('401') !== -1 || ferr.indexOf('HTML') !== -1 || ferr.indexOf('img_error') !== -1) {
-                                        window.__kuroSameOriginBridge && window.__kuroSameOriginBridge.onNeedWarmup(ferr);
-                                        return;
-                                      }
-                                      window.__kuroSameOriginBridge && window.__kuroSameOriginBridge.onImageData(0, '', '', '', ferr || 'same_origin_failed');
-                                      cursor = 1;
-                                    }
-                                  }
                                   async function worker() {
                                     while (cursor < groups.length) {
                                       var idx = cursor++;
@@ -4474,10 +4457,10 @@ object WebSeriesCrawler {
                                     }
                                   }
                                   var workers = [];
-                                  for (var w = 0; w < Math.min(concurrency, Math.max(0, groups.length - cursor)); w++) workers.push(worker());
+                                  for (var w = 0; w < Math.min(concurrency, groups.length); w++) workers.push(worker());
                                   await Promise.all(workers);
                                   window.__kuroSameOriginBridge && window.__kuroSameOriginBridge.onBatchFinished();
-                                })($groupsJson, $safeAnchorOrigin, $warmedLiteral);
+                                })($groupsJson, $safeAnchorOrigin);
                             """.trimIndent()
                             webView.evaluateJavascript(script, null)
                         }
@@ -4508,7 +4491,7 @@ object WebSeriesCrawler {
                                 if (isCf && attempt < 70) {
                                     webView.postDelayed({ pollAnchorReady(activeGen, attempt + 1) }, 450L)
                                 } else if (isReady || attempt >= 10) {
-                                    launchBatchScript(isWarmed = warmNavigationAttempted)
+                                    launchBatchScript()
                                 } else {
                                     webView.postDelayed({ pollAnchorReady(activeGen, attempt + 1) }, 220L)
                                 }
@@ -4541,21 +4524,6 @@ object WebSeriesCrawler {
                                 },
                                 onComplete = {
                                     webView.post { finishSession() }
-                                },
-                                onWarmup = { _ ->
-                                    webView.post {
-                                        if (destroyed || finished || warmNavigationAttempted) return@post
-                                        warmNavigationAttempted = true
-                                        startedScript = false
-                                        generation++
-                                        pendingPollRunnable?.let { webView.removeCallbacks(it) }
-                                        pendingPollRunnable = null
-                                        if (pageReferer.isNotBlank()) {
-                                            webView.loadUrl(anchorUrl, mapOf("Referer" to pageReferer))
-                                        } else {
-                                            webView.loadUrl(anchorUrl)
-                                        }
-                                    }
                                 }
                             ),
                             "__kuroSameOriginBridge"
@@ -4617,7 +4585,7 @@ object WebSeriesCrawler {
                                     }
                                     val curOrigin = view?.url.orEmpty()
                                     if (anchorOrigin.isNotBlank() && curOrigin.startsWith(anchorOrigin, ignoreCase = true)) {
-                                        launchBatchScript(isWarmed = warmNavigationAttempted)
+                                        launchBatchScript()
                                     } else {
                                         finishSession()
                                     }
@@ -4628,7 +4596,6 @@ object WebSeriesCrawler {
                         if (syntheticAnchorUrl.isNotBlank()) {
                             webView.loadUrl(syntheticAnchorUrl)
                         } else {
-                            warmNavigationAttempted = true
                             if (pageReferer.isNotBlank()) {
                                 webView.loadUrl(anchorUrl, mapOf("Referer" to pageReferer))
                             } else {
@@ -4637,10 +4604,10 @@ object WebSeriesCrawler {
                         }
                         // Hard safety timer: launch if origin committed, otherwise finish cleanly so we never hang!
                         webView.postDelayed({
-                            if (!destroyed && !finished && !startedScript && !warmNavigationAttempted) {
+                            if (!destroyed && !finished && !startedScript) {
                                 val curUrl = webView.url.orEmpty()
                                 if (anchorOrigin.isNotBlank() && curUrl.startsWith(anchorOrigin, ignoreCase = true)) {
-                                    launchBatchScript(isWarmed = warmNavigationAttempted)
+                                    launchBatchScript()
                                 } else {
                                     finishSession()
                                 }
@@ -4828,7 +4795,7 @@ object WebSeriesCrawler {
 
                                         activeAttemptDone = { urlOut, img, err ->
                                             val resolvedUrl = urlOut.ifBlank { candUrl }
-                                            finishAttempt(img?.let { it }, if (img != null) resolvedUrl else err)
+                                            finishAttempt(img, if (img != null) resolvedUrl else err)
                                         }
 
                                         cont.invokeOnCancellation {

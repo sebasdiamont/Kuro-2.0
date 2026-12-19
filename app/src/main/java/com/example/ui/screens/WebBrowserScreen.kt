@@ -7215,12 +7215,18 @@ private suspend fun resolveDraftViewerLinksInvisibly(
         CookieManager.getInstance().getCookie(liveUrl).orEmpty()
     }.getOrDefault("").ifBlank { draft.cookies }
 
-    // 0. Fast Direct-CDN HEAD/Range probe (skips HTML/HiddenWebView scraping completely on sites like 3hentai/nhentai)
+    // 0. Fast Direct-CDN HEAD/Range probe (only when image looks like a thumbnail or has upgrade candidates/viewer hints)
     val directProbeItems = draft.images
         .filter { needsHighResLookup(it) }
         .mapNotNull { img ->
             val rawBase = img.url.trim()
             val hiBase = img.highResUrl?.trim().orEmpty()
+            val rawLooksThumb = rawBase.isNotBlank() && WebPageImageScanner.isLikelyThumbnailUrl(rawBase)
+            val hasAlternateHint = (hiBase.isNotBlank() && !hiBase.equals(rawBase, ignoreCase = true)) ||
+                img.candidateUrls.any { it.isNotBlank() && !it.equals(rawBase, ignoreCase = true) }
+            if (img.viewerPageUrl.isNullOrBlank() && !rawLooksThumb && !hasAlternateHint && maxOf(img.width, img.height) >= 480) {
+                return@mapNotNull null
+            }
             val probeCandidates = (
                 (if (hiBase.isNotBlank()) com.example.data.web.OriginalQualityOracle.predictCandidates(hiBase) else emptyList()) +
                     (if (rawBase.isNotBlank()) com.example.data.web.OriginalQualityOracle.predictCandidates(rawBase) else emptyList()) +
@@ -7236,15 +7242,8 @@ private suspend fun resolveDraftViewerLinksInvisibly(
         }
 
     var workingDraft = if (initialCookies.isNotBlank()) draft.copy(cookies = initialCookies) else draft
-    val isCfHost = WebMangaCreator.isCloudflareSensitiveUrl(liveUrl) ||
-        workingDraft.images.any {
-            WebMangaCreator.isCloudflareSensitiveUrl(it.viewerPageUrl.orEmpty()) ||
-                WebMangaCreator.isCloudflareSensitiveUrl(it.highResUrl.orEmpty()) ||
-                WebMangaCreator.isCloudflareSensitiveUrl(it.url)
-        }
-    val hasViewerFallback = workingDraft.images.any { !it.viewerPageUrl.isNullOrBlank() && needsHighResLookup(it) }
     var verifiedByProbeIds: Set<String> = emptySet()
-    if (directProbeItems.isNotEmpty() && !(isCfHost && hasViewerFallback)) {
+    if (directProbeItems.isNotEmpty()) {
         val probeTotal = directProbeItems.size
         onProgress(0, probeTotal)
         val probedById = WebMangaCreator.probeDirectHighResCandidatesFast(
@@ -7302,29 +7301,27 @@ private suspend fun resolveDraftViewerLinksInvisibly(
 
     val combinedMap = LinkedHashMap<String, WebPageImageScanner.ViewerLinkResolution>()
 
-    // 1. Fast parallel OkHttp HTML resolution (skip on Cloudflare hosts so Step 2 live-WebView JS runs immediately)
-    if (!isCfHost) {
-        val fastMap = WebMangaCreator.resolveViewerPagesBatchFast(
-            context = appContext,
-            viewerUrls = viewerUrls,
-            pageReferer = liveUrl,
-            userAgent = workingDraft.userAgent,
-            cookies = workingDraft.cookies,
-            onProgress = { done, _ ->
-                onProgress(done.coerceAtMost(total), total)
-            }
-        )
-        fastMap.forEach { (vp, res) ->
-            if (res.imageUrl.isNotBlank()) {
-                combinedMap[vp] = WebPageImageScanner.ViewerLinkResolution(
-                    viewerPageUrl = vp,
-                    imageUrl = res.imageUrl,
-                    width = 0,
-                    height = 0,
-                    candidates = res.candidates,
-                    needsWebViewOpen = false
-                )
-            }
+    // 1. Fast parallel OkHttp HTML resolution across all hosts
+    val fastMap = WebMangaCreator.resolveViewerPagesBatchFast(
+        context = appContext,
+        viewerUrls = viewerUrls,
+        pageReferer = liveUrl,
+        userAgent = workingDraft.userAgent,
+        cookies = workingDraft.cookies,
+        onProgress = { done, _ ->
+            onProgress(done.coerceAtMost(total), total)
+        }
+    )
+    fastMap.forEach { (vp, res) ->
+        if (res.imageUrl.isNotBlank()) {
+            combinedMap[vp] = WebPageImageScanner.ViewerLinkResolution(
+                viewerPageUrl = vp,
+                imageUrl = res.imageUrl,
+                width = 0,
+                height = 0,
+                candidates = res.candidates,
+                needsWebViewOpen = false
+            )
         }
     }
 

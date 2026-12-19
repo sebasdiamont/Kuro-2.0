@@ -39,6 +39,9 @@ Download the latest APK from the [Releases](https://github.com/sebasdiamont/Kuro
 > [!IMPORTANT]
 > **Update notice:** If you are switching between different signing keys or build types, you may need to uninstall the previous version of Kuro Library before installing a new APK. Uninstalling the app deletes locally stored books, settings, and vault data—back up important files beforehand.
 
+> [!NOTE]
+> **YouTube status:** YouTube support is not working at the moment and will be added in a future update.
+
 ---
 
 ## Features (Kuro 3.0)
@@ -57,7 +60,7 @@ Download the latest APK from the [Releases](https://github.com/sebasdiamont/Kuro
 ### Web Browser & Background Downloader
 - **Integrated Web Browser:** Multi-tab browsing with ad filtering, bookmarks, browsing history, and direct media/chapter detection.
 - **Web Novel & Multi-Chapter Manga Creator:** Capture chapters from the web into clean `EPUB`, `DOCX`, or `CBZ` files, with per-image checkpointing and foreground-service protection to resume massive downloads without starting from zero.
-- **Video & Media Extractor:** Background video downloads with foreground notifications and DASH audio/video muxing.
+- **Video & Media Extractor:** Background video downloads with foreground notifications and DASH audio/video muxing *(YouTube is currently not working and will be added later)*.
 
 ### Music, Video & Local AI
 - **Kuro Music:** Stream and download audio tracks, view synced lyrics, and listen offline with background playback controls (`Media3` + `NewPipeExtractor`).

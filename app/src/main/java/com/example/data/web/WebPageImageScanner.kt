@@ -1546,7 +1546,7 @@ object WebPageImageScanner {
 
               var inPrimaryContainer = !!(im.closest && im.closest('#image-container, .image-container, #viewer, .viewer, #reader, .reader-container, .reader-image, #main-image, .reading-content, #readerarea, .container-chapter-reader, #comic-img, .page-img, main'));
               var isPrimaryTag = /^(image|main-img|main-image|viewer-img)$/i.test(im.id || '') || /\b(main-image|reader-image|full-image|viewer-img|fit-horizontal|fit-vertical)\b/i.test(im.className || '');
-              var inNoiseOrStrip = !!(im.closest && im.closest('header, nav, footer, aside, #related-container, #related, .related, #thumbnail-container, .thumbnail-container, .thumbs, .gallerythumbs, [id*="related"], [class*="related"], [class*="sidebar"], [class*="recommend"]'));
+              var inNoiseOrStrip = !inPrimaryContainer && !isPrimaryTag && !!(im.closest && im.closest('header, nav, footer, aside, #related-container, #related, .related, #thumbnail-container, .thumbnail-container, .thumbs, .gallerythumbs, [id*="related"], [class*="related"], [class*="sidebar"], [class*="recommend"]'));
 
               var effW = nw > 0 ? nw : (attrW > 0 ? attrW : Math.round(rect.width || 0));
               var effH = nh > 0 ? nh : (attrH > 0 ? attrH : Math.round(rect.height || 0));
@@ -1722,7 +1722,7 @@ object WebPageImageScanner {
               if (!s || /\/(favicon|apple-touch-icon|spinner|loading|loader|blank)\b/i.test(s)) continue;
               var inPrimary = !!(im.closest && im.closest('#image-container, .image-container, #viewer, .viewer, #reader, .reader-container, .reader-image, #main-image, #main-content, #image-box, .image-box, #main-img, .main-img, .reader-area, #page-container, .page-container, #comic-page, .comic-page, .reading-content, #readerarea, .container-chapter-reader, #comic-img, .page-img, [id*="image-container"], main'));
               var isPrimaryTag = /^(image|main-img|main-image|viewer-img|full-img)$/i.test(im.id || '') || /\b(main-image|reader-image|full-image|viewer-img|current-img|fit-horizontal|fit-vertical)\b/i.test(im.className || '');
-              var inNoise = !!(im.closest && im.closest('header, nav, footer, aside, #related-container, #related, .related, #thumbnail-container, .thumbnail-container, .thumbs, .gallerythumbs, [id*="related"], [class*="related"], [class*="sidebar"], [class*="recommend"]'));
+              var inNoise = !inPrimary && !isPrimaryTag && !!(im.closest && im.closest('header, nav, footer, aside, #related-container, #related, .related, #thumbnail-container, .thumbnail-container, .thumbs, .gallerythumbs, [id*="related"], [class*="related"], [class*="sidebar"], [class*="recommend"]'));
               var isGalleryPagePath = /\/(?:galleries|d|comic|manga|reader)\/[^?#]+\/(?:[1-9]\d{0,4}|p?\d{2,5})\.(?:jpe?g|png|webp|avif)(?:[?#]|$)/i.test(s) && !isThumbOrCover(s);
               var iw = parseInt(im.getAttribute('width') || '0', 10) || 0;
               var ih = parseInt(im.getAttribute('height') || '0', 10) || 0;
@@ -1762,49 +1762,56 @@ object WebPageImageScanner {
               var vUrl = list[idx];
               var resObj = { viewerPageUrl: vUrl, imageUrl: '', w: 0, h: 0, candidates: [], needsWebViewOpen: true };
               try {
-                var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-                var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 5500) : null;
-                var resp = await fetch(vUrl, { credentials: 'include', signal: ctrl ? ctrl.signal : undefined });
-                if (timer) clearTimeout(timer);
-                if (resp && resp.ok) {
-                  var ct = (resp.headers.get('content-type') || '').toLowerCase();
-                  if (ct.indexOf('image/') === 0) {
-                    var directUrl = resp.url || vUrl;
-                    resObj = {
-                      viewerPageUrl: vUrl,
-                      imageUrl: directUrl,
-                      w: 0,
-                      h: 0,
-                      candidates: [directUrl],
-                      needsWebViewOpen: isThumbOrCover(directUrl)
-                    };
-                  } else {
-                    var html = await resp.text();
-                    var lowHtml = (html || '').slice(0, 4000).toLowerCase();
-                    var isCf = lowHtml.indexOf('cf-browser-verification') !== -1 ||
-                      lowHtml.indexOf('challenge-platform') !== -1 ||
-                      lowHtml.indexOf('just a moment') !== -1 ||
-                      lowHtml.indexOf('cf-turnstile') !== -1 ||
-                      lowHtml.indexOf('checking your browser') !== -1;
-                    if (!isCf && html && html.length > 80) {
-                      var doc = new DOMParser().parseFromString(html, 'text/html');
-                      var ext = extractBestFromDoc(doc, resp.url || vUrl);
-                      var topCand = ext.fromDownload ? (ext.candidates[0] || '') : (ext.best ? ext.best.url : (ext.candidates[0] || ''));
-                      if (topCand && !isThumbOrCover(topCand)) {
-                        var finalW = ext.best ? ext.best.w : 0;
-                        var finalH = ext.best ? ext.best.h : 0;
-                        var confidentHtml = ext.fromDownload || (ext.best && !ext.best.inNoise && ext.best.score >= 0);
-                        resObj = {
-                          viewerPageUrl: vUrl,
-                          imageUrl: topCand,
-                          w: finalW,
-                          h: finalH,
-                          candidates: ext.candidates,
-                          needsWebViewOpen: !confidentHtml
-                        };
+                for (var attempt = 0; attempt < 2; attempt++) {
+                  var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+                  var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 6000) : null;
+                  var resp = await fetch(vUrl, { credentials: 'include', signal: ctrl ? ctrl.signal : undefined });
+                  if (timer) clearTimeout(timer);
+                  if (resp && (resp.status === 429 || resp.status === 503) && attempt === 0) {
+                    await new Promise(function(r) { setTimeout(r, 750); });
+                    continue;
+                  }
+                  if (resp && resp.ok) {
+                    var ct = (resp.headers.get('content-type') || '').toLowerCase();
+                    if (ct.indexOf('image/') === 0) {
+                      var directUrl = resp.url || vUrl;
+                      resObj = {
+                        viewerPageUrl: vUrl,
+                        imageUrl: directUrl,
+                        w: 0,
+                        h: 0,
+                        candidates: [directUrl],
+                        needsWebViewOpen: isThumbOrCover(directUrl)
+                      };
+                    } else {
+                      var html = await resp.text();
+                      var lowHtml = (html || '').slice(0, 4000).toLowerCase();
+                      var isCf = lowHtml.indexOf('cf-browser-verification') !== -1 ||
+                        lowHtml.indexOf('challenge-platform') !== -1 ||
+                        lowHtml.indexOf('just a moment') !== -1 ||
+                        lowHtml.indexOf('cf-turnstile') !== -1 ||
+                        lowHtml.indexOf('checking your browser') !== -1;
+                      if (!isCf && html && html.length > 80) {
+                        var doc = new DOMParser().parseFromString(html, 'text/html');
+                        var ext = extractBestFromDoc(doc, resp.url || vUrl);
+                        var topCand = ext.fromDownload ? (ext.candidates[0] || '') : (ext.best ? ext.best.url : (ext.candidates[0] || ''));
+                        if (topCand && !isThumbOrCover(topCand)) {
+                          var finalW = ext.best ? ext.best.w : 0;
+                          var finalH = ext.best ? ext.best.h : 0;
+                          var confidentHtml = ext.fromDownload || (ext.best && !ext.best.inNoise && ext.best.score >= 0);
+                          resObj = {
+                            viewerPageUrl: vUrl,
+                            imageUrl: topCand,
+                            w: finalW,
+                            h: finalH,
+                            candidates: ext.candidates,
+                            needsWebViewOpen: !confidentHtml
+                          };
+                        }
                       }
                     }
                   }
+                  break;
                 }
               } catch (eOne) {}
               out[idx] = resObj;
@@ -1821,7 +1828,7 @@ object WebPageImageScanner {
               }
             }
             var workers = [];
-            var poolSize = Math.min(24, Math.max(1, total));
+            var poolSize = Math.min(10, Math.max(1, total));
             for (var wi = 0; wi < poolSize; wi++) workers.push(worker());
             await Promise.all(workers);
             sendFinal(JSON.stringify({ results: out }));
