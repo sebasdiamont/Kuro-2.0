@@ -1577,52 +1577,114 @@ object HighSpeedDownloadEngine {
                 BufferedOutputStream(FileOutputStream(tmp, bytesWritten > 0L), COPY_BUFFER_BYTES).use { out ->
                     val buf = ByteArray(STREAM_BUFFER_BYTES)
                     var emittedFirstRead = false
-                    var pass = 0
-                    while (pass < 32) {
+                    val baseRangeChunk = BitChordPlayerClient.rangeBytesFor(cleanUrl)
+                        .takeIf { it in (256L * 1024L)..(4L * 1024L * 1024L) }
+                        ?: (1024L * 1024L)
+                    var useQueryRange = false
+                    var consecutiveChunkErrors = 0
+                    var requestSeq = 0
+                    var lastHttpCode = 403
+                    var maxRequests = if (expectedTotal > 0L) {
+                        ((expectedTotal / baseRangeChunk) + 24L).coerceIn(32L, 2000L).toInt()
+                    } else {
+                        2000
+                    }
+
+                    fun buildChunkUrl(start: Long, end: Long, seq: Int): String {
+                        val parsed = cleanUrl.toHttpUrlOrNull() ?: return appendQueryRangeParam(cleanUrl, start, end, seq)
+                        return parsed.newBuilder()
+                            .removeAllQueryParameters("range")
+                            .removeAllQueryParameters("rn")
+                            .addQueryParameter("range", "$start-$end")
+                            .addQueryParameter("rn", seq.toString())
+                            .build()
+                            .toString()
+                    }
+
+                    while (requestSeq < maxRequests) {
                         if (isPaused()) {
                             out.flush()
                             throw DownloadPausedException(bytesWritten)
                         }
                         if (isCancelled()) throw CancellationException("Descarga cancelada")
-                        pass++
+                        if (expectedTotal > 0L && bytesWritten >= expectedTotal) break
+
+                        requestSeq++
                         stalledTimedOut.set(false)
                         lastActivityMono.set(monoMs())
 
-                        val reqBuilder = Request.Builder().url(cleanUrl)
+                        val chunkStart = bytesWritten
+                        val chunkEnd = if (expectedTotal > 0L) {
+                            minOf(expectedTotal - 1L, chunkStart + baseRangeChunk - 1L)
+                        } else {
+                            chunkStart + baseRangeChunk - 1L
+                        }
+                        val targetReqUrl = if (useQueryRange) {
+                            buildChunkUrl(chunkStart, chunkEnd, requestSeq)
+                        } else {
+                            cleanUrl
+                        }
+
+                        val reqBuilder = Request.Builder().url(targetReqUrl)
                         mergedHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
                         val ck = resolveCookiesForUrl(cleanUrl, jar)
                         if (ck.isNotBlank()) reqBuilder.header("Cookie", ck)
-                        if (bytesWritten > 0L) {
-                            reqBuilder.header("Range", "bytes=$bytesWritten-")
+                        if (!useQueryRange) {
+                            reqBuilder.header("Range", "bytes=$chunkStart-$chunkEnd")
                         }
+
+                        var chunkBytesRead = 0L
+                        var sawFull200Stream = false
+                        var retryImmediately = false
+                        var fatalPerm: PermanentHttpStatusException? = null
 
                         val call = youtubeStreamClient.newCall(reqBuilder.build())
                         activeCalls.add(call)
                         try {
                             call.execute().use { resp ->
                                 val code = resp.code
-                                if (code == 416 && bytesWritten > 0L && (expectedTotal <= 0L || bytesWritten < expectedTotal)) {
-                                    throw PermanentHttpStatusException(416, "Rango parcial expirado en YouTube (HTTP 416).")
+                                lastHttpCode = code
+                                if (code == 416 && bytesWritten > 0L && expectedTotal <= 0L) {
+                                    expectedTotal = bytesWritten
+                                    return@use
+                                }
+                                if (code == 416 && bytesWritten > 0L && bytesWritten < expectedTotal) {
+                                    fatalPerm = PermanentHttpStatusException(416, "Rango parcial expirado en YouTube (HTTP 416).")
+                                    return@use
                                 }
                                 if (code == 403 && !ipv4TrialTried && !YouTubeAddressFamily.ipv4Only()) {
                                     ipv4TrialTried = true
                                     ipv4TrialKey = YouTubeAddressFamily.beginTrial()
                                     if (ipv4TrialKey != null) {
+                                        retryImmediately = true
                                         return@use
                                     }
+                                }
+                                if (code == 403 && !useQueryRange && consecutiveChunkErrors < 2) {
+                                    useQueryRange = true
+                                    consecutiveChunkErrors++
+                                    retryImmediately = true
+                                    return@use
                                 }
                                 if (code == 401 || code == 403 || code == 404 || code == 410 || code == 429) {
                                     ipv4TrialKey?.let {
                                         YouTubeAddressFamily.endTrial(it, played = false)
                                         ipv4TrialKey = null
                                     }
-                                    throw PermanentHttpStatusException(code, "YouTube rechazó la descarga (HTTP $code).")
+                                    fatalPerm = PermanentHttpStatusException(code, "YouTube rechazó la descarga (HTTP $code).")
+                                    return@use
                                 }
                                 if (code !in 200..299) {
                                     throw IOException("YouTube respondió HTTP $code al descargar.")
                                 }
-                                if (bytesWritten > 0L && code == 200) {
-                                    throw IOException("YouTube reinició la transmisión desde el byte 0.")
+                                if (!useQueryRange && chunkStart > 0L && code == 200) {
+                                    useQueryRange = true
+                                    consecutiveChunkErrors++
+                                    retryImmediately = true
+                                    return@use
+                                }
+                                if (chunkStart == 0L && code == 200 && !useQueryRange) {
+                                    sawFull200Stream = true
                                 }
 
                                 ipv4TrialKey?.let {
@@ -1637,17 +1699,19 @@ object HighSpeedDownloadEngine {
                                     resolvedDisp = resp.header("Content-Disposition")
                                 }
                                 if (validateMediaPayload && isRejectedNonMediaMime(resolvedMime)) {
-                                    throw PermanentHttpStatusException(code, "Respuesta no multimedia ($resolvedMime).")
+                                    fatalPerm = PermanentHttpStatusException(code, "Respuesta no multimedia ($resolvedMime).")
+                                    return@use
                                 }
                                 val crTotal = resp.header("Content-Range")?.substringAfter('/', "")?.trim()?.toLongOrNull() ?: -1L
                                 val contentLen = resp.body?.contentLength() ?: -1L
                                 val derivedTotal = when {
                                     crTotal > 0L -> crTotal
-                                    contentLen > 0L -> if (code == 206) bytesWritten + contentLen else contentLen
+                                    sawFull200Stream && contentLen > 0L -> contentLen
                                     else -> expectedTotal
                                 }
                                 if (derivedTotal > 0L && (expectedTotal <= 0L || derivedTotal > expectedTotal)) {
                                     expectedTotal = derivedTotal
+                                    maxRequests = ((expectedTotal / baseRangeChunk) + 24L).coerceIn(32L, 2000L).toInt()
                                 }
 
                                 val bodyStream = resp.body?.byteStream()
@@ -1664,6 +1728,7 @@ object HighSpeedDownloadEngine {
                                         firstPayloadRead.set(true)
                                         lastActivityMono.set(monoMs())
                                         out.write(buf, 0, n)
+                                        chunkBytesRead += n
                                         bytesWritten += n
                                         val now = monoMs()
                                         val dt = now - lastTickMono
@@ -1687,23 +1752,58 @@ object HighSpeedDownloadEngine {
                                     }
                                 }
                             }
+                        } catch (p: DownloadPausedException) {
+                            throw p
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (io: Throwable) {
+                            if (chunkBytesRead > 0L) {
+                                consecutiveChunkErrors = 0
+                            } else {
+                                consecutiveChunkErrors++
+                            }
+                            if (consecutiveChunkErrors >= 3 || (stalledTimedOut.get() && chunkBytesRead == 0L && consecutiveChunkErrors >= 2)) {
+                                throw PermanentHttpStatusException(
+                                    if (stalledTimedOut.get()) 408 else lastHttpCode,
+                                    io.message ?: "YouTube interrumpió la descarga."
+                                )
+                            }
+                            useQueryRange = !useQueryRange
+                            retryImmediately = true
                         } finally {
                             activeCalls.remove(call)
                         }
 
-                        if (ipv4TrialKey != null && pass == 1 && bytesWritten == 0L) {
-                            continue
-                        }
-                        if (expectedTotal <= 0L || bytesWritten >= expectedTotal) {
+                        fatalPerm?.let { throw it }
+
+                        if (expectedTotal > 0L && bytesWritten >= expectedTotal) {
                             break
                         }
-                        // Socket closed prematurely before full length: continue seamlessly with Range header
-                        delay(200L)
+                        if (sawFull200Stream && (expectedTotal <= 0L || bytesWritten >= expectedTotal)) {
+                            break
+                        }
+                        if (chunkBytesRead > 0L) {
+                            consecutiveChunkErrors = 0
+                            continue
+                        }
+                        if (retryImmediately) {
+                            delay(180L)
+                            continue
+                        }
+                        if (expectedTotal <= 0L) {
+                            break
+                        }
+                        consecutiveChunkErrors++
+                        if (consecutiveChunkErrors >= 3) {
+                            throw PermanentHttpStatusException(lastHttpCode, "YouTube dejó de enviar datos.")
+                        }
+                        useQueryRange = !useQueryRange
+                        delay(180L)
                     }
                     out.flush()
                 }
 
-                if (stalledTimedOut.get()) {
+                if (stalledTimedOut.get() && (expectedTotal <= 0L || bytesWritten < expectedTotal)) {
                     throw PermanentHttpStatusException(408, "YouTube dejó de enviar datos.")
                 }
                 if (expectedTotal > 0L && bytesWritten < expectedTotal) {

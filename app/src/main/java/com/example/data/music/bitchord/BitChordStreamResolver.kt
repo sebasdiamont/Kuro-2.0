@@ -629,6 +629,9 @@ object BitChordStreamResolver {
     private var appContext: Context? = null
 
     @Volatile
+    private var sharedPoGenerator: PoTokenGenerator? = null
+
+    @Volatile
     private var installed = false
     private val installLock = Any()
 
@@ -740,6 +743,7 @@ object BitChordStreamResolver {
                 createMinter = { PoTokenWebView.getNewPoTokenGenerator(app) },
                 available = { runCatching { WebView.getCurrentWebViewPackage() != null }.getOrDefault(true) }
             )
+            sharedPoGenerator = poGen
             InnerTubeXResolver.init(app.filesDir, configStore, poGen.asTokenProvider())
 
             val ytmSession = YtmAccountManager.getInstance(app).getSessionCookies()
@@ -749,6 +753,17 @@ object BitChordStreamResolver {
 
             installed = true
         }
+    }
+
+    suspend fun getSharedPoToken(
+        context: Context,
+        videoId: String,
+        visitorData: String,
+        timeoutMs: Long = 11_000L
+    ): PoTokenResult? {
+        installEarly(context.applicationContext)
+        val gen = sharedPoGenerator ?: return null
+        return gen.getWebClientPoToken(videoId, visitorData, timeoutMs = timeoutMs)
     }
 
     fun getExtractorDownloader(): Downloader = OkHttpDownloader()

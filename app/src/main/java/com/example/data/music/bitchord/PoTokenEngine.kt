@@ -323,14 +323,18 @@ class PoTokenGenerator(
     private var webPoTokenStreamingPot: String? = null
     private var webPoTokenGenerator: PoTokenMinter? = null
 
-    suspend fun getWebClientPoToken(videoId: String, sessionId: String): PoTokenResult? {
+    suspend fun getWebClientPoToken(
+        videoId: String,
+        sessionId: String,
+        timeoutMs: Long = POTOKEN_TIMEOUT_MS
+    ): PoTokenResult? {
         val supported = available()
         if (!supported || webViewBadImpl) {
             BitChordLog.d(tag, "WebView unavailable supported=$supported badImpl=$webViewBadImpl")
             return null
         }
         return try {
-            withTimeout(POTOKEN_TIMEOUT_MS) {
+            withTimeout(timeoutMs) {
                 getWebClientPoToken(videoId, sessionId, forceRecreate = false)
             }
         } catch (e: TimeoutCancellationException) {

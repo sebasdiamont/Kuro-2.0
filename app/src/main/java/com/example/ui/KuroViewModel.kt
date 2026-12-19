@@ -7207,11 +7207,29 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             ) {
                                 throw tier1Err
                             }
-                            // For YouTube, skip retrying another direct URL from the same throttled/expired
-                            // extraction and escalate straight to yt-dlp to avoid stalling at 0 B.
+                            // For YouTube, first grab ONE fresh stream from an alternate client (excluding the failed `c=` client)
+                            // before escalating to the slower Python yt-dlp engine.
                             val isYoutubeDirectFailure = option.id.startsWith("yt_") && option.ytdlpSourceUrl.isNotBlank()
                             val fallbackCandidates = if (isYoutubeDirectFailure) {
-                                emptyList()
+                                val wantedHeight = Regex("""(\d{3,4})p""").find(option.label)
+                                    ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                                _videoDownloaderState.update { st ->
+                                    st.copy(
+                                        speedBytesPerSec = 0L,
+                                        ytdlpPercent = null,
+                                        downloadStatusText = "Cambiando a servidor alternativo de YouTube…"
+                                    )
+                                }
+                                val freshAlt = runCatching {
+                                    YoutubeHybridExtractor.resolveFreshYoutubeFallbackOption(
+                                        context = app,
+                                        cleanUrl = effectivePrimaryYtdlpUrl,
+                                        failedStreamUrl = option.downloadUrl,
+                                        wantedHeight = wantedHeight,
+                                        isAudioOnly = option.isAudioOnly
+                                    )
+                                }.getOrNull()
+                                if (freshAlt != null && freshAlt.downloadUrl != option.downloadUrl) listOf(freshAlt) else emptyList()
                             } else {
                                 com.example.data.web.UniversalVideoExtractorEngine
                                     .planDownloadRecoverySequence(option, video.options)

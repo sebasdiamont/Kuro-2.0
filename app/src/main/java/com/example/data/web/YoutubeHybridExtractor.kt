@@ -85,26 +85,43 @@ object YoutubeHybridExtractor {
             .build()
     }
 
-    private data class YoutubePoBundle(
+    internal data class YoutubePoBundle(
         val visitorData: String,
         val sessionPot: String,
         val videoPot: String
     )
 
-    private suspend fun getOrCreatePoGenerator(context: Context): PoTokenGenerator {
-        sharedPoTokenGenerator?.let { return it }
-        return poGenMutex.withLock {
-            sharedPoTokenGenerator ?: PoTokenGenerator(
-                createMinter = { PoTokenWebView.getNewPoTokenGenerator(context.applicationContext) },
-                available = { runCatching { WebView.getCurrentWebViewPackage() != null }.getOrDefault(true) }
-            ).also { sharedPoTokenGenerator = it }
+    internal fun buildYoutubeExtractorArgs(
+        playerClients: String,
+        poBundle: YoutubePoBundle?
+    ): String? {
+        val parts = ArrayList<String>(4)
+        if (playerClients.isNotBlank()) {
+            parts.add("player_client=$playerClients")
         }
+        if (poBundle != null) {
+            if (poBundle.visitorData.isNotBlank()) {
+                parts.add("visitor_data=${poBundle.visitorData}")
+            }
+            val tokenEntries = ArrayList<String>(3)
+            if (poBundle.videoPot.isNotBlank()) {
+                tokenEntries.add("web.gvs+${poBundle.videoPot}")
+                tokenEntries.add("mweb.gvs+${poBundle.videoPot}")
+            }
+            if (poBundle.sessionPot.isNotBlank()) {
+                tokenEntries.add("web.player+${poBundle.sessionPot}")
+            }
+            if (tokenEntries.isNotEmpty()) {
+                parts.add("po_token=${tokenEntries.joinToString(",")}")
+            }
+        }
+        return if (parts.isEmpty()) null else "youtube:${parts.joinToString(";")}"
     }
 
-    private suspend fun resolvePoTokenAndVisitor(
+    internal suspend fun resolvePoTokenAndVisitor(
         context: Context,
         videoId: String,
-        timeoutMs: Long = 5_500L
+        timeoutMs: Long = 10_500L
     ): YoutubePoBundle? = withTimeoutOrNull(timeoutMs) {
         val visitorData = runCatching {
             BitChordInnertube.ensureVisitorData()
@@ -112,7 +129,12 @@ object YoutubeHybridExtractor {
 
         val poToken = runCatching {
             if (videoId.isBlank()) null
-            else getOrCreatePoGenerator(context).getWebClientPoToken(videoId, visitorData)
+            else BitChordStreamResolver.getSharedPoToken(
+                context = context.applicationContext,
+                videoId = videoId,
+                visitorData = visitorData,
+                timeoutMs = (timeoutMs - 600L).coerceAtLeast(3_500L)
+            )
         }.getOrNull()
 
         YoutubePoBundle(
@@ -241,7 +263,7 @@ object YoutubeHybridExtractor {
         val ytCookies = HiddenWebViewHost.getCookiesForUrl("https://www.youtube.com/")
 
         onStatus("Conectando con YouTube (PO Token + IPv4)…")
-        val poBundle = resolvePoTokenAndVisitor(context, videoId, timeoutMs = 4_800L)
+        val poBundle = resolvePoTokenAndVisitor(context, videoId, timeoutMs = 10_500L)
         val sigTimestamp = runCatching {
             withTimeoutOrNull(2_800L) { BitChordStreamResolver.signatureTimestamp(videoId) }
         }.getOrNull()
@@ -258,6 +280,22 @@ object YoutubeHybridExtractor {
                         "deviceModel" to "Quest 3",
                         "osName" to "Android",
                         "osVersion" to "12L",
+                        "androidSdkVersion" to 32
+                    ),
+                    isNativeAppClient = true
+                )
+            )
+            add(
+                InnertubeClientSpec(
+                    name = "ANDROID_VR",
+                    version = BitChordPlayerClient.ANDROID_VR_LEGACY.clientVersion,
+                    clientHeaderId = "28",
+                    ua = BitChordPlayerClient.ANDROID_VR_LEGACY.userAgent,
+                    extraClientFields = mapOf(
+                        "deviceMake" to "Oculus",
+                        "deviceModel" to "Quest 3",
+                        "osName" to "Android",
+                        "osVersion" to "12",
                         "androidSdkVersion" to 32
                     ),
                     isNativeAppClient = true
@@ -302,7 +340,7 @@ object YoutubeHybridExtractor {
                     isNativeAppClient = false
                 )
             )
-            if (!poBundle?.sessionPot.isNullOrBlank()) {
+            if (!poBundle?.videoPot.isNullOrBlank()) {
                 add(
                     InnertubeClientSpec(
                         name = "WEB",
@@ -348,7 +386,7 @@ object YoutubeHybridExtractor {
                         streamReferer = clientReferer,
                         userAgent = spec.ua,
                         cookies = clientCookies,
-                        poToken = if (spec.isNativeAppClient) null else poBundle?.sessionPot
+                        poToken = if (spec.isNativeAppClient) null else poBundle?.videoPot?.takeIf { it.isNotBlank() }
                     )
                     if (reason != null) capturedDiag.compareAndSet(null, reason)
                     if (resolved != null && hasReachableMediaOption(resolved) && passesYoutubeMidStreamCheck(resolved)) {
@@ -405,7 +443,7 @@ object YoutubeHybridExtractor {
                         streamReferer = "https://www.youtube.com/",
                         userAgent = DESKTOP_UA,
                         cookies = ytCookies,
-                        poToken = poBundle?.sessionPot
+                        poToken = poBundle?.videoPot?.takeIf { it.isNotBlank() }
                     )
                     if (resolved != null && hasReachableMediaOption(resolved) && passesYoutubeMidStreamCheck(resolved)) {
                         return resolved to null
@@ -632,10 +670,11 @@ object YoutubeHybridExtractor {
     ): ResolvedVideoSource? {
         if (!ensureYtdlpInitialized(context)) return null
         val attempts = buildList {
-            add(Triple("android_vr,tv,web_safari,mweb", false, false))
+            add(Triple("android_vr,mweb,web_safari", false, false))
+            add(Triple("mweb,web_safari,tv", false, false))
             add(Triple("", false, true))
             if (ytCookies.isNotBlank()) {
-                add(Triple("tv_simply,web_safari,web", true, false))
+                add(Triple("web_safari,mweb,tv", true, false))
             }
         }
         for ((idx, spec) in attempts.withIndex()) {
@@ -654,19 +693,14 @@ object YoutubeHybridExtractor {
                     addOption("--no-warnings")
                     addOption("--no-update")
                     addOption("--force-ipv4")
-                    addOption("--socket-timeout", "8")
-                    if (playerClients.isNotBlank()) {
-                        addOption("--extractor-args", "youtube:player_client=$playerClients")
-                    }
-                    if (poBundle != null && poBundle.visitorData.isNotBlank()) {
-                        addOption("--extractor-args", "youtube:visitor_data=${poBundle.visitorData}")
-                    }
-                    if (poBundle != null && poBundle.sessionPot.isNotBlank()) {
-                        addOption("--extractor-args", "youtube:po_token=web.gvs+${poBundle.sessionPot}")
+                    addOption("--socket-timeout", "10")
+                    val extArgs = buildYoutubeExtractorArgs(playerClients, poBundle)
+                    if (!extArgs.isNullOrBlank()) {
+                        addOption("--extractor-args", extArgs)
                     }
                     if (cookieFile != null) addOption("--cookies", cookieFile.absolutePath)
                 }
-                val root = executeKillableYtdlpJson(req, timeoutMs = 15_000L)
+                val root = executeKillableYtdlpJson(req, timeoutMs = 22_000L)
                 if (root != null) {
                     val mapped = mapYtdlpDumpJsonToResolved(
                         root = root,
@@ -1213,7 +1247,7 @@ object YoutubeHybridExtractor {
         val youtubeVideoId = if (isYoutube) OnlineVideoDownloaderService.extractYoutubeVideoId(videoUrl).orEmpty() else ""
         val ytPoBundle = if (isYoutube && youtubeVideoId.isNotBlank()) {
             onProgress(YtdlpProgressUpdate(percent = null, stageText = "Generando token de sesión YouTube…"))
-            resolvePoTokenAndVisitor(context, youtubeVideoId, timeoutMs = 4_800L)
+            resolvePoTokenAndVisitor(context, youtubeVideoId, timeoutMs = 10_000L)
         } else null
         val platformLabel = DynamicWebSearchVideoDownloader.recognizePlatform(videoUrl).label
         val cookieDomain = UniversalVideoExtractorEngine.cookieDomainForUrl(videoUrl)
@@ -1253,12 +1287,12 @@ object YoutubeHybridExtractor {
         val universalFinalFormat = if (isAudioOnly) relaxedFormat else "best[ext=mp4]/best"
         val attempts = if (isYoutube) {
             buildList {
-                add(YtdlpAttempt("android_vr,tv,web_safari,mweb", useCookies = false, primaryFormat, clearCache = false, tryNightlyUpdateFirst = false))
-                add(YtdlpAttempt("", useCookies = false, primaryFormat, clearCache = true, tryNightlyUpdateFirst = true))
-                add(YtdlpAttempt("ios,mweb,android_vr", useCookies = false, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = false))
-                add(YtdlpAttempt("android_vr,ios,mweb", useCookies = false, universalFinalFormat, clearCache = true, tryNightlyUpdateFirst = false))
+                add(YtdlpAttempt("android_vr,mweb,web_safari", useCookies = false, primaryFormat, clearCache = false, tryNightlyUpdateFirst = false, httpChunkSize = null))
+                add(YtdlpAttempt("mweb,web_safari,tv", useCookies = false, relaxedFormat, clearCache = false, tryNightlyUpdateFirst = false, httpChunkSize = "2M"))
+                add(YtdlpAttempt("", useCookies = false, primaryFormat, clearCache = true, tryNightlyUpdateFirst = true, httpChunkSize = "2M"))
+                add(YtdlpAttempt("ios,android_vr,mweb", useCookies = false, universalFinalFormat, clearCache = true, tryNightlyUpdateFirst = false, httpChunkSize = "1M"))
                 if (siteCookies.isNotBlank()) {
-                    add(YtdlpAttempt("tv_simply,web_safari,web", useCookies = true, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = false))
+                    add(YtdlpAttempt("web_safari,mweb,tv", useCookies = true, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = false, httpChunkSize = "2M"))
                 }
             }
         } else {
@@ -1306,8 +1340,9 @@ object YoutubeHybridExtractor {
                     val lastProgressMono = AtomicLong(System.nanoTime())
                     val sawRealProgress = AtomicBoolean(false)
                     val stalledReason = java.util.concurrent.atomic.AtomicReference<String?>(null)
-                    val initialNoProgressTimeoutMs = if (isYoutube) 12_000L else 22_000L
-                    val midDownloadStallTimeoutMs = if (isYoutube) 15_000L else 36_000L
+                    val initialNoProgressTimeoutMs = if (isYoutube) 28_000L else 24_000L
+                    val midDownloadStallTimeoutMs = if (isYoutube) 22_000L else 36_000L
+                    val attemptStartedMono = System.nanoTime()
                     withContext(Dispatchers.IO) {
                         val req = YoutubeDLRequest(videoUrl).apply {
                             addOption("--no-playlist")
@@ -1319,25 +1354,25 @@ object YoutubeHybridExtractor {
                             addOption("--geo-bypass")
                             addOption("--newline")
                             addOption("--force-ipv4")
-                            addOption("--socket-timeout", "8")
-                            // Stream continuously for YouTube (no --http-chunk-size to avoid chunk-2 HTTP 403 cutoffs)
+                            addOption("--socket-timeout", "10")
+                            addOption("--extractor-retries", "2")
                             addOption("--concurrent-fragments", if (isYoutube) "1" else if (idx == 0) "2" else "1")
-                            addOption("--retries", "2")
-                            addOption("--fragment-retries", "2")
+                            addOption("--retries", "3")
+                            addOption("--fragment-retries", "3")
                             addOption("--buffer-size", "16k")
+                            if (!attempt.httpChunkSize.isNullOrBlank()) {
+                                addOption("--http-chunk-size", attempt.httpChunkSize)
+                            }
                             if (attempt.clearCache) {
                                 addOption("--rm-cache-dir")
                             }
-                            if (attempt.playerClients.isNotBlank()) {
+                            if (isYoutube) {
+                                val extArgs = buildYoutubeExtractorArgs(attempt.playerClients, ytPoBundle)
+                                if (!extArgs.isNullOrBlank()) {
+                                    addOption("--extractor-args", extArgs)
+                                }
+                            } else if (attempt.playerClients.isNotBlank()) {
                                 addOption("--extractor-args", "youtube:player_client=${attempt.playerClients}")
-                            }
-                            if (isYoutube && ytPoBundle != null) {
-                                if (ytPoBundle.visitorData.isNotBlank()) {
-                                    addOption("--extractor-args", "youtube:visitor_data=${ytPoBundle.visitorData}")
-                                }
-                                if (ytPoBundle.sessionPot.isNotBlank()) {
-                                    addOption("--extractor-args", "youtube:po_token=web.gvs+${ytPoBundle.sessionPot}")
-                                }
                             }
                             if (!isYoutube) {
                                 addOption("--user-agent", DESKTOP_UA)
@@ -1358,6 +1393,7 @@ object YoutubeHybridExtractor {
                             addOption("-o", outTemplate)
                         }
 
+                        var lastHeartbeatSec = 0L
                         val watchCancel = Thread {
                             while (!Thread.currentThread().isInterrupted) {
                                 if (isCancelled()) {
@@ -1367,12 +1403,22 @@ object YoutubeHybridExtractor {
                                 val nowNano = System.nanoTime()
                                 val silenceMs = (nowNano - lastCallbackMono.get()) / 1_000_000L
                                 val noProgressMs = (nowNano - lastProgressMono.get()) / 1_000_000L
+                                val elapsedSec = (nowNano - attemptStartedMono) / 1_000_000_000L
+                                if (!sawRealProgress.get() && silenceMs >= 1_800L && elapsedSec > lastHeartbeatSec && elapsedSec >= 2L) {
+                                    lastHeartbeatSec = elapsedSec
+                                    onProgress(
+                                        YtdlpProgressUpdate(
+                                            percent = null,
+                                            stageText = if (idx == 0) "Preparando motor $platformLabel (${elapsedSec}s)…" else "Probando ruta alternativa ${idx + 1} (${elapsedSec}s)…"
+                                        )
+                                    )
+                                }
                                 if (!sawRealProgress.get() && noProgressMs > initialNoProgressTimeoutMs) {
                                     stalledReason.compareAndSet(null, "Sin progreso inicial en yt-dlp (timeout ${initialNoProgressTimeoutMs / 1000L}s)")
                                     runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
                                     break
                                 }
-                                if (sawRealProgress.get() && (noProgressMs > midDownloadStallTimeoutMs || silenceMs > 25_000L)) {
+                                if (sawRealProgress.get() && (noProgressMs > midDownloadStallTimeoutMs || silenceMs > 28_000L)) {
                                     stalledReason.compareAndSet(null, "La descarga dejó de avanzar en yt-dlp")
                                     runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
                                     break
@@ -1742,7 +1788,8 @@ object YoutubeHybridExtractor {
         val useCookies: Boolean,
         val formatExpr: String,
         val clearCache: Boolean,
-        val tryNightlyUpdateFirst: Boolean
+        val tryNightlyUpdateFirst: Boolean,
+        val httpChunkSize: String? = null
     )
 
     private data class InnertubeClientSpec(

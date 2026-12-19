@@ -488,6 +488,11 @@ object UniversalVideoExtractorEngine {
             }
         }
 
+        val ytPoBundle = if (isYoutube) {
+            val vid = OnlineVideoDownloaderService.extractYoutubeVideoId(cleanUrl).orEmpty()
+            if (vid.isNotBlank()) YoutubeHybridExtractor.resolvePoTokenAndVisitor(context, vid, timeoutMs = 8_000L) else null
+        } else null
+
         for (strategy in strategies) {
             if (strategy.refreshBinaryFirst) {
                 onStatus("Actualizando motor universal ($platform)…")
@@ -497,7 +502,7 @@ object UniversalVideoExtractorEngine {
                 writeNetscapeCookiesTemp(context, cookies, cookieDomain)
             } else null
             try {
-                val info: VideoInfo? = withTimeoutOrNull(22_000L) {
+                val info: VideoInfo? = withTimeoutOrNull(25_000L) {
                     withContext(Dispatchers.IO) {
                         val req = YoutubeDLRequest(cleanUrl).apply {
                             addOption("--no-playlist")
@@ -506,7 +511,15 @@ object UniversalVideoExtractorEngine {
                             addOption("--force-ipv4")
                             addOption("--socket-timeout", "10")
                             addOption("--geo-bypass")
-                            if (!strategy.extraYoutubeClients.isNullOrBlank()) {
+                            if (isYoutube) {
+                                val extArgs = YoutubeHybridExtractor.buildYoutubeExtractorArgs(
+                                    strategy.extraYoutubeClients.orEmpty(),
+                                    ytPoBundle
+                                )
+                                if (!extArgs.isNullOrBlank()) {
+                                    addOption("--extractor-args", extArgs)
+                                }
+                            } else if (!strategy.extraYoutubeClients.isNullOrBlank()) {
                                 addOption("--extractor-args", "youtube:player_client=${strategy.extraYoutubeClients}")
                             }
                             if (cookieFile != null) {

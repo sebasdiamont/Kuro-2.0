@@ -119,6 +119,94 @@ object WebMangaCreator {
     private val viewerFailCache = ConcurrentHashMap<String, Long>()
     private val hostSemaphores = ConcurrentHashMap<String, java.util.concurrent.Semaphore>()
 
+    private data class GalleryCdnPattern(
+        val origin: String,
+        val dirPrefix: String,
+        val ext: String
+    )
+    private val predictableGalleryPatternCache = ConcurrentHashMap<String, GalleryCdnPattern>()
+
+    private val threeHentaiPathRe = Regex("""^(/(?:d|data)(?:/\d+|\d+))/(\d+)(t?)\.(jpe?g|png|webp|avif)$""", RegexOption.IGNORE_CASE)
+    private val nHentaiPathRe = Regex("""^(/galleries/\d+)/(\d+)(t?)\.(jpe?g|png|webp|avif)$""", RegexOption.IGNORE_CASE)
+
+    private fun extractGalleryCacheKey(urlStr: String): String? {
+        return runCatching {
+            val u = URL(urlStr)
+            val host = u.host.orEmpty().lowercase()
+            val path = u.path.orEmpty()
+            when {
+                host.contains("3hentai.net") -> {
+                    val m = threeHentaiPathRe.find(path) ?: return@runCatching null
+                    val idDigits = m.groupValues[1].replace(Regex("""^/(?:data|d)/?""", RegexOption.IGNORE_CASE), "")
+                    if (idDigits.isNotBlank()) "3h:$idDigits" else null
+                }
+                host.contains("nhentai.net") -> {
+                    val m = nHentaiPathRe.find(path) ?: return@runCatching null
+                    val idDigits = m.groupValues[1].substringAfterLast('/')
+                    if (idDigits.isNotBlank()) "nh:$idDigits" else null
+                }
+                else -> null
+            }
+        }.getOrNull()
+    }
+
+    private fun recordPredictableGalleryPattern(urlStr: String) {
+        runCatching {
+            val u = URL(urlStr)
+            val host = u.host.orEmpty().lowercase()
+            if (Regex("""^t\d*\.""").containsMatchIn(host)) return@runCatching
+            val path = u.path.orEmpty()
+            val origin = "${u.protocol}://${u.authority}"
+            when {
+                host.contains("3hentai.net") -> {
+                    val m = threeHentaiPathRe.find(path) ?: return@runCatching
+                    if (m.groupValues[3].isNotEmpty()) return@runCatching // never cache thumb suffix
+                    val dirPrefix = m.groupValues[1]
+                    val idDigits = dirPrefix.replace(Regex("""^/(?:data|d)/?""", RegexOption.IGNORE_CASE), "")
+                    val ext = m.groupValues[4].lowercase()
+                    if (idDigits.isNotBlank()) {
+                        predictableGalleryPatternCache["3h:$idDigits"] = GalleryCdnPattern(origin, dirPrefix, ext)
+                    }
+                }
+                host.contains("nhentai.net") -> {
+                    val m = nHentaiPathRe.find(path) ?: return@runCatching
+                    if (m.groupValues[3].isNotEmpty()) return@runCatching
+                    val dirPrefix = m.groupValues[1]
+                    val idDigits = dirPrefix.substringAfterLast('/')
+                    val ext = m.groupValues[4].lowercase()
+                    if (idDigits.isNotBlank()) {
+                        predictableGalleryPatternCache["nh:$idDigits"] = GalleryCdnPattern(origin, dirPrefix, ext)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun predictGalleryCachedUrl(urlStr: String): String? {
+        return runCatching {
+            val u = URL(urlStr)
+            val host = u.host.orEmpty().lowercase()
+            val path = u.path.orEmpty()
+            when {
+                host.contains("3hentai.net") -> {
+                    val m = threeHentaiPathRe.find(path) ?: return@runCatching null
+                    val idDigits = m.groupValues[1].replace(Regex("""^/(?:data|d)/?""", RegexOption.IGNORE_CASE), "")
+                    val pattern = predictableGalleryPatternCache["3h:$idDigits"] ?: return@runCatching null
+                    val pageNum = m.groupValues[2]
+                    "${pattern.origin}${pattern.dirPrefix}/$pageNum.${pattern.ext}"
+                }
+                host.contains("nhentai.net") -> {
+                    val m = nHentaiPathRe.find(path) ?: return@runCatching null
+                    val idDigits = m.groupValues[1].substringAfterLast('/')
+                    val pattern = predictableGalleryPatternCache["nh:$idDigits"] ?: return@runCatching null
+                    val pageNum = m.groupValues[2]
+                    "${pattern.origin}${pattern.dirPrefix}/$pageNum.${pattern.ext}"
+                }
+                else -> null
+            }
+        }.getOrNull()
+    }
+
     private fun executeCallInterruptibly(
         client: OkHttpClient,
         request: Request,
@@ -2806,22 +2894,30 @@ object WebMangaCreator {
             addSpec(baseImageUrl, referer, isUpgrade = true)
         }
 
+        // 0a. Learned predictable gallery CDN pattern (e.g. 3hentai/nhentai) -> hits full-res on request #1
+        if (isPredictableGalleryHost) {
+            predictGalleryCachedUrl(baseHighResUrl ?: baseImageUrl)?.let { cachedWin ->
+                addSpec(cachedWin, referer, isUpgrade = true, isSpeculative = false)
+            }
+        }
+
         // 0b. Learned cross-page transforms from OriginalQualityOracle (highest priority for unknown sites!)
         if (!baseImageUrl.startsWith("file:", true) && !baseImageUrl.startsWith("data:", true)) {
             if (!baseHighResUrl.isNullOrBlank()) {
                 OriginalQualityOracle.predictCandidates(baseHighResUrl).forEach { learned ->
-                    addSpec(learned, referer, isUpgrade = true, isSpeculative = false)
+                    addSpec(learned, referer, isUpgrade = true, isSpeculative = isPredictableGalleryHost)
                 }
             }
             OriginalQualityOracle.predictCandidates(baseImageUrl).forEach { learned ->
-                addSpec(learned, referer, isUpgrade = true, isSpeculative = false)
+                addSpec(learned, referer, isUpgrade = true, isSpeculative = isPredictableGalleryHost)
             }
         }
 
         // 1. Explicit high-res URL from DOM (data-full, data-original, srcset max, <a href="...jpg">)
         if (!baseHighResUrl.isNullOrBlank()) {
             addSpec(baseHighResUrl, referer, isUpgrade = true)
-            if (!skipSpeculativeForHost || WebPageImageScanner.isLikelyThumbnailUrl(baseHighResUrl) || isPredictableGalleryHost || forceCheckAllCandidates) {
+            val baseHighIsThumb = WebPageImageScanner.isLikelyThumbnailUrl(baseHighResUrl) || OriginalQualityOracle.isThumbSubdomainUrl(baseHighResUrl)
+            if (!skipSpeculativeForHost || baseHighIsThumb || isPredictableGalleryHost || forceCheckAllCandidates) {
                 deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = forceCheckAllCandidates).forEach {
                     addSpec(it, referer, isUpgrade = true, isSpeculative = !forceCheckAllCandidates)
                 }
@@ -2834,8 +2930,9 @@ object WebMangaCreator {
         }
 
         // 3. Deterministic CDN unwrap candidates directly from the base image URL
-        derivedBaseCandidates.forEach { derived ->
-            addSpec(derived, referer, isUpgrade = true, isSpeculative = !(isExplicitProxy || isPredictableGalleryHost || forceCheckAllCandidates))
+        derivedBaseCandidates.forEachIndexed { idx, derived ->
+            val keepNonSpeculative = forceCheckAllCandidates || isExplicitProxy || (isPredictableGalleryHost && idx == 0)
+            addSpec(derived, referer, isUpgrade = true, isSpeculative = !keepNonSpeculative)
         }
 
         // 4. Explicit DOM/srcset/picture/container candidates (non-thumbnails before thumbnails)
@@ -2985,6 +3082,12 @@ object WebMangaCreator {
                 !WebPageImageScanner.isLikelyThumbnailUrl(currentBest.urlUsed) &&
                 !OriginalQualityOracle.isThumbSubdomainUrl(currentBest.urlUsed) &&
                 currentMaxDim >= minPreferredLongestSide
+            val isVerifiedPredictableOriginal = isPredictableGalleryHost &&
+                currentBest != null &&
+                !currentBest.isThumbnailWarning &&
+                !WebPageImageScanner.isLikelyThumbnailUrl(currentBest.urlUsed) &&
+                !OriginalQualityOracle.isThumbSubdomainUrl(currentBest.urlUsed) &&
+                currentMaxDim >= 600
             val remainingNonSpeculativeUpgrades = (i + 1 until candidatesToTest.size).any { idx ->
                 val rem = candidatesToTest[idx]
                 rem.isUpgrade && !rem.isSpeculativeDerived && rem.url !in cacheEvaluatedUrls
@@ -2994,7 +3097,7 @@ object WebMangaCreator {
                     val rem = candidatesToTest[idx]
                     rem.isUpgrade && rem.url !in cacheEvaluatedUrls
                 }
-            if (!forceCheckAllCandidates && isFullQualityHit && currentIsVerifiedOriginal && !remainingNonSpeculativeUpgrades && !remainingHighPotentialUpgrades) {
+            if (!forceCheckAllCandidates && (isVerifiedPredictableOriginal || (isFullQualityHit && currentIsVerifiedOriginal && !remainingNonSpeculativeUpgrades && !remainingHighPotentialUpgrades))) {
                 break
             }
         }
@@ -3039,13 +3142,17 @@ object WebMangaCreator {
 
         val finalBest = bestPayload
         return if (finalBest != null) {
-            // Teach OriginalQualityOracle whenever we upgraded from a lower-res base URL to a verified winner
             if (!finalBest.isThumbnailWarning &&
-                !finalBest.urlUsed.equals(baseImageUrl, ignoreCase = true) &&
                 !WebPageImageScanner.isLikelyThumbnailUrl(finalBest.urlUsed) &&
                 !OriginalQualityOracle.isThumbSubdomainUrl(finalBest.urlUsed)
             ) {
-                OriginalQualityOracle.recordVerifiedPair(baseImageUrl, finalBest.urlUsed)
+                if (isPredictableGalleryHost) {
+                    recordPredictableGalleryPattern(finalBest.urlUsed)
+                }
+                // Teach OriginalQualityOracle whenever we upgraded from a lower-res base URL to a verified winner
+                if (!finalBest.urlUsed.equals(baseImageUrl, ignoreCase = true)) {
+                    OriginalQualityOracle.recordVerifiedPair(baseImageUrl, finalBest.urlUsed)
+                }
             }
             if (finalBest.isThumbnailWarning) {
                 KuroDiagnostics.record(
@@ -3121,17 +3228,24 @@ object WebMangaCreator {
 
             // 0a. 3hentai: cdn.3hentai.net/d/{id}/{page}t.{ext}, t.3hentai.net/d{id}/{page}t.{ext} -> cdn.3hentai.net/data/{id}/{page}.{ext}
             if (host.contains("3hentai.net")) {
-                val match = Regex("""^(/(?:d|data)(?:/\d+|\d+))/(\d+)(t?)\.(jpe?g|png|webp|avif)$""", RegexOption.IGNORE_CASE).find(path)
+                val match = threeHentaiPathRe.find(path)
                 if (match != null) {
                     val rawDir = match.groupValues[1]
                     val pageNum = match.groupValues[2]
                     val hasT = match.groupValues[3].isNotEmpty()
                     val origExt = match.groupValues[4].lowercase()
                     val isThumbHost = Regex("""^t\d*\.""").containsMatchIn(host)
+                    val idDigits = rawDir.replace(Regex("""^/(?:data|d)/?""", RegexOption.IGNORE_CASE), "")
+                    predictableGalleryPatternCache["3h:$idDigits"]?.let { pat ->
+                        out.add("${pat.origin}${pat.dirPrefix}/$pageNum.${pat.ext}")
+                    }
                     if (hasT || isThumbHost || rawDir.startsWith("/d", ignoreCase = true) || includeSpeculative) {
                         val cdnOrigin = if (isThumbHost) "${u.protocol}://cdn.3hentai.net" else origin
                         val dataDir = rawDir.replace(Regex("""^/d(/|\d)""", RegexOption.IGNORE_CASE), "/data$1")
                         val dDir = rawDir.replace(Regex("""^/data(/|\d)""", RegexOption.IGNORE_CASE), "/d$1")
+                        if (!hasT && !isThumbHost) {
+                            out.add("$origin$rawDir/$pageNum.$origExt")
+                        }
                         out.add("$cdnOrigin$dataDir/$pageNum.$origExt")
                         out.add("$cdnOrigin$dDir/$pageNum.$origExt")
                         out.add("$cdnOrigin$dataDir/$pageNum.jpg")
@@ -3151,11 +3265,15 @@ object WebMangaCreator {
             // 0b. nhentai: t[0-9]?.nhentai.net/galleries/{id}/{page}t.{ext} -> i[0-9]?.nhentai.net/galleries/{id}/{page}.{ext}
             if (host.contains("nhentai.net") && path.contains("/galleries/")) {
                 val targetHost = if (host.startsWith("t")) "i" + host.substring(1) else "i.nhentai.net"
-                val match = Regex("""/(\d+)t\.(jpe?g|png|webp|avif)$""", RegexOption.IGNORE_CASE).find(path)
+                val match = nHentaiPathRe.find(path)
                 if (match != null) {
-                    val pageNum = match.groupValues[1]
-                    val origExt = match.groupValues[2].lowercase()
-                    val basePath = path.substringBeforeLast('/')
+                    val basePath = match.groupValues[1]
+                    val pageNum = match.groupValues[2]
+                    val origExt = match.groupValues[4].lowercase()
+                    val idDigits = basePath.substringAfterLast('/')
+                    predictableGalleryPatternCache["nh:$idDigits"]?.let { pat ->
+                        out.add("${pat.origin}${pat.dirPrefix}/$pageNum.${pat.ext}")
+                    }
                     out.add("https://$targetHost$basePath/$pageNum.$origExt")
                     if (origExt != "png") out.add("https://$targetHost$basePath/$pageNum.png")
                     if (origExt != "webp") out.add("https://$targetHost$basePath/$pageNum.webp")
@@ -3402,8 +3520,8 @@ object WebMangaCreator {
             if (cause != null) activeCalls.toList().forEach { runCatching { it.cancel() } }
         }
 
-        val workerCount = (if (context != null) AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context) else 12)
-            .coerceIn(8, 24)
+        val workerCount = (if (context != null) AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context) else 16)
+            .coerceIn(12, 36)
             .coerceAtMost(total)
         val channel = Channel<Pair<String, List<String>>>(Channel.UNLIMITED)
         cleanItems.forEach { channel.trySend(it) }
@@ -3472,7 +3590,13 @@ object WebMangaCreator {
                     launch(Dispatchers.IO) {
                         for ((itemId, candList) in channel) {
                             coroutineContext.ensureActive()
-                            for (candUrl in candList.take(8)) {
+                            val preferredCached = candList.firstNotNullOfOrNull { predictGalleryCachedUrl(it) }
+                            val orderedCands = if (!preferredCached.isNullOrBlank()) {
+                                (listOf(preferredCached) + candList).distinct()
+                            } else {
+                                candList
+                            }
+                            for (candUrl in orderedCands.take(8)) {
                                 if (isCancelled()) break
                                 val hit = runCatching {
                                     var tries = 0
@@ -3509,6 +3633,7 @@ object WebMangaCreator {
                                     resolved
                                 }.getOrNull()
                                 if (!hit.isNullOrBlank()) {
+                                    recordPredictableGalleryPattern(hit)
                                     results[itemId] = hit
                                     break
                                 }
