@@ -7009,6 +7009,66 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     val audioHeaders = targetOption.auxiliaryAudioHeaders.ifEmpty { targetOption.headers }
                     val isYoutubeOpt = targetOption.id.startsWith("yt_")
                     val dashMaxParallel = if (isYoutubeOpt) 1 else HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS
+                    val ytSourceForRefresh = targetOption.ytdlpSourceUrl.ifBlank { video.sourcePageUrl }
+                    val wantedHeight = Regex("""(\d{3,4})p""").find(targetOption.label)
+                        ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    val failedVideoUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+                    val failedAudioUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+                    val videoItag = targetOption.downloadUrl.substringAfter("itag=", "").substringBefore('&')
+                        .takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+                    val audioItag = targetOption.auxiliaryAudioUrl.substringAfter("itag=", "").substringBefore('&')
+                        .takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+                    val videoClen = targetOption.downloadUrl.substringAfter("clen=", "").substringBefore('&')
+                        .toLongOrNull() ?: initialVTotal
+                    val audioClen = targetOption.auxiliaryAudioUrl.substringAfter("clen=", "").substringBefore('&')
+                        .toLongOrNull() ?: targetOption.auxiliaryAudioSizeBytes
+
+                    val videoRefreshHook: (suspend (String, Long, Int) -> HighSpeedDownloadEngine.RefreshedStreamUrl?)? =
+                        if (isYoutubeOpt && ytSourceForRefresh.startsWith("http")) {
+                            { failedUrl, offset, _ ->
+                                failedVideoUrls.add(failedUrl)
+                                _videoDownloaderState.update { st ->
+                                    st.copy(
+                                        speedBytesPerSec = 0L,
+                                        downloadStatusText = "Renovando enlace de YouTube (${(vDone.get() + aDone.get()) / (1024L * 1024L)} MB)…"
+                                    )
+                                }
+                                YoutubeHybridExtractor.resolveFreshYoutubeStreamUrl(
+                                    context = app,
+                                    cleanUrl = ytSourceForRefresh,
+                                    failedUrls = failedVideoUrls.toSet(),
+                                    targetItag = videoItag,
+                                    expectedClen = videoClen,
+                                    wantedHeight = wantedHeight,
+                                    isAudioTrack = false,
+                                    byteOffset = offset
+                                )
+                            }
+                        } else null
+
+                    val audioRefreshHook: (suspend (String, Long, Int) -> HighSpeedDownloadEngine.RefreshedStreamUrl?)? =
+                        if (isYoutubeOpt && ytSourceForRefresh.startsWith("http")) {
+                            { failedUrl, offset, _ ->
+                                failedAudioUrls.add(failedUrl)
+                                _videoDownloaderState.update { st ->
+                                    st.copy(
+                                        speedBytesPerSec = 0L,
+                                        downloadStatusText = "Renovando pista de audio (${(vDone.get() + aDone.get()) / (1024L * 1024L)} MB)…"
+                                    )
+                                }
+                                YoutubeHybridExtractor.resolveFreshYoutubeStreamUrl(
+                                    context = app,
+                                    cleanUrl = ytSourceForRefresh,
+                                    failedUrls = failedAudioUrls.toSet(),
+                                    targetItag = audioItag,
+                                    expectedClen = audioClen,
+                                    wantedHeight = wantedHeight,
+                                    isAudioTrack = true,
+                                    byteOffset = offset
+                                )
+                            }
+                        } else null
+
                     coroutineScope {
                         val videoDeferred = async {
                             HighSpeedDownloadEngine.downloadToFileFast(
@@ -7023,6 +7083,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                 isPaused = { false },
                                 allowResumeFromPart = false,
                                 validateMediaPayload = false,
+                                onRefreshStreamUrl = videoRefreshHook,
                                 onProgress = { snap ->
                                     vDone.set(snap.downloadedBytes)
                                     if (snap.totalBytes > 0L) vTotal.set(snap.totalBytes)
@@ -7045,6 +7106,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                 isPaused = { false },
                                 allowResumeFromPart = false,
                                 validateMediaPayload = false,
+                                onRefreshStreamUrl = audioRefreshHook,
                                 onProgress = { snap ->
                                     aDone.set(snap.downloadedBytes)
                                     if (snap.totalBytes > 0L) aTotal.set(snap.totalBytes)
@@ -7160,7 +7222,38 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         onProgress = onFastProgress
                     )
                 } else {
-                    val singleMaxParallel = if (targetOption.id.startsWith("yt_")) 1 else HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS
+                    val isYoutubeSingle = targetOption.id.startsWith("yt_")
+                    val singleMaxParallel = if (isYoutubeSingle) 1 else HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS
+                    val ytSingleSrc = targetOption.ytdlpSourceUrl.ifBlank { video.sourcePageUrl }
+                    val failedSingleUrls = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+                    val singleItag = targetOption.downloadUrl.substringAfter("itag=", "").substringBefore('&')
+                        .takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+                    val singleClen = targetOption.downloadUrl.substringAfter("clen=", "").substringBefore('&')
+                        .toLongOrNull() ?: targetOption.fileSizeBytes
+                    val singleHeight = Regex("""(\d{3,4})p""").find(targetOption.label)
+                        ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    val singleRefreshHook: (suspend (String, Long, Int) -> HighSpeedDownloadEngine.RefreshedStreamUrl?)? =
+                        if (isYoutubeSingle && ytSingleSrc.startsWith("http")) {
+                            { failedUrl, offset, _ ->
+                                failedSingleUrls.add(failedUrl)
+                                _videoDownloaderState.update { st ->
+                                    st.copy(
+                                        speedBytesPerSec = 0L,
+                                        downloadStatusText = "Renovando enlace de YouTube (${offset / (1024L * 1024L)} MB)…"
+                                    )
+                                }
+                                YoutubeHybridExtractor.resolveFreshYoutubeStreamUrl(
+                                    context = app,
+                                    cleanUrl = ytSingleSrc,
+                                    failedUrls = failedSingleUrls.toSet(),
+                                    targetItag = singleItag,
+                                    expectedClen = singleClen,
+                                    wantedHeight = singleHeight,
+                                    isAudioTrack = targetOption.isAudioOnly,
+                                    byteOffset = offset
+                                )
+                            }
+                        } else null
                     HighSpeedDownloadEngine.downloadToFileFast(
                         urlStr = targetOption.downloadUrl,
                         destFile = stageFile,
@@ -7173,6 +7266,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         isPaused = { videoDownloadPaused },
                         allowResumeFromPart = true,
                         validateMediaPayload = !targetOption.isAudioOnly,
+                        onRefreshStreamUrl = singleRefreshHook,
                         onProgress = onFastProgress
                     )
                 }

@@ -3929,6 +3929,29 @@ object WebSeriesCrawler {
                                 } catch (e) {}
                                 return null;
                               }
+                              function tryXhrMode(targetUrl, withCreds) {
+                                return new Promise(function(resolve) {
+                                  try {
+                                    var xhr = new XMLHttpRequest();
+                                    xhr.open('GET', targetUrl, true);
+                                    xhr.responseType = 'blob';
+                                    xhr.withCredentials = !!withCreds;
+                                    xhr.timeout = 9500;
+                                    xhr.onload = function() {
+                                      if (xhr.status >= 200 && xhr.status < 300 && xhr.response && xhr.response.size > 32) {
+                                        var ct = (xhr.getResponseHeader('content-type') || '').toLowerCase();
+                                        if (ct.indexOf('text/html') !== -1) { resolve(null); return; }
+                                        blobToBase64(xhr.response).then(resolve).catch(function() { resolve(null); });
+                                      } else {
+                                        resolve(null);
+                                      }
+                                    };
+                                    xhr.onerror = function() { resolve(null); };
+                                    xhr.ontimeout = function() { resolve(null); };
+                                    xhr.send();
+                                  } catch (xe) { resolve(null); }
+                                });
+                              }
                               async function fetchOne(targetUrl, allowCanvasFallback) {
                                 var r1 = await tryFetchMode(targetUrl, { credentials: 'include', mode: 'cors' });
                                 if (r1) return r1;
@@ -3936,6 +3959,10 @@ object WebSeriesCrawler {
                                 if (r2) return r2;
                                 var r3 = await tryFetchMode(targetUrl, { credentials: 'omit', mode: 'cors', referrerPolicy: 'no-referrer' });
                                 if (r3) return r3;
+                                var r4 = await tryXhrMode(targetUrl, true);
+                                if (r4) return r4;
+                                var r5 = await tryXhrMode(targetUrl, false);
+                                if (r5) return r5;
                                 if (!allowCanvasFallback) return null;
                                 return await new Promise(function(resolve) {
                                   try {
@@ -4122,6 +4149,378 @@ object WebSeriesCrawler {
                 queueState.active = false
             }
         }
+    }
+
+    private class SameOriginBatchBridge(
+        private val onItem: (index: Int, urlUsed: String, mime: String, base64Data: String, error: String) -> Unit,
+        private val onComplete: () -> Unit
+    ) {
+        @JavascriptInterface
+        fun onImageData(index: Int, urlUsed: String, mimeType: String, base64Data: String, error: String) {
+            onItem(index, urlUsed, mimeType, base64Data, error)
+        }
+
+        @JavascriptInterface
+        fun onBatchFinished() {
+            onComplete()
+        }
+    }
+
+    /**
+     * Same-Origin Chromium CDN Batch Engine:
+     * Navigates ONE real hidden WebView directly onto the CDN origin (e.g. `https://cdn.3hentai.net/...`)
+     * with the gallery `Referer` header. Because `window.location.origin` now matches the image CDN:
+     *  - ZERO CORS errors (`mode: 'same-origin'` works even without `Access-Control-Allow-Origin`)
+     *  - Genuine Chromium TLS/JA3/HTTP2 fingerprint + Cloudflare `cf_clearance` cookies
+     *  - 100% original uncompressed bytes (reads `blob` -> base64, no canvas recompression unless last resort)
+     *  - Streams each page back immediately as it completes so progress updates live.
+     */
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+    suspend fun fetchImagesSameOriginBatchViaCdnWebView(
+        context: Context,
+        items: List<Pair<String, List<String>>>,
+        pageReferer: String,
+        adGuardEnabled: Boolean,
+        jsConcurrency: Int = 6,
+        onImageFetched: (slotKey: String, urlUsed: String, image: WebViewFetchedImage) -> Unit,
+        onImageFailed: (slotKey: String, error: String) -> Unit = { _, _ -> }
+    ): Int {
+        val cleanItems = items.mapNotNull { (slotKey, cands) ->
+            val filtered = cands.asSequence()
+                .map { it.trim() }
+                .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+                .distinct()
+                .take(8)
+                .toList()
+            if (slotKey.isNotBlank() && filtered.isNotEmpty()) slotKey to filtered else null
+        }
+        if (cleanItems.isEmpty()) return 0
+
+        val anchorUrl = cleanItems.first().second.first()
+        val anchorOrigin = runCatching {
+            val u = URI(anchorUrl)
+            "${u.scheme}://${u.authority}".lowercase()
+        }.getOrDefault("")
+        val dynamicTimeoutMs = maxOf(65_000L, (cleanItems.size * 2_600L).coerceAtMost(240_000L))
+        val successCounter = java.util.concurrent.atomic.AtomicInteger(0)
+
+        withOffscreenWebViewPermit {
+            withTimeoutOrNull(dynamicTimeoutMs) {
+                withContext(Dispatchers.Main) {
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        HiddenWebViewHost.flushCookies()
+                        val attached = HiddenWebViewHost.createAndAttachWebView(
+                            context = context,
+                            allowImages = true
+                        )
+                        val webView = attached.webView
+                        var destroyed = false
+                        var finished = false
+                        var startedScript = false
+                        var generation = 0
+                        var pendingPollRunnable: Runnable? = null
+                        val reportedSlots = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+                        fun cleanup() {
+                            if (destroyed) return
+                            destroyed = true
+                            pendingPollRunnable?.let { webView.removeCallbacks(it) }
+                            pendingPollRunnable = null
+                            HiddenWebViewHost.flushCookies()
+                            attached.cleanup()
+                        }
+
+                        fun finishSession() {
+                            if (finished) return
+                            finished = true
+                            cleanup()
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+
+                        cont.invokeOnCancellation {
+                            webView.post {
+                                cleanup()
+                            }
+                        }
+
+                        fun launchBatchScript() {
+                            if (destroyed || finished || startedScript) return
+                            startedScript = true
+                            val groupsJson = JSONArray().apply {
+                                cleanItems.forEach { (_, cands) ->
+                                    val sub = JSONArray()
+                                    cands.forEach { sub.put(it) }
+                                    put(sub)
+                                }
+                            }.toString()
+                            val safeAnchorOrigin = org.json.JSONObject.quote(anchorOrigin)
+                            val clampedConc = jsConcurrency.coerceIn(2, 8)
+                            val script = """
+                                (async function(groups, anchorOrigin) {
+                                  function blobToBase64(blob) {
+                                    return new Promise(function(resolve) {
+                                      try {
+                                        var reader = new FileReader();
+                                        reader.onloadend = function() {
+                                          var res = reader.result || '';
+                                          var comma = res.indexOf(',');
+                                          if (comma > 0) {
+                                            var header = res.substring(0, comma);
+                                            var mime = (header.match(/data:([^;]+)/) || [])[1] || blob.type || 'image/jpeg';
+                                            resolve({ mime: mime, b64: res.substring(comma + 1) });
+                                          } else {
+                                            resolve(null);
+                                          }
+                                        };
+                                        reader.onerror = function() { resolve(null); };
+                                        reader.readAsDataURL(blob);
+                                      } catch (e) { resolve(null); }
+                                    });
+                                  }
+                                  function isSameOriginUrl(u) {
+                                    try {
+                                      var parsed = new URL(u, window.location.href);
+                                      return parsed.origin.toLowerCase() === (window.location.origin || anchorOrigin).toLowerCase();
+                                    } catch (e) { return false; }
+                                  }
+                                  async function tryFetch(u, opts) {
+                                    try {
+                                      var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                                      var timer = ctrl ? setTimeout(function() { try { ctrl.abort(); } catch (ae) {} }, 12000) : null;
+                                      var reqOpts = ctrl ? Object.assign({}, opts, { signal: ctrl.signal }) : opts;
+                                      var resp = await fetch(u, reqOpts);
+                                      if (timer) clearTimeout(timer);
+                                      if (resp && resp.ok) {
+                                        var ct = ((resp.headers && resp.headers.get('content-type')) || '').toLowerCase();
+                                        if (ct.indexOf('text/html') !== -1 || ct.indexOf('application/json') !== -1) {
+                                          return { ok: false, err: 'HTML/JSON (' + ct + ')' };
+                                        }
+                                        var blob = await resp.blob();
+                                        if (blob && blob.size > 128) {
+                                          var parsed = await blobToBase64(blob);
+                                          if (parsed && parsed.b64) {
+                                            return { ok: true, mime: parsed.mime, b64: parsed.b64, url: u };
+                                          }
+                                        }
+                                        return { ok: false, err: 'empty_blob' };
+                                      }
+                                      return { ok: false, err: 'HTTP ' + (resp ? resp.status : 0) };
+                                    } catch (e) {
+                                      return { ok: false, err: String(e && e.message || e || 'fetch_err') };
+                                    }
+                                  }
+                                  function tryXhr(u, withCreds) {
+                                    return new Promise(function(resolve) {
+                                      try {
+                                        var xhr = new XMLHttpRequest();
+                                        xhr.open('GET', u, true);
+                                        xhr.responseType = 'blob';
+                                        xhr.withCredentials = !!withCreds;
+                                        xhr.timeout = 12000;
+                                        xhr.onload = function() {
+                                          if (xhr.status >= 200 && xhr.status < 300 && xhr.response && xhr.response.size > 128) {
+                                            var ct = (xhr.getResponseHeader('content-type') || '').toLowerCase();
+                                            if (ct.indexOf('text/html') !== -1) { resolve({ ok: false, err: 'HTML' }); return; }
+                                            blobToBase64(xhr.response).then(function(parsed) {
+                                              if (parsed && parsed.b64) resolve({ ok: true, mime: parsed.mime, b64: parsed.b64, url: u });
+                                              else resolve({ ok: false, err: 'b64_err' });
+                                            }).catch(function() { resolve({ ok: false, err: 'b64_err' }); });
+                                          } else {
+                                            resolve({ ok: false, err: 'XHR HTTP ' + xhr.status });
+                                          }
+                                        };
+                                        xhr.onerror = function() { resolve({ ok: false, err: 'xhr_err' }); };
+                                        xhr.ontimeout = function() { resolve({ ok: false, err: 'xhr_timeout' }); };
+                                        xhr.send();
+                                      } catch (xe) { resolve({ ok: false, err: 'xhr_ex' }); }
+                                    });
+                                  }
+                                  async function fetchOne(u) {
+                                    var same = isSameOriginUrl(u);
+                                    var lastErr = 'failed';
+                                    if (same) {
+                                      var a = await tryFetch(u, { credentials: 'include', mode: 'same-origin' });
+                                      if (a.ok) return a;
+                                      lastErr = a.err || lastErr;
+                                      var b = await tryFetch(u, { credentials: 'omit', mode: 'same-origin', referrerPolicy: 'no-referrer' });
+                                      if (b.ok) return b;
+                                      lastErr = b.err || lastErr;
+                                    } else {
+                                      var c1 = await tryFetch(u, { credentials: 'include', mode: 'cors' });
+                                      if (c1.ok) return c1;
+                                      lastErr = c1.err || lastErr;
+                                      var c2 = await tryFetch(u, { credentials: 'omit', mode: 'cors', referrerPolicy: 'no-referrer' });
+                                      if (c2.ok) return c2;
+                                      lastErr = c2.err || lastErr;
+                                    }
+                                    var x1 = await tryXhr(u, true);
+                                    if (x1.ok) return x1;
+                                    lastErr = x1.err || lastErr;
+                                    var x2 = await tryXhr(u, false);
+                                    if (x2.ok) return x2;
+                                    lastErr = x2.err || lastErr;
+                                    return { ok: false, err: lastErr };
+                                  }
+                                  async function fetchGroup(cands) {
+                                    var lastErr = 'no_candidates';
+                                    for (var i = 0; i < cands.length; i++) {
+                                      var res = await fetchOne(cands[i]);
+                                      if (res && res.ok && res.b64) return res;
+                                      if (res && res.err) lastErr = res.err;
+                                    }
+                                    return { ok: false, err: lastErr };
+                                  }
+                                  var concurrency = $clampedConc;
+                                  var cursor = 0;
+                                  async function worker() {
+                                    while (cursor < groups.length) {
+                                      var idx = cursor++;
+                                      var out = await fetchGroup(groups[idx] || []);
+                                      if (out && out.ok && out.b64) {
+                                        window.__kuroSameOriginBridge && window.__kuroSameOriginBridge.onImageData(idx, out.url || '', out.mime || 'image/jpeg', out.b64, '');
+                                      } else {
+                                        window.__kuroSameOriginBridge && window.__kuroSameOriginBridge.onImageData(idx, '', '', '', (out && out.err) || 'same_origin_failed');
+                                      }
+                                    }
+                                  }
+                                  var workers = [];
+                                  for (var w = 0; w < Math.min(concurrency, groups.length); w++) workers.push(worker());
+                                  await Promise.all(workers);
+                                  window.__kuroSameOriginBridge && window.__kuroSameOriginBridge.onBatchFinished();
+                                })($groupsJson, $safeAnchorOrigin);
+                            """.trimIndent()
+                            webView.evaluateJavascript(script, null)
+                        }
+
+                        webView.addJavascriptInterface(
+                            SameOriginBatchBridge(
+                                onItem = { index, urlUsed, mime, b64, err ->
+                                    val pair = cleanItems.getOrNull(index) ?: return@SameOriginBatchBridge
+                                    val slotKey = pair.first
+                                    if (!reportedSlots.add(slotKey)) return@SameOriginBatchBridge
+                                    if (err.isBlank() && b64.isNotBlank()) {
+                                        val decoded = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                                        if (decoded != null && decoded.size >= 128) {
+                                            successCounter.incrementAndGet()
+                                            val resolvedUrl = urlUsed.ifBlank { pair.second.first() }
+                                            onImageFetched(
+                                                slotKey,
+                                                resolvedUrl,
+                                                WebViewFetchedImage(
+                                                    bytes = decoded,
+                                                    mimeType = mime.ifBlank { "image/jpeg" }
+                                                )
+                                            )
+                                            return@SameOriginBatchBridge
+                                        }
+                                    }
+                                    onImageFailed(slotKey, err.ifBlank { "Fallo en navegador Chromium" })
+                                },
+                                onComplete = {
+                                    webView.post { finishSession() }
+                                }
+                            ),
+                            "__kuroSameOriginBridge"
+                        )
+
+                        val cfProbeJs = """
+                            (function() {
+                              var t = document.body ? (document.body.innerText || '').toLowerCase() : '';
+                              var h = document.documentElement ? (document.documentElement.innerHTML || '').slice(0, 4000).toLowerCase() : '';
+                              var isCf = (
+                                t.indexOf('just a moment') !== -1 ||
+                                t.indexOf('checking your browser') !== -1 ||
+                                t.indexOf('verify you are human') !== -1 ||
+                                h.indexOf('cf-browser-verification') !== -1 ||
+                                h.indexOf('challenge-platform') !== -1
+                              );
+                              if (isCf) return 'CHALLENGE';
+                              if (document.readyState === 'complete' || document.readyState === 'interactive') return 'READY';
+                              return 'WAIT';
+                            })();
+                        """.trimIndent()
+
+                        fun pollAnchorReady(activeGen: Int, attempt: Int) {
+                            if (destroyed || finished || startedScript || activeGen != generation) return
+                            webView.evaluateJavascript(cfProbeJs) { status ->
+                                if (destroyed || finished || startedScript || activeGen != generation) return@evaluateJavascript
+                                val isCf = status?.contains("CHALLENGE") == true
+                                val isReady = status?.contains("READY") == true
+                                if (isCf && attempt < 70) {
+                                    webView.postDelayed({ pollAnchorReady(activeGen, attempt + 1) }, 450L)
+                                } else if (isReady || attempt >= 10) {
+                                    launchBatchScript()
+                                } else {
+                                    webView.postDelayed({ pollAnchorReady(activeGen, attempt + 1) }, 220L)
+                                }
+                            }
+                        }
+
+                        webView.webChromeClient = WebChromeClient()
+                        webView.webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                if (!adGuardEnabled) return null
+                                val host = request?.url?.host?.lowercase() ?: return null
+                                return if (AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) {
+                                    WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                } else null
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (destroyed || finished || startedScript) return
+                                CoroutineScope(Dispatchers.IO).launch { HiddenWebViewHost.flushCookies() }
+                                generation++
+                                val activeGen = generation
+                                pendingPollRunnable?.let { view?.removeCallbacks(it) }
+                                val r = Runnable { pollAnchorReady(activeGen, 0) }
+                                pendingPollRunnable = r
+                                view?.postDelayed(r, 180L)
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                if (request?.isForMainFrame == true && !startedScript && error?.errorCode != WebViewClient.ERROR_UNKNOWN) {
+                                    // Even on main-frame error, still attempt launch if origin committed; otherwise finish cleanly
+                                    val curOrigin = view?.url.orEmpty()
+                                    if (anchorOrigin.isNotBlank() && curOrigin.startsWith(anchorOrigin, ignoreCase = true)) {
+                                        launchBatchScript()
+                                    } else {
+                                        finishSession()
+                                    }
+                                }
+                            }
+                        }
+
+                        val extraHeaders = if (pageReferer.isNotBlank()) {
+                            mapOf("Referer" to pageReferer)
+                        } else {
+                            emptyMap()
+                        }
+                        if (extraHeaders.isNotEmpty()) {
+                            webView.loadUrl(anchorUrl, extraHeaders)
+                        } else {
+                            webView.loadUrl(anchorUrl)
+                        }
+                        // Safety fallback in case onPageFinished is delayed on raw image response
+                        webView.postDelayed({
+                            if (!destroyed && !finished && !startedScript) {
+                                val curUrl = webView.url.orEmpty()
+                                if (anchorOrigin.isNotBlank() && curUrl.startsWith(anchorOrigin, ignoreCase = true)) {
+                                    launchBatchScript()
+                                }
+                            }
+                        }, 4_500L)
+                    }
+                }
+            }
+        }
+        return successCounter.get()
     }
 
     data class ResolvedViewerImage(

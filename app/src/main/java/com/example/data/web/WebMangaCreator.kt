@@ -148,8 +148,15 @@ object WebMangaCreator {
     private fun extractHostKey(urlStr: String): String =
         runCatching { URL(urlStr).host?.lowercase().orEmpty() }.getOrDefault("")
 
+    private fun isCloudflareSensitiveGalleryHost(hostKey: String): Boolean {
+        val h = hostKey.lowercase()
+        return h.contains("3hentai.net") || h.contains("nhentai.net")
+    }
+
     private fun hostStateFor(hostKey: String): HostTrafficState =
-        hostTrafficStates.computeIfAbsent(hostKey) { HostTrafficState(initialLimit = 10) }
+        hostTrafficStates.computeIfAbsent(hostKey) {
+            HostTrafficState(initialLimit = if (isCloudflareSensitiveGalleryHost(hostKey)) 4 else 10)
+        }
 
     private fun recordHostOutcome(
         urlStr: String,
@@ -162,6 +169,7 @@ object WebMangaCreator {
         val hostKey = extractHostKey(urlStr)
         if (hostKey.isBlank()) return
         val state = hostStateFor(hostKey)
+        val maxCap = if (isCloudflareSensitiveGalleryHost(hostKey)) 10 else 28
         val nowMono = System.nanoTime() / 1_000_000L
         synchronized(state.lock) {
             when {
@@ -169,9 +177,9 @@ object WebMangaCreator {
                     state.consecutive403 = 0
                     state.consecutiveTransient = 0
                     state.consecutiveOk++
-                    // AIMD additive increase: ramp healthy CDNs smoothly up to 28 parallel streams
-                    if (state.consecutiveOk >= 8 && state.maxPermits < 28) {
-                        state.maxPermits = (state.maxPermits + 2).coerceAtMost(28)
+                    // AIMD additive increase: ramp healthy CDNs smoothly (capped lower on Cloudflare-sensitive galleries)
+                    if (state.consecutiveOk >= 8 && state.maxPermits < maxCap) {
+                        state.maxPermits = (state.maxPermits + 2).coerceAtMost(maxCap)
                         state.consecutiveOk = 0
                     }
                     state.lock.notifyAll()
@@ -1607,72 +1615,168 @@ object WebMangaCreator {
                 val pass2Slots = collectFailedRescueSlots()
                 if (pass2Slots.isNotEmpty()) {
                     val sampleUrls = pass2Slots.mapNotNull { it.img.highResUrl ?: it.img.url }
-                    val settleMs = if (wasAnyHostRateLimited(sampleUrls)) 1200L else 400L
-                    resetHostTrafficBurstFlags(sampleUrls)
-                    runCatching { android.webkit.CookieManager.getInstance()?.flush() }
-                    sampleUrls.forEach { invalidateHostCookies(it) }
-                    kotlinx.coroutines.delay(settleMs)
-                    val initialSaved = savedPagesByChapter.sumOf { it.size }
-                    onProgress(initialSaved, totalToDownload)
+                    val isCfGalleryBatch = sampleUrls.any { isCloudflareSensitiveGalleryHost(extractHostKey(it)) }
+                    // When a huge chunk of pages all failed with 403/429 on a Cloudflare-sensitive host (e.g. 3hentai),
+                    // jump straight to Pass 3 Same-Origin Chromium CDN Batch instead of wasting seconds retrying OkHttp!
+                    val massive403Count = pass2Slots.count { slot ->
+                        val e = slot.img.lastError.orEmpty()
+                        e.contains("403") || e.contains("401")
+                    }
+                    val skipPass2StraightToChromium = isCfGalleryBatch && massive403Count >= 6 && massive403Count >= (pass2Slots.size / 2)
+                    if (!skipPass2StraightToChromium) {
+                        val settleMs = if (wasAnyHostRateLimited(sampleUrls)) 1200L else 400L
+                        resetHostTrafficBurstFlags(sampleUrls)
+                        runCatching { android.webkit.CookieManager.getInstance()?.flush() }
+                        sampleUrls.forEach { invalidateHostCookies(it) }
+                        kotlinx.coroutines.delay(settleMs)
+                        val initialSaved = savedPagesByChapter.sumOf { it.size }
+                        onProgress(initialSaved, totalToDownload)
 
-                    val pass2Calls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
-                    val pass2Sem = Semaphore(4)
-                    coroutineScope {
-                        val rescueJob = coroutineContext[Job]
-                        val isRescueCancelled = { rescueJob?.isActive == false }
-                        val handle = rescueJob?.invokeOnCompletion { cause ->
-                            if (cause != null) pass2Calls.toList().forEach { runCatching { it.cancel() } }
-                        }
-                        try {
-                            pass2Slots.map { slot ->
-                                async(Dispatchers.IO) {
-                                    pass2Sem.withPermit {
-                                        if (isRescueCancelled()) return@withPermit
-                                        runCatching {
-                                            val cleanUa = HiddenWebViewHost.stripWebViewToken(slot.stagedCh.userAgent)
-                                            val chapterReferer = slot.stagedCh.pageUrl.trim()
-                                            val freshCookies = runCatching {
-                                                android.webkit.CookieManager.getInstance()?.getCookie(chapterReferer).orEmpty()
-                                            }.getOrDefault("").ifBlank { slot.stagedCh.cookies }
-                                            val expandedCandidates = (
-                                                OriginalQualityOracle.predictCandidates(slot.img.highResUrl ?: slot.img.url) +
-                                                    OriginalQualityOracle.predictCandidates(slot.img.url) +
-                                                    slot.img.candidateUrls +
-                                                    deriveFullResolutionCandidates(slot.img.highResUrl ?: slot.img.url, includeSpeculative = true) +
-                                                    deriveFullResolutionCandidates(slot.img.url, includeSpeculative = true)
-                                                ).distinct()
-                                            val enriched = slot.img.copy(candidateUrls = expandedCandidates)
-                                            val out = fetchBestImageBytes(
-                                                image = enriched,
-                                                referer = chapterReferer,
-                                                userAgent = cleanUa,
-                                                cookies = freshCookies,
-                                                context = context,
-                                                isCancelledOrPaused = isRescueCancelled,
-                                                activeCalls = pass2Calls,
-                                                forceCheckAllCandidates = true,
-                                                maxRetriesOverride = 3,
-                                                preferHttp1 = true
-                                            )
-                                            val payload = out.payload
-                                            if (payload != null && payload.bytes.isNotEmpty()) {
-                                                writeRescuedPayload(slot, payload)
-                                            } else if (!out.error.isNullOrBlank()) {
-                                                failedSlots[slot.chIdx][slot.imgIdx] = slot.img.copy(lastError = out.error)
+                        val pass2Calls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
+                        val pass2Sem = Semaphore(if (isCfGalleryBatch) 3 else 4)
+                        coroutineScope {
+                            val rescueJob = coroutineContext[Job]
+                            val isRescueCancelled = { rescueJob?.isActive == false }
+                            val handle = rescueJob?.invokeOnCompletion { cause ->
+                                if (cause != null) pass2Calls.toList().forEach { runCatching { it.cancel() } }
+                            }
+                            try {
+                                pass2Slots.map { slot ->
+                                    async(Dispatchers.IO) {
+                                        pass2Sem.withPermit {
+                                            if (isRescueCancelled()) return@withPermit
+                                            runCatching {
+                                                val cleanUa = HiddenWebViewHost.stripWebViewToken(slot.stagedCh.userAgent)
+                                                val chapterReferer = slot.stagedCh.pageUrl.trim()
+                                                val freshCookies = runCatching {
+                                                    android.webkit.CookieManager.getInstance()?.getCookie(chapterReferer).orEmpty()
+                                                }.getOrDefault("").ifBlank { slot.stagedCh.cookies }
+                                                val expandedCandidates = (
+                                                    OriginalQualityOracle.predictCandidates(slot.img.highResUrl ?: slot.img.url) +
+                                                        OriginalQualityOracle.predictCandidates(slot.img.url) +
+                                                        slot.img.candidateUrls +
+                                                        deriveFullResolutionCandidates(slot.img.highResUrl ?: slot.img.url, includeSpeculative = true) +
+                                                        deriveFullResolutionCandidates(slot.img.url, includeSpeculative = true)
+                                                    ).distinct()
+                                                val enriched = slot.img.copy(candidateUrls = expandedCandidates)
+                                                val out = fetchBestImageBytes(
+                                                    image = enriched,
+                                                    referer = chapterReferer,
+                                                    userAgent = cleanUa,
+                                                    cookies = freshCookies,
+                                                    context = context,
+                                                    isCancelledOrPaused = isRescueCancelled,
+                                                    activeCalls = pass2Calls,
+                                                    forceCheckAllCandidates = true,
+                                                    maxRetriesOverride = 3,
+                                                    preferHttp1 = true
+                                                )
+                                                val payload = out.payload
+                                                if (payload != null && payload.bytes.isNotEmpty()) {
+                                                    writeRescuedPayload(slot, payload)
+                                                } else if (!out.error.isNullOrBlank()) {
+                                                    failedSlots[slot.chIdx][slot.imgIdx] = slot.img.copy(lastError = out.error)
+                                                }
+                                            }.onFailure { err ->
+                                                if (err is kotlinx.coroutines.CancellationException) throw err
                                             }
-                                        }.onFailure { err ->
-                                            if (err is kotlinx.coroutines.CancellationException) throw err
                                         }
                                     }
-                                }
-                            }.awaitAll()
-                        } finally {
-                            handle?.dispose()
+                                }.awaitAll()
+                            } finally {
+                                handle?.dispose()
+                            }
                         }
                     }
                 }
 
-                // Pass 3: HiddenWebView rescue strictly for pages still blocked by Cloudflare/TLS/JS/403 after Pass 2
+                // Pass 3A: Brand-new Same-Origin Chromium CDN Batch Engine!
+                // Groups failed pages by CDN origin (e.g. https://cdn.3hentai.net) and opens ONE real Chromium WebView
+                // directly on the CDN origin so fetch() runs 100% same-origin (ZERO CORS, real Chrome TLS/JA3, cf_clearance,
+                // 100% original uncompressed bytes, streaming live progress page-by-page).
+                val pass3ASlots = collectFailedRescueSlots().filterNot {
+                    it.img.isCanvasDataUri || it.img.url.startsWith("file:", ignoreCase = true) ||
+                        it.img.url.startsWith("data:image/", ignoreCase = true)
+                }
+                if (pass3ASlots.isNotEmpty()) {
+                    val slotByKey = LinkedHashMap<String, FailedRescueSlot>()
+                    val groupsByOrigin = LinkedHashMap<String, MutableList<Pair<String, List<String>>>>()
+                    for (slot in pass3ASlots) {
+                        val key = "${slot.chIdx}_${slot.imgIdx}"
+                        val cands = (
+                            listOfNotNull(
+                                slot.img.highResUrl?.trim()?.takeIf { it.isNotBlank() },
+                                slot.img.url.trim().takeIf { it.isNotBlank() }
+                            ) +
+                                deriveFullResolutionCandidates(slot.img.highResUrl ?: slot.img.url, includeSpeculative = true) +
+                                slot.img.candidateUrls
+                            )
+                            .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+                            .distinct()
+                            .take(8)
+                        if (cands.isEmpty()) continue
+                        val primaryUrl = cands.first()
+                        val originKey = runCatching {
+                            val u = URL(primaryUrl)
+                            "${u.protocol}://${u.authority}".lowercase()
+                        }.getOrDefault("")
+                        if (originKey.isBlank()) continue
+                        slotByKey[key] = slot
+                        val groupRefKey = "$originKey|${slot.stagedCh.pageUrl.trim()}"
+                        groupsByOrigin.getOrPut(groupRefKey) { mutableListOf() }.add(key to cands)
+                    }
+                    for ((groupRefKey, groupItems) in groupsByOrigin) {
+                        coroutineContext.ensureActive()
+                        val originReferer = groupRefKey.substringAfter('|', "")
+                        val primaryHost = extractHostKey(groupItems.first().second.first())
+                        val conc = if (isCloudflareSensitiveGalleryHost(primaryHost)) 5 else 6
+                        runCatching {
+                            WebSeriesCrawler.fetchImagesSameOriginBatchViaCdnWebView(
+                                context = context,
+                                items = groupItems,
+                                pageReferer = originReferer,
+                                adGuardEnabled = true,
+                                jsConcurrency = conc,
+                                onImageFetched = { slotKey, urlUsed, fetched ->
+                                    val slot = slotByKey[slotKey] ?: return@fetchImagesSameOriginBatchViaCdnWebView
+                                    val normalized = validateAndNormalizeImage(fetched.bytes, fetched.mimeType, urlUsed)
+                                    if (normalized != null) {
+                                        val (finalBytes, finalExt, dims) = normalized
+                                        if (isCloudflareSensitiveGalleryHost(extractHostKey(urlUsed))) {
+                                            recordPredictableGalleryPattern(urlUsed)
+                                        }
+                                        writeRescuedPayload(
+                                            slot,
+                                            VerifiedImagePayload(
+                                                bytes = finalBytes,
+                                                ext = finalExt,
+                                                urlUsed = urlUsed,
+                                                width = dims.first,
+                                                height = dims.second,
+                                                isThumbnailWarning = isLowResThumbnailDims(dims.first, dims.second, urlUsed, slot.img.width),
+                                                candidatesTested = 3
+                                            )
+                                        )
+                                    } else {
+                                        failedSlots[slot.chIdx][slot.imgIdx] = slot.img.copy(
+                                            lastError = detectRejectionReason(fetched.bytes, fetched.mimeType)
+                                        )
+                                    }
+                                },
+                                onImageFailed = { slotKey, errMsg ->
+                                    val slot = slotByKey[slotKey] ?: return@fetchImagesSameOriginBatchViaCdnWebView
+                                    if (!savedPagesByChapter[slot.chIdx].containsKey(slot.imgIdx)) {
+                                        failedSlots[slot.chIdx][slot.imgIdx] = slot.img.copy(lastError = errMsg)
+                                    }
+                                }
+                            )
+                        }.onFailure { err ->
+                            if (err is kotlinx.coroutines.CancellationException) throw err
+                        }
+                    }
+                }
+
+                // Pass 3B: HiddenWebView viewer HTML + cross-origin rescue strictly for pages STILL missing after Pass 3A
                 val pass3Slots = collectFailedRescueSlots().filterNot {
                     it.img.isCanvasDataUri || it.img.url.startsWith("file:", ignoreCase = true) ||
                         it.img.url.startsWith("data:image/", ignoreCase = true)
@@ -3992,13 +4096,24 @@ object WebMangaCreator {
         val rawRefModes = buildList {
             if (pageReferer.isNotBlank()) add(0 to pageReferer)
             if (originRef.isNotBlank() && originRef != pageReferer) add(1 to originRef)
+            val apexSite = extractRegistrableSite(extractHostKey(pageReferer))
+            if (apexSite.isNotBlank() && (apexSite.contains("3hentai.net") || apexSite.contains("nhentai.net"))) {
+                val apexRef = "https://$apexSite/"
+                if (apexRef != originRef && apexRef != pageReferer) add(3 to apexRef)
+            }
             add(2 to "")
         }.distinctBy { it.second }
         val imageExtPathRe = Regex("""\.(?:jpe?g|png|webp|avif|gif|bmp)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
-
-        val workerCount = (if (context != null) AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context) else 16)
-            .coerceIn(8, 24)
-            .coerceAtMost(total)
+        val hasCfSensitiveProbeTarget = cleanItems.any { (_, urls) ->
+            urls.any { isCloudflareSensitiveGalleryHost(extractHostKey(it)) }
+        }
+        val workerCount = if (hasCfSensitiveProbeTarget) {
+            4.coerceAtMost(total)
+        } else {
+            (if (context != null) AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context) else 16)
+                .coerceIn(8, 24)
+                .coerceAtMost(total)
+        }
 
         fun buildProbeRequest(urlStr: String, activeReferer: String, useHead: Boolean): Request {
             val reqBuilder = Request.Builder()
@@ -4661,6 +4776,11 @@ object WebMangaCreator {
         val rawModes = buildList {
             if (referer.isNotBlank()) add(0 to referer)
             if (originRef.isNotBlank() && originRef != referer) add(1 to originRef)
+            val apexSite = extractRegistrableSite(imgHostKey.ifBlank { extractHostKey(referer) })
+            if (apexSite.isNotBlank() && (apexSite.contains("3hentai.net") || apexSite.contains("nhentai.net"))) {
+                val apexRef = "https://$apexSite/"
+                if (apexRef != originRef && apexRef != referer) add(3 to apexRef)
+            }
             add(2 to "")
         }.distinctBy { it.second }
         val preferredMode = if (imgHostKey.isNotBlank()) hostWorkingRefererMode[imgHostKey] else null
@@ -5033,7 +5153,7 @@ object WebMangaCreator {
         return when (ext.lowercase()) {
             "jpg", "jpeg" -> {
                 if (bytes[0] != 0xFF.toByte() || bytes[1] != 0xD8.toByte()) return false
-                val scanStart = (bytes.size - 4096).coerceAtLeast(2)
+                val scanStart = (bytes.size - 16_384).coerceAtLeast(2)
                 var hasEoi = false
                 for (i in bytes.size - 2 downTo scanStart) {
                     if (bytes[i] == 0xFF.toByte() && bytes[i + 1] == 0xD9.toByte()) {
@@ -5047,7 +5167,7 @@ object WebMangaCreator {
                 if (bytes[0] != 0x89.toByte() || bytes[1] != 0x50.toByte() || bytes[2] != 0x4E.toByte() || bytes[3] != 0x47.toByte()) {
                     return false
                 }
-                val tailStart = (bytes.size - 64).coerceAtLeast(8)
+                val tailStart = (bytes.size - 256).coerceAtLeast(8)
                 var hasIend = false
                 for (i in bytes.size - 8 downTo tailStart) {
                     if (bytes[i] == 0x49.toByte() && bytes[i + 1] == 0x45.toByte() &&

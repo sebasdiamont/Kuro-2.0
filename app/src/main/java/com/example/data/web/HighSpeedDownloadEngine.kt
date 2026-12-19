@@ -526,6 +526,14 @@ object HighSpeedDownloadEngine {
         )
     }
 
+    data class RefreshedStreamUrl(
+        val url: String,
+        val userAgent: String = "",
+        val referer: String = "",
+        val headers: Map<String, String> = emptyMap(),
+        val cookies: String = ""
+    )
+
     suspend fun downloadToFileFast(
         urlStr: String,
         destFile: File,
@@ -538,6 +546,7 @@ object HighSpeedDownloadEngine {
         isPaused: () -> Boolean = { false },
         allowResumeFromPart: Boolean = false,
         validateMediaPayload: Boolean = false,
+        onRefreshStreamUrl: (suspend (failedUrl: String, byteOffset: Long, failedCode: Int) -> RefreshedStreamUrl?)? = null,
         onProgress: (DownloadProgressSnapshot) -> Unit = {}
     ): FastDownloadResult = withContext(Dispatchers.IO) {
         configureUnlimitedNetworking()
@@ -595,6 +604,7 @@ object HighSpeedDownloadEngine {
                 isPaused = isPaused,
                 allowResumeFromPart = allowResumeFromPart,
                 validateMediaPayload = validateMediaPayload,
+                onRefreshStreamUrl = onRefreshStreamUrl,
                 onProgress = onProgress
             )
         }
@@ -1668,6 +1678,7 @@ object HighSpeedDownloadEngine {
         isPaused: () -> Boolean,
         allowResumeFromPart: Boolean,
         validateMediaPayload: Boolean,
+        onRefreshStreamUrl: (suspend (failedUrl: String, byteOffset: Long, failedCode: Int) -> RefreshedStreamUrl?)? = null,
         onProgress: (DownloadProgressSnapshot) -> Unit
     ): FastDownloadResult = withContext(Dispatchers.IO) {
         destFile.parentFile?.mkdirs()
@@ -1676,8 +1687,11 @@ object HighSpeedDownloadEngine {
         } else {
             File(destFile.parentFile, "${destFile.name}.ytok.${System.nanoTime()}.part")
         }
-        val cleanUrl = urlStr.trim()
-        val clenFromUrl = cleanUrl.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull() ?: -1L
+        var activeUrl = urlStr.trim()
+        var activeUa = userAgent
+        var activeReferer = referer
+        var activeExtraHeaders = extraHeaders
+        val clenFromUrl = activeUrl.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull() ?: -1L
         var expectedTotal = hintTotalBytes.takeIf { it > 0L } ?: clenFromUrl
         var bytesWritten = if (allowResumeFromPart && tmp.exists()) {
             val existing = tmp.length()
@@ -1691,10 +1705,11 @@ object HighSpeedDownloadEngine {
             runCatching { tmp.delete() }
             0L
         }
+        val bytesWrittenRef = AtomicLong(bytesWritten)
 
         val jar = LinkedHashMap<String, String>()
         absorbCookieHeader(jar, initialCookies)
-        val mergedHeaders = buildYouTubeClientHeaders(cleanUrl, userAgent, referer, extraHeaders)
+        var mergedHeaders = buildYouTubeClientHeaders(activeUrl, activeUa, activeReferer, activeExtraHeaders)
         val activeCalls = ConcurrentHashMap.newKeySet<Call>()
         val lastActivityMono = AtomicLong(monoMs())
         val firstPayloadRead = AtomicBoolean(bytesWritten > 0L)
@@ -1731,7 +1746,8 @@ object HighSpeedDownloadEngine {
                         break
                     }
                     val idleMs = monoMs() - lastActivityMono.get()
-                    val midIdleLimit = if (expectedTotal >= 64L * 1024L * 1024L || bytesWritten >= 64L * 1024L * 1024L) {
+                    val writtenNow = bytesWrittenRef.get()
+                    val midIdleLimit = if (expectedTotal >= 64L * 1024L * 1024L || writtenNow >= 64L * 1024L * 1024L) {
                         26_000L
                     } else {
                         14_000L
@@ -1749,7 +1765,7 @@ object HighSpeedDownloadEngine {
                 BufferedOutputStream(FileOutputStream(tmp, bytesWritten > 0L), COPY_BUFFER_BYTES).use { out ->
                     val buf = ByteArray(STREAM_BUFFER_BYTES)
                     var emittedFirstRead = false
-                    val rawBaseChunk = BitChordPlayerClient.rangeBytesFor(cleanUrl)
+                    val rawBaseChunk = BitChordPlayerClient.rangeBytesFor(activeUrl)
                         .takeIf { it in (256L * 1024L)..(4L * 1024L * 1024L) }
                         ?: (1024L * 1024L)
                     // For very large YouTube files (>128 MB) on non-narrow clients, use 2 MB chunks to cut request overhead safely.
@@ -1763,6 +1779,10 @@ object HighSpeedDownloadEngine {
                     var consecutiveChunkErrors = 0
                     var requestSeq = 0
                     var lastHttpCode = 403
+                    var refreshCount = 0
+                    val maxRefreshes = 16
+                    var lastRefreshAtOffset = -1L
+                    var sameOffsetRefreshes = 0
                     var maxRequests = if (expectedTotal > 0L) {
                         ((expectedTotal / baseRangeChunk) + 64L).coerceIn(32L, 16_384L).toInt()
                     } else {
@@ -1770,7 +1790,7 @@ object HighSpeedDownloadEngine {
                     }
 
                     fun buildChunkUrl(start: Long, end: Long, seq: Int): String {
-                        val parsed = cleanUrl.toHttpUrlOrNull() ?: return appendQueryRangeParam(cleanUrl, start, end, seq)
+                        val parsed = activeUrl.toHttpUrlOrNull() ?: return appendQueryRangeParam(activeUrl, start, end, seq)
                         return parsed.newBuilder()
                             .removeAllQueryParameters("range")
                             .removeAllQueryParameters("rn")
@@ -1778,6 +1798,55 @@ object HighSpeedDownloadEngine {
                             .addQueryParameter("rn", seq.toString())
                             .build()
                             .toString()
+                    }
+
+                    suspend fun tryRefreshActiveStream(failedCode: Int): Boolean {
+                        val refresher = onRefreshStreamUrl ?: return false
+                        if (isCancelled() || isPaused() || refreshCount >= maxRefreshes) return false
+                        if (bytesWritten == lastRefreshAtOffset) {
+                            if (sameOffsetRefreshes >= 3) return false
+                            sameOffsetRefreshes++
+                        } else {
+                            lastRefreshAtOffset = bytesWritten
+                            sameOffsetRefreshes = 1
+                        }
+                        refreshCount++
+                        out.flush()
+                        val failedNow = activeUrl
+                        lastActivityMono.set(monoMs())
+                        val refreshed = runCatching {
+                            refresher(failedNow, bytesWritten, failedCode)
+                        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                        if (refreshed == null || refreshed.url.isBlank()) return false
+                        activeUrl = refreshed.url.trim()
+                        if (refreshed.userAgent.isNotBlank()) activeUa = refreshed.userAgent
+                        activeReferer = refreshed.referer
+                        if (refreshed.headers.isNotEmpty()) activeExtraHeaders = refreshed.headers
+                        if (refreshed.cookies.isNotBlank()) absorbCookieHeader(jar, refreshed.cookies)
+                        mergedHeaders = buildYouTubeClientHeaders(activeUrl, activeUa, activeReferer, activeExtraHeaders)
+                        useQueryRange = false
+                        flippedOn416 = false
+                        consecutiveChunkErrors = 0
+                        ipv4TrialTried = false
+                        ipv4TrialKey?.let {
+                            YouTubeAddressFamily.endTrial(it, played = false)
+                            ipv4TrialKey = null
+                        }
+                        stalledTimedOut.set(false)
+                        firstPayloadRead.set(bytesWritten > 0L)
+                        lastActivityMono.set(monoMs())
+                        lastTickMono = monoMs()
+                        lastTickBytes = bytesWritten
+                        maxRequests = maxOf(maxRequests, requestSeq + 256)
+                        onProgress(
+                            DownloadProgressSnapshot(
+                                downloadedBytes = bytesWritten,
+                                totalBytes = expectedTotal,
+                                speedBytesPerSec = 0L,
+                                activeConnections = 1
+                            )
+                        )
+                        return true
                     }
 
                     while (requestSeq < maxRequests) {
@@ -1801,12 +1870,12 @@ object HighSpeedDownloadEngine {
                         val targetReqUrl = if (useQueryRange) {
                             buildChunkUrl(chunkStart, chunkEnd, requestSeq)
                         } else {
-                            cleanUrl
+                            activeUrl
                         }
 
                         val reqBuilder = Request.Builder().url(targetReqUrl)
                         mergedHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
-                        val ck = resolveCookiesForUrl(cleanUrl, jar)
+                        val ck = resolveCookiesForUrl(activeUrl, jar)
                         if (ck.isNotBlank()) reqBuilder.header("Cookie", ck)
                         if (!useQueryRange) {
                             reqBuilder.header("Range", "bytes=$chunkStart-$chunkEnd")
@@ -1915,6 +1984,7 @@ object HighSpeedDownloadEngine {
                                         out.write(buf, 0, n)
                                         chunkBytesRead += n
                                         bytesWritten += n
+                                        bytesWrittenRef.set(bytesWritten)
                                         val now = monoMs()
                                         val dt = now - lastTickMono
                                         if (!emittedFirstRead || dt >= 160L) {
@@ -1955,21 +2025,30 @@ object HighSpeedDownloadEngine {
                             val errLimit = if (isLargeYt) 8 else 3
                             val stallLimit = if (isLargeYt) 5 else 2
                             if (consecutiveChunkErrors >= errLimit || (stalledTimedOut.get() && chunkBytesRead == 0L && consecutiveChunkErrors >= stallLimit)) {
-                                throw PermanentHttpStatusException(
+                                fatalPerm = PermanentHttpStatusException(
                                     if (stalledTimedOut.get()) 408 else lastHttpCode,
                                     io.message ?: "YouTube interrumpió la descarga."
                                 )
+                            } else {
+                                useQueryRange = !useQueryRange
+                                if (isLargeYt) {
+                                    delay((200L * consecutiveChunkErrors).coerceAtMost(2_500L))
+                                }
+                                retryImmediately = true
                             }
-                            useQueryRange = !useQueryRange
-                            if (isLargeYt) {
-                                delay((200L * consecutiveChunkErrors).coerceAtMost(2_500L))
-                            }
-                            retryImmediately = true
                         } finally {
                             activeCalls.remove(call)
                         }
 
-                        fatalPerm?.let { throw it }
+                        if (fatalPerm != null) {
+                            val perm = fatalPerm!!
+                            val canRefresh = (expectedTotal <= 0L || bytesWritten < expectedTotal) &&
+                                (perm.httpStatusCode in setOf(401, 403, 404, 408, 410, 416, 429, 500, 502, 503, 504) || bytesWritten > 0L)
+                            if (canRefresh && tryRefreshActiveStream(perm.httpStatusCode)) {
+                                continue
+                            }
+                            throw perm
+                        }
 
                         if (expectedTotal > 0L && bytesWritten >= expectedTotal) {
                             break
@@ -1992,6 +2071,9 @@ object HighSpeedDownloadEngine {
                         val isLargeYtLoop = expectedTotal >= 64L * 1024L * 1024L || bytesWritten >= 64L * 1024L * 1024L
                         consecutiveChunkErrors++
                         if (consecutiveChunkErrors >= (if (isLargeYtLoop) 8 else 3)) {
+                            if (tryRefreshActiveStream(lastHttpCode)) {
+                                continue
+                            }
                             throw PermanentHttpStatusException(lastHttpCode, "YouTube dejó de enviar datos.")
                         }
                         useQueryRange = !useQueryRange

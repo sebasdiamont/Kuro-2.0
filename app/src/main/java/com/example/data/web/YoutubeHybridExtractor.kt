@@ -512,9 +512,150 @@ object YoutubeHybridExtractor {
     }
 
     /**
-     * Probes real payload bytes (4 KiB) past 1 MiB AND past 8.5 MiB on googlevideo.com streams using
-     * IPv4-aware BitChordHttp + exact client headers so any PO-token 403 cutoff is rejected cleanly
-     * during extraction rather than hanging mid-download.
+     * Resolves a fresh googlevideo.com stream URL matching the exact `itag` (or exact `clen`)
+     * of an active download that hit HTTP 403/416/cutoff mid-stream, verifying that the new URL
+     * actually serves bytes starting at `byteOffset` so the caller can resume without losing progress.
+     */
+    suspend fun resolveFreshYoutubeStreamUrl(
+        context: Context,
+        cleanUrl: String,
+        failedUrls: Set<String>,
+        targetItag: String?,
+        expectedClen: Long,
+        wantedHeight: Int,
+        isAudioTrack: Boolean,
+        byteOffset: Long
+    ): HighSpeedDownloadEngine.RefreshedStreamUrl? {
+        val videoId = OnlineVideoDownloaderService.extractYoutubeVideoId(cleanUrl) ?: return null
+        val failedClients = failedUrls.mapNotNull { u ->
+            u.substringAfter("c=", "").substringBefore('&')
+                .uppercase(Locale.ROOT)
+                .takeIf { it.isNotBlank() && it != u.uppercase(Locale.ROOT) }
+        }.toSet()
+
+        fun extractItag(u: String): String? =
+            u.substringAfter("itag=", "").substringBefore('&').takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+
+        fun extractClen(u: String): Long =
+            u.substringAfter("clen=", "").substringBefore('&').toLongOrNull() ?: -1L
+
+        fun probeAtOffset(
+            candUrl: String,
+            ua: String,
+            ref: String,
+            hdrs: Map<String, String>,
+            cookies: String
+        ): Boolean {
+            if (candUrl.isBlank() || candUrl in failedUrls) return false
+            val end = if (expectedClen > 0L) minOf(byteOffset + 4_095L, expectedClen - 1L) else byteOffset + 4_095L
+            if (byteOffset > end && expectedClen > 0L) return false
+            val merged = LinkedHashMap<String, String>().apply {
+                putAll(BitChordPlayerClient.forStreamUrl(candUrl).mediaHeaders())
+                if (ua.isNotBlank() && !ua.contains("Mozilla/5.0 (Windows", true)) put("User-Agent", ua)
+                if (ref.isNotBlank()) put("Referer", ref)
+                hdrs.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) put(k, v) }
+            }
+            val builder = Request.Builder()
+                .url(candUrl)
+                .header("Range", "bytes=$byteOffset-$end")
+            merged.forEach { (k, v) -> builder.header(k, v) }
+            if (cookies.isNotBlank()) builder.header("Cookie", cookies)
+            return runCatching {
+                youtubeProbeClient.newCall(builder.build()).execute().use { resp ->
+                    val code = resp.code
+                    if (code != 200 && code != 206) return@use false
+                    val ct = resp.header("Content-Type").orEmpty()
+                    if (HighSpeedDownloadEngine.isRejectedNonMediaMime(ct)) return@use false
+                    resp.body?.source()?.request(256L) == true
+                }
+            }.getOrDefault(false)
+        }
+
+        fun pickMatchingCandidate(opts: List<VideoQualityOption>): HighSpeedDownloadEngine.RefreshedStreamUrl? {
+            val candidates = mutableListOf<HighSpeedDownloadEngine.RefreshedStreamUrl>()
+            for (opt in opts) {
+                if (isAudioTrack) {
+                    if (opt.isAudioOnly && opt.downloadUrl.contains("googlevideo.com", true)) {
+                        candidates.add(
+                            HighSpeedDownloadEngine.RefreshedStreamUrl(
+                                url = opt.downloadUrl,
+                                userAgent = opt.userAgent,
+                                referer = opt.referer,
+                                headers = opt.headers,
+                                cookies = opt.cookies
+                            )
+                        )
+                    }
+                    if (opt.auxiliaryAudioUrl.contains("googlevideo.com", true)) {
+                        candidates.add(
+                            HighSpeedDownloadEngine.RefreshedStreamUrl(
+                                url = opt.auxiliaryAudioUrl,
+                                userAgent = opt.userAgent,
+                                referer = opt.referer,
+                                headers = opt.auxiliaryAudioHeaders.ifEmpty { opt.headers },
+                                cookies = opt.cookies
+                            )
+                        )
+                    }
+                } else if (!opt.isAudioOnly && !opt.isHls && opt.downloadUrl.contains("googlevideo.com", true)) {
+                    candidates.add(
+                        HighSpeedDownloadEngine.RefreshedStreamUrl(
+                            url = opt.downloadUrl,
+                            userAgent = opt.userAgent,
+                            referer = opt.referer,
+                            headers = opt.headers,
+                            cookies = opt.cookies
+                        )
+                    )
+                }
+            }
+            val exactMatched = candidates.filter { cand ->
+                val cItag = extractItag(cand.url)
+                val cClen = extractClen(cand.url)
+                val itagOk = !targetItag.isNullOrBlank() && cItag == targetItag
+                val clenOk = expectedClen > 0L && cClen == expectedClen
+                (itagOk && (expectedClen <= 0L || cClen <= 0L || cClen == expectedClen)) ||
+                    (clenOk && (targetItag.isNullOrBlank() || cItag.isNullOrBlank() || cItag == targetItag))
+            }.distinctBy { it.url }
+
+            val ordered = if (exactMatched.isNotEmpty()) {
+                exactMatched
+            } else if (!isAudioTrack && wantedHeight > 0 && expectedClen > 0L) {
+                // Only fall back to same-clen candidates so byte offsets stay 100% aligned!
+                candidates.filter { extractClen(it.url) == expectedClen }.distinctBy { it.url }
+            } else {
+                emptyList()
+            }
+            for (cand in ordered) {
+                if (probeAtOffset(cand.url, cand.userAgent, cand.referer, cand.headers, cand.cookies)) {
+                    return cand
+                }
+            }
+            return null
+        }
+
+        // Sweep 1: rotate to alternate clients excluding any that already failed.
+        val sweepExcluded = if (failedClients.isNotEmpty()) listOf(failedClients, emptySet()) else listOf(emptySet())
+        for (excluded in sweepExcluded) {
+            val (fresh, _) = resolveYoutubeHybridWithDiagnostic(
+                context = context,
+                cleanUrl = cleanUrl,
+                videoId = videoId,
+                hasReachableMediaOption = { it.videos.any { v -> v.options.isNotEmpty() } },
+                onStatus = {},
+                excludedClients = excluded
+            )
+            val opts = fresh?.videos?.firstOrNull()?.options.orEmpty()
+            val picked = pickMatchingCandidate(opts)
+            if (picked != null) return picked
+        }
+        return null
+    }
+
+    /**
+     * Probes real payload bytes (4 KiB) past 1 MiB, 8.5 MiB, AND 25%/75% on large googlevideo.com
+     * streams using IPv4-aware BitChordHttp + exact client headers so any PO-token / ~19% cutoff is
+     * rejected cleanly during extraction rather than stalling mid-download.
      */
     private fun passesYoutubeMidStreamCheck(source: ResolvedVideoSource): Boolean {
         val topOpt = source.videos.firstOrNull()?.options?.firstOrNull { !it.isAudioOnly && !it.isHls }
@@ -535,6 +676,10 @@ object YoutubeHybridExtractor {
                 add(8_912_896L) // 8.5 MiB boundary (catches 6-9 MB PO-token cutoffs!)
             } else if (estVideoSize > 5L * 1024L * 1024L) {
                 add((estVideoSize * 6L) / 10L)
+            }
+            if (estVideoSize > 32L * 1024L * 1024L) {
+                add(estVideoSize / 4L) // 25% boundary (catches ~19% DASH cutoffs!)
+                add((estVideoSize * 3L) / 4L) // 75% boundary
             }
         }
         if (probeOffsets.isEmpty()) return true
