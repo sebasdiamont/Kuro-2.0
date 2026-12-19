@@ -2043,8 +2043,8 @@ object HighSpeedDownloadEngine {
                         if (fatalPerm != null) {
                             val perm = fatalPerm!!
                             val canRefresh = (expectedTotal <= 0L || bytesWritten < expectedTotal) &&
-                                (perm.httpStatusCode in setOf(401, 403, 404, 408, 410, 416, 429, 500, 502, 503, 504) || bytesWritten > 0L)
-                            if (canRefresh && tryRefreshActiveStream(perm.httpStatusCode)) {
+                                (perm.statusCode in setOf(401, 403, 404, 408, 410, 416, 429, 500, 502, 503, 504) || bytesWritten > 0L)
+                            if (canRefresh && tryRefreshActiveStream(perm.statusCode)) {
                                 continue
                             }
                             throw perm
