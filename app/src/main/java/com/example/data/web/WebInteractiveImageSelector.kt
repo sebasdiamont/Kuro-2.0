@@ -448,7 +448,7 @@ object WebInteractiveImageSelector {
               var origin = parsed.origin || '';
               var q = parsed.search || '';
 
-              // 3hentai: cdn.3hentai.net/d/{id}/{page}t.ext OR t.3hentai.net/d{id}/{page}t.ext -> cdn.3hentai.net/data/... & /d...
+              // 3hentai: t.3hentai.net/d{id}/{page}t.ext OR cdn.3hentai.net/d/{id}/{page}t.ext -> cdn.3hentai.net/d/... & /data/...
               if (host.indexOf('3hentai.net') !== -1) {
                 var m3 = path.match(/^(\/(?:d|data)(?:\/\d+|\d+))\/(\d+)(t?)\.(jpe?g|png|webp|avif)$/i);
                 if (m3) {
@@ -458,16 +458,16 @@ object WebInteractiveImageSelector {
                   var ext = m3[4].toLowerCase();
                   if (hasT || rawDir.indexOf('/d') === 0 || /^t\d*\./i.test(host)) {
                     var cdnOrigin = /^t\d*\./i.test(host) ? (parsed.protocol + '//cdn.3hentai.net') : origin;
-                    var dataDir = rawDir.replace(/^\/d(\/|\d)/i, '/data$1');
                     var dDir = rawDir.replace(/^\/data(\/|\d)/i, '/d$1');
-                    pushD(cdnOrigin + dataDir + '/' + pNum + '.' + ext);
+                    var dataDir = rawDir.replace(/^\/d(\/|\d)/i, '/data$1');
                     pushD(cdnOrigin + dDir + '/' + pNum + '.' + ext);
-                    pushD(cdnOrigin + dataDir + '/' + pNum + '.jpg');
-                    pushD(cdnOrigin + dataDir + '/' + pNum + '.png');
-                    pushD(cdnOrigin + dataDir + '/' + pNum + '.webp');
+                    pushD(cdnOrigin + dataDir + '/' + pNum + '.' + ext);
                     pushD(cdnOrigin + dDir + '/' + pNum + '.jpg');
                     pushD(cdnOrigin + dDir + '/' + pNum + '.png');
                     pushD(cdnOrigin + dDir + '/' + pNum + '.webp');
+                    pushD(cdnOrigin + dataDir + '/' + pNum + '.jpg');
+                    pushD(cdnOrigin + dataDir + '/' + pNum + '.png');
+                    pushD(cdnOrigin + dataDir + '/' + pNum + '.webp');
                   }
                 }
               }

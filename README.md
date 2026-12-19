@@ -23,12 +23,6 @@
 
 ---
 
-## ⚠️ Aviso importante sobre YouTube
-
-> **Nota sobre descargas de YouTube:** Actualmente la descarga de vídeos en YouTube **no funciona** de forma estable y se queda estancada debido a cambios en los sistemas de cifrado y PO Tokens del CDN. Esta funcionalidad será totalmente mejorada y optimizada en una próxima actualización de Kuro.
-
----
-
 ## Download
 
 <p align="center">

@@ -7205,9 +7205,15 @@ private suspend fun resolveDraftViewerLinksInvisibly(
     fun needsHighResLookup(img: ExtractedWebImage): Boolean =
         !img.qualityReason.contains("ruido", ignoreCase = true) &&
             !img.qualityReason.contains("fuera del visor", ignoreCase = true) &&
+            !img.qualityReason.equals("Resolución original verificada", ignoreCase = true) &&
             (img.highResUrl.isNullOrBlank() ||
                 WebPageImageScanner.isLikelyThumbnailUrl(img.highResUrl) ||
                 maxOf(img.width, img.height) < 850)
+
+    runCatching { CookieManager.getInstance().flush() }
+    val initialCookies = runCatching {
+        CookieManager.getInstance().getCookie(liveUrl).orEmpty()
+    }.getOrDefault("").ifBlank { draft.cookies }
 
     // 0. Fast Direct-CDN HEAD/Range probe (skips HTML/HiddenWebView scraping completely on sites like 3hentai/nhentai)
     val directProbeItems = draft.images
@@ -7229,7 +7235,8 @@ private suspend fun resolveDraftViewerLinksInvisibly(
             if (probeCandidates.isEmpty()) null else img.id to probeCandidates
         }
 
-    var workingDraft = draft
+    var workingDraft = if (initialCookies.isNotBlank()) draft.copy(cookies = initialCookies) else draft
+    var verifiedByProbeIds: Set<String> = emptySet()
     if (directProbeItems.isNotEmpty()) {
         val probeTotal = directProbeItems.size
         onProgress(0, probeTotal)
@@ -7237,13 +7244,14 @@ private suspend fun resolveDraftViewerLinksInvisibly(
             context = appContext,
             items = directProbeItems,
             pageReferer = liveUrl,
-            userAgent = draft.userAgent,
-            cookies = draft.cookies,
+            userAgent = workingDraft.userAgent,
+            cookies = workingDraft.cookies,
             onProgress = { done, total ->
                 onProgress(done.coerceAtMost(total), total.coerceAtLeast(probeTotal))
             }
         )
         if (probedById.isNotEmpty()) {
+            verifiedByProbeIds = probedById.keys
             workingDraft = workingDraft.copy(
                 images = workingDraft.images.map { img ->
                     val verifiedUrl = probedById[img.id] ?: return@map img
@@ -7255,7 +7263,7 @@ private suspend fun resolveDraftViewerLinksInvisibly(
                         url = verifiedUrl,
                         highResUrl = verifiedUrl,
                         candidateUrls = (listOf(verifiedUrl) + img.candidateUrls).distinct(),
-                        // Keep viewerPageUrl as a safety net so ChapterQualityGuard can still rescue if actual bytes are small
+                        // Keep viewerPageUrl as a safety net so failed-page rescue / ChapterQualityGuard can still fall back
                         viewerPageUrl = img.viewerPageUrl,
                         isLowQuality = false,
                         qualityReason = "Resolución original verificada"
@@ -7268,7 +7276,11 @@ private suspend fun resolveDraftViewerLinksInvisibly(
     currentCoroutineContext().ensureActive()
 
     val viewerUrls = workingDraft.images
-        .filter { img -> !img.viewerPageUrl.isNullOrBlank() && needsHighResLookup(img) }
+        .filter { img ->
+            img.id !in verifiedByProbeIds &&
+                !img.viewerPageUrl.isNullOrBlank() &&
+                needsHighResLookup(img)
+        }
         .mapNotNull { it.viewerPageUrl?.trim()?.takeIf { u -> u.isNotBlank() } }
         .distinct()
     if (viewerUrls.isEmpty()) {
