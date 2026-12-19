@@ -1,0 +1,16 @@
+﻿2026-12-19T16:12:27.8188342Z Post job cleanup.
+2026-12-19T16:12:28.0001133Z In post-action step
+2026-12-19T16:12:28.0009629Z ##[group]Stopping Gradle daemons
+2026-12-19T16:12:28.0010652Z Stopping Gradle daemons for /home/runner/.gradle/wrapper/dists/gradle-9.3.1-bin/23ovyewtku6u96viwx3xl3oks/gradle-9.3.1
+2026-12-19T16:12:28.0020819Z [command]/home/runner/.gradle/wrapper/dists/gradle-9.3.1-bin/23ovyewtku6u96viwx3xl3oks/gradle-9.3.1/bin/gradle --stop
+2026-12-19T16:12:28.5844325Z No Gradle daemons are running.
+2026-12-19T16:12:28.5937357Z ##[endgroup]
+2026-12-19T16:12:28.5937819Z Not performing cache-cleanup due to build failure
+2026-12-19T16:12:28.5938536Z ##[group]Caching Gradle state
+2026-12-19T16:12:32.6921651Z [command]/usr/bin/tar --posix -cf cache.tzst --exclude cache.tzst -P -C /home/runner/work/Kuro-2.0/Kuro-2.0 --files-from manifest.txt --use-compress-program zstdmt
+2026-12-19T16:12:34.3245523Z Sent 11075584 of 14616204 (75.8%), 10.6 MBs/sec
+2026-12-19T16:12:34.5456071Z Sent 14616204 of 14616204 (100.0%), 11.4 MBs/sec
+2026-12-19T16:12:34.8519968Z Saved cache entry with key gradle-home-v1|Linux-X64|build[f38b1b241f5c363ee59ff9945f51479a]-a9c303caffc7b0f6a119320064462435ff63ddf5 from /home/runner/.gradle/caches,/home/runner/.gradle/notifications,/home/runner/.gradle/.setup-gradle in 2180ms
+2026-12-19T16:12:34.8521491Z ##[endgroup]
+2026-12-19T16:12:34.8525154Z Generating Job Summary
+2026-12-19T16:12:34.8533897Z Completed post-action step

@@ -1,0 +1,36 @@
+﻿2026-12-19T16:07:22.8579102Z Current runner version: '2.338.2'
+2026-12-19T16:07:22.8596007Z ##[group]Runner Image Provisioner
+2026-12-19T16:07:22.8596716Z Hosted Compute Agent
+2026-12-19T16:07:22.8597190Z Version: 20261207.648
+2026-12-19T16:07:22.8597682Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-19T16:07:22.8598222Z Build Date: 2026-12-07T12:11:09Z
+2026-12-19T16:07:22.8598762Z Worker ID: {65d40de9-29a8-464b-b88c-3c4249a4faea}
+2026-12-19T16:07:22.8599293Z Region: us-west-2
+2026-12-19T16:07:22.8599712Z Cloud: AWS
+2026-12-19T16:07:22.8600157Z ##[endgroup]
+2026-12-19T16:07:22.8601045Z ##[group]Operating System
+2026-12-19T16:07:22.8601514Z Ubuntu
+2026-12-19T16:07:22.8602232Z 26.04.1
+2026-12-19T16:07:22.8602703Z LTS
+2026-12-19T16:07:22.8603094Z ##[endgroup]
+2026-12-19T16:07:22.8603503Z ##[group]Runner Image
+2026-12-19T16:07:22.8603983Z Image: ubuntu-26.04
+2026-12-19T16:07:22.8604551Z Version: 20261214.36.1
+2026-12-19T16:07:22.8605368Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261214.36/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-19T16:07:22.8606641Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261214.36
+2026-12-19T16:07:22.8607384Z ##[endgroup]
+2026-12-19T16:07:22.8608190Z ##[group]GITHUB_TOKEN Permissions
+2026-12-19T16:07:22.8609801Z Contents: read
+2026-12-19T16:07:22.8610219Z Metadata: read
+2026-12-19T16:07:22.8610663Z ##[endgroup]
+2026-12-19T16:07:22.8612377Z Secret source: Actions
+2026-12-19T16:07:22.8613155Z Cache mode: write
+2026-12-19T16:07:22.8613670Z Prepare workflow directory
+2026-12-19T16:07:22.8838701Z Prepare all required actions
+2026-12-19T16:07:22.8888866Z Getting action download info
+2026-12-19T16:07:23.3522835Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-19T16:07:24.0441649Z Download action repository 'actions/setup-java@v4' (SHA:cf277c60eb25467037889841efdb72551f06f6c3)
+2026-12-19T16:07:24.4099261Z Download action repository 'android-actions/setup-android@v4' (SHA:be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd)
+2026-12-19T16:07:24.6526888Z Download action repository 'gradle/actions@v4' (SHA:ed408507eac070d1f99cc633dbcf757c94c7933a)
+2026-12-19T16:07:25.3147654Z Download action repository 'actions/upload-artifact@v7' (SHA:cf430e030ddbb5b0abf93d22962f4752f3646cd9)
+2026-12-19T16:07:25.5419623Z Complete job name: Compile Kuro APK

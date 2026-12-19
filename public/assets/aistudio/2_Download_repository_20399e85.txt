@@ -1,0 +1,73 @@
+﻿2026-12-19T16:07:25.6009909Z ##[group]Run actions/checkout@v4
+2026-12-19T16:07:25.6010450Z with:
+2026-12-19T16:07:25.6010764Z   repository: sebasdiamont/Kuro-2.0
+2026-12-19T16:07:25.6013034Z   token: ***
+2026-12-19T16:07:25.6013375Z   ssh-strict: true
+2026-12-19T16:07:25.6013701Z   ssh-user: git
+2026-12-19T16:07:25.6014015Z   persist-credentials: true
+2026-12-19T16:07:25.6014315Z   clean: true
+2026-12-19T16:07:25.6014631Z   sparse-checkout-cone-mode: true
+2026-12-19T16:07:25.6014977Z   fetch-depth: 1
+2026-12-19T16:07:25.6015256Z   fetch-tags: false
+2026-12-19T16:07:25.6015544Z   show-progress: true
+2026-12-19T16:07:25.6015848Z   lfs: false
+2026-12-19T16:07:25.6016121Z   submodules: false
+2026-12-19T16:07:25.6016460Z   set-safe-directory: true
+2026-12-19T16:07:25.6016798Z   allow-unsafe-pr-checkout: false
+2026-12-19T16:07:25.6017272Z ##[endgroup]
+2026-12-19T16:07:25.6872380Z Syncing repository: sebasdiamont/Kuro-2.0
+2026-12-19T16:07:25.6874424Z ##[group]Getting Git version info
+2026-12-19T16:07:25.6875113Z Working directory is '/home/runner/work/Kuro-2.0/Kuro-2.0'
+2026-12-19T16:07:25.6876176Z [command]/usr/bin/git version
+2026-12-19T16:07:25.6876689Z git version 2.56.1
+2026-12-19T16:07:25.6878131Z ##[endgroup]
+2026-12-19T16:07:25.6882906Z Temporarily overriding HOME='/home/runner/work/_temp/2fa2a8bd-0c95-4293-bce1-da6e3634a638' before making global git config changes
+2026-12-19T16:07:25.6884150Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-19T16:07:25.6885172Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/Kuro-2.0/Kuro-2.0
+2026-12-19T16:07:25.7248199Z Deleting the contents of '/home/runner/work/Kuro-2.0/Kuro-2.0'
+2026-12-19T16:07:25.7249583Z ##[group]Initializing the repository
+2026-12-19T16:07:25.7260772Z [command]/usr/bin/git init /home/runner/work/Kuro-2.0/Kuro-2.0
+2026-12-19T16:07:25.7423156Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-19T16:07:25.7442431Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-19T16:07:25.7447864Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-19T16:07:25.7448745Z hint: call:
+2026-12-19T16:07:25.7449444Z hint:
+2026-12-19T16:07:25.7463403Z hint: 	git config --global init.defaultBranch <name>
+2026-12-19T16:07:25.7464790Z hint:
+2026-12-19T16:07:25.7465410Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-19T16:07:25.7466631Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-19T16:07:25.7467339Z hint:
+2026-12-19T16:07:25.7468106Z hint: 	git branch -m <name>
+2026-12-19T16:07:25.7468616Z hint:
+2026-12-19T16:07:25.7469404Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-19T16:07:25.7470448Z Initialized empty Git repository in /home/runner/work/Kuro-2.0/Kuro-2.0/.git/
+2026-12-19T16:07:25.7472385Z [command]/usr/bin/git remote add origin https://github.com/sebasdiamont/Kuro-2.0
+2026-12-19T16:07:25.8323936Z ##[endgroup]
+2026-12-19T16:07:25.8325438Z ##[group]Disabling automatic garbage collection
+2026-12-19T16:07:25.8327805Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-19T16:07:25.8370815Z ##[endgroup]
+2026-12-19T16:07:25.8371597Z ##[group]Setting up auth
+2026-12-19T16:07:25.8375947Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-19T16:07:25.8399634Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-19T16:07:25.9785159Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-19T16:07:25.9807126Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-19T16:07:25.9987618Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-19T16:07:26.0010833Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-19T16:07:26.0185985Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-19T16:07:26.0571209Z ##[endgroup]
+2026-12-19T16:07:26.0572341Z ##[group]Fetching the repository
+2026-12-19T16:07:26.0576897Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +a9c303caffc7b0f6a119320064462435ff63ddf5:refs/remotes/origin/main
+2026-12-19T16:07:29.2106136Z From https://github.com/sebasdiamont/Kuro-2.0
+2026-12-19T16:07:29.2107400Z  * [new ref]         a9c303caffc7b0f6a119320064462435ff63ddf5 -> origin/main
+2026-12-19T16:07:29.2109087Z ##[endgroup]
+2026-12-19T16:07:29.2110764Z ##[group]Determining the checkout info
+2026-12-19T16:07:29.2111607Z ##[endgroup]
+2026-12-19T16:07:29.2115970Z [command]/usr/bin/git sparse-checkout disable
+2026-12-19T16:07:29.2165562Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-19T16:07:29.2185936Z ##[group]Checking out the ref
+2026-12-19T16:07:29.2190066Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+2026-12-19T16:07:29.3808958Z Switched to a new branch 'main'
+2026-12-19T16:07:29.3815331Z branch 'main' set up to track 'origin/main'.
+2026-12-19T16:07:29.3826632Z ##[endgroup]
+2026-12-19T16:07:29.3875441Z [command]/usr/bin/git log -1 --format=%H
+2026-12-19T16:07:29.3894142Z a9c303caffc7b0f6a119320064462435ff63ddf5
