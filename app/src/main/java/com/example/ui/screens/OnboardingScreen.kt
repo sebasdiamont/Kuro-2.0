@@ -205,6 +205,18 @@ fun OnboardingScreen(
                 } else {
                     listOf("Generador IA Local", "Audiolibro TTS", "Privado y Offline")
                 }
+            ),
+            OnboardingSlide(
+                badge = if (s.isEnglish) "Important Notice" else "Aviso importante",
+                title = if (s.isEnglish) "YouTube Downloads" else "Descargas de YouTube",
+                body = if (s.isEnglish) "Currently YouTube video downloading is not working and will be improved in a future update." else "Actualmente la descarga de vídeos en YouTube no funciona y se mejorará en una próxima actualización.",
+                icon = Icons.Default.Warning,
+                glyphText = null,
+                highlights = if (s.isEnglish) {
+                    listOf("Future Update", "CDN Fix", "In Progress")
+                } else {
+                    listOf("Próxima mejora", "Optimización CDN", "En desarrollo")
+                }
             )
         )
     }

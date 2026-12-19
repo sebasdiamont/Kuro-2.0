@@ -1,9 +1,9 @@
-# Kuro Library 2.0
+# Kuro Library 3.0
 
 <p align="center">
   <strong>A digital library and multimedia hub for Android.</strong>
   <br>
-  Read, organize, translate, stream and download books, manga, music and videos in one place.
+  Read, organize, translate, stream and download books, manga, music, and videos in one place.
 </p>
 
 <p align="center">
@@ -16,9 +16,16 @@
   <a href="https://github.com/sebasdiamont/Kuro-2.0">
     <img src="https://img.shields.io/github/last-commit/sebasdiamont/Kuro-2.0?style=flat-square" alt="Last Commit">
   </a>
+  <img src="https://img.shields.io/badge/Version-3.0-8b5cf6?style=flat-square" alt="Version 3.0">
   <img src="https://img.shields.io/badge/Platform-Android_8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Language-Kotlin-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin">
 </p>
+
+---
+
+## ⚠️ Aviso importante sobre YouTube
+
+> **Nota sobre descargas de YouTube:** Actualmente la descarga de vídeos en YouTube **no funciona** de forma estable y se queda estancada debido a cambios en los sistemas de cifrado y PO Tokens del CDN. Esta funcionalidad será totalmente mejorada y optimizada en una próxima actualización de Kuro.
 
 ---
 
@@ -40,11 +47,11 @@ Download the latest APK from the [Releases](https://github.com/sebasdiamont/Kuro
 
 ---
 
-## Features
+## Features (Kuro 3.0)
 
 ### Library & Organization
 - **Personal Library, Series & Collections:** Manage books, web novels, manga, and local documents with reading progress, bookmarks, history, and custom series/collections.
-- **Encrypted Private Vault:** Dedicated hidden vault for sensitive items protected with local encryption.
+- **Encrypted Private Vault:** Dedicated hidden vault for sensitive items protected with local encryption (AES-256).
 - **Backup & Offline Storage:** Export and restore local backups, plus full offline access to downloaded and imported media.
 
 ### Universal Reader & Translation
@@ -65,12 +72,6 @@ Download the latest APK from the [Releases](https://github.com/sebasdiamont/Kuro
 
 ---
 
-## Screenshots
-
-<!-- Add screenshots here -->
-
----
-
 ## Tech Stack
 
 | Component | Technology |
@@ -83,20 +84,6 @@ Download the latest APK from the [Releases](https://github.com/sebasdiamont/Kuro
 | **AI & Translation** | ML Kit (OCR, Language ID, On-Device Translation), ONNX Runtime |
 | **Archives & Networking** | OkHttp, Commons Compress, XZ, Junrar |
 | **CI / CD** | GitHub Actions |
-
----
-
-## Build
-
-APK builds are automated using GitHub Actions.
-
-[![Build APK](https://github.com/sebasdiamont/Kuro-2.0/actions/workflows/build-apk.yml/badge.svg)](https://github.com/sebasdiamont/Kuro-2.0/actions/workflows/build-apk.yml)
-
-To download an automated build:
-
-1. Open [Actions](https://github.com/sebasdiamont/Kuro-2.0/actions/workflows/build-apk.yml).
-2. Select a successful workflow run.
-3. Download the `Kuro-Library-Debug-APK` (or `Kuro-Library-Release-APK`) artifact.
 
 ---
 
@@ -115,18 +102,9 @@ To download an automated build:
 - **Source code:** [GitHub Repository](https://github.com/sebasdiamont/Kuro-2.0)
 - **Releases:** [Download](https://github.com/sebasdiamont/Kuro-2.0/releases)
 - **Issues:** [Report a bug](https://github.com/sebasdiamont/Kuro-2.0/issues)
-- **Builds:** [GitHub Actions](https://github.com/sebasdiamont/Kuro-2.0/actions)
-
----
-
-## Disclaimer
-
-Kuro Library is an independent project and is not affiliated with or endorsed by Wattpad, Webnovel, Google, or any other third-party platform.
-
-Users are responsible for complying with applicable copyright laws and the terms of service of external platforms.
 
 ---
 
 <p align="center">
-  <sub>Kuro Library 2.0 · Independent Android Project</sub>
+  <sub>Kuro Library 3.0 · Independent Android Project</sub>
 </p>
