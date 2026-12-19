@@ -4181,7 +4181,7 @@ object WebSeriesCrawler {
         items: List<Pair<String, List<String>>>,
         pageReferer: String,
         adGuardEnabled: Boolean,
-        jsConcurrency: Int = 6,
+        jsConcurrency: Int = 8,
         onImageFetched: (slotKey: String, urlUsed: String, image: WebViewFetchedImage) -> Unit,
         onImageFailed: (slotKey: String, error: String) -> Unit = { _, _ -> }
     ): Int {
@@ -4254,7 +4254,7 @@ object WebSeriesCrawler {
                                 }
                             }.toString()
                             val safeAnchorOrigin = org.json.JSONObject.quote(anchorOrigin)
-                            val clampedConc = jsConcurrency.coerceIn(2, 8)
+                            val clampedConc = jsConcurrency.coerceIn(2, 10)
                             val script = """
                                 (async function(groups, anchorOrigin) {
                                   function blobToBase64(blob) {
@@ -4286,14 +4286,14 @@ object WebSeriesCrawler {
                                   async function tryFetch(u, opts) {
                                     try {
                                       var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                                      var timer = ctrl ? setTimeout(function() { try { ctrl.abort(); } catch (ae) {} }, 12000) : null;
+                                      var timer = ctrl ? setTimeout(function() { try { ctrl.abort(); } catch (ae) {} }, 8000) : null;
                                       var reqOpts = ctrl ? Object.assign({}, opts, { signal: ctrl.signal }) : opts;
                                       var resp = await fetch(u, reqOpts);
                                       if (timer) clearTimeout(timer);
                                       if (resp && resp.ok) {
                                         var ct = ((resp.headers && resp.headers.get('content-type')) || '').toLowerCase();
                                         if (ct.indexOf('text/html') !== -1 || ct.indexOf('application/json') !== -1) {
-                                          return { ok: false, err: 'HTML/JSON (' + ct + ')' };
+                                          return { ok: false, status: resp.status || 0, err: 'HTML/JSON (' + ct + ')' };
                                         }
                                         var blob = await resp.blob();
                                         if (blob && blob.size > 128) {
@@ -4302,11 +4302,12 @@ object WebSeriesCrawler {
                                             return { ok: true, mime: parsed.mime, b64: parsed.b64, url: u };
                                           }
                                         }
-                                        return { ok: false, err: 'empty_blob' };
+                                        return { ok: false, status: resp.status || 0, err: 'empty_blob' };
                                       }
-                                      return { ok: false, err: 'HTTP ' + (resp ? resp.status : 0) };
+                                      var st = resp ? resp.status : 0;
+                                      return { ok: false, status: st, err: 'HTTP ' + st };
                                     } catch (e) {
-                                      return { ok: false, err: String(e && e.message || e || 'fetch_err') };
+                                      return { ok: false, status: 0, err: String(e && e.message || e || 'fetch_err') };
                                     }
                                   }
                                   function tryXhr(u, withCreds) {
@@ -4316,49 +4317,114 @@ object WebSeriesCrawler {
                                         xhr.open('GET', u, true);
                                         xhr.responseType = 'blob';
                                         xhr.withCredentials = !!withCreds;
-                                        xhr.timeout = 12000;
+                                        xhr.timeout = 8000;
                                         xhr.onload = function() {
                                           if (xhr.status >= 200 && xhr.status < 300 && xhr.response && xhr.response.size > 128) {
                                             var ct = (xhr.getResponseHeader('content-type') || '').toLowerCase();
-                                            if (ct.indexOf('text/html') !== -1) { resolve({ ok: false, err: 'HTML' }); return; }
+                                            if (ct.indexOf('text/html') !== -1) { resolve({ ok: false, status: xhr.status, err: 'HTML' }); return; }
                                             blobToBase64(xhr.response).then(function(parsed) {
                                               if (parsed && parsed.b64) resolve({ ok: true, mime: parsed.mime, b64: parsed.b64, url: u });
-                                              else resolve({ ok: false, err: 'b64_err' });
-                                            }).catch(function() { resolve({ ok: false, err: 'b64_err' }); });
+                                              else resolve({ ok: false, status: xhr.status, err: 'b64_err' });
+                                            }).catch(function() { resolve({ ok: false, status: xhr.status, err: 'b64_err' }); });
                                           } else {
-                                            resolve({ ok: false, err: 'XHR HTTP ' + xhr.status });
+                                            resolve({ ok: false, status: xhr.status || 0, err: 'XHR HTTP ' + xhr.status });
                                           }
                                         };
-                                        xhr.onerror = function() { resolve({ ok: false, err: 'xhr_err' }); };
-                                        xhr.ontimeout = function() { resolve({ ok: false, err: 'xhr_timeout' }); };
+                                        xhr.onerror = function() { resolve({ ok: false, status: 0, err: 'xhr_err' }); };
+                                        xhr.ontimeout = function() { resolve({ ok: false, status: 0, err: 'xhr_timeout' }); };
                                         xhr.send();
-                                      } catch (xe) { resolve({ ok: false, err: 'xhr_ex' }); }
+                                      } catch (xe) { resolve({ ok: false, status: 0, err: 'xhr_ex' }); }
+                                    });
+                                  }
+                                  function tryImgCanvas(u, isSame, noReferrer) {
+                                    return new Promise(function(resolve) {
+                                      try {
+                                        var img = new Image();
+                                        if (!isSame) img.crossOrigin = 'anonymous';
+                                        if (noReferrer) img.referrerPolicy = 'no-referrer';
+                                        img.decoding = 'sync';
+                                        var done = false;
+                                        var timer = setTimeout(function() {
+                                          if (!done) { done = true; resolve({ ok: false, err: 'img_timeout' }); }
+                                        }, 7000);
+                                        img.onload = function() {
+                                          if (done) return;
+                                          done = true;
+                                          clearTimeout(timer);
+                                          try {
+                                            var w = img.naturalWidth || img.width;
+                                            var h = img.naturalHeight || img.height;
+                                            if (w > 0 && h > 0) {
+                                              var cv = document.createElement('canvas');
+                                              cv.width = w;
+                                              cv.height = h;
+                                              var ctx = cv.getContext('2d');
+                                              ctx.drawImage(img, 0, 0);
+                                              var dataUrl = cv.toDataURL('image/png');
+                                              var comma = dataUrl.indexOf(',');
+                                              if (comma > 0) {
+                                                resolve({ ok: true, mime: 'image/png', b64: dataUrl.substring(comma + 1), url: u });
+                                                return;
+                                              }
+                                            }
+                                            resolve({ ok: false, err: 'canvas_empty' });
+                                          } catch (ce) {
+                                            resolve({ ok: false, err: 'canvas_err:' + (ce && ce.message || ce) });
+                                          }
+                                        };
+                                        img.onerror = function() {
+                                          if (!done) { done = true; clearTimeout(timer); resolve({ ok: false, err: 'img_error' }); }
+                                        };
+                                        img.src = u;
+                                      } catch (e2) {
+                                        resolve({ ok: false, err: 'img_ex' });
+                                      }
                                     });
                                   }
                                   async function fetchOne(u) {
                                     var same = isSameOriginUrl(u);
                                     var lastErr = 'failed';
+                                    var lastStatus = 0;
                                     if (same) {
                                       var a = await tryFetch(u, { credentials: 'include', mode: 'same-origin' });
                                       if (a.ok) return a;
                                       lastErr = a.err || lastErr;
+                                      lastStatus = a.status || 0;
+                                      if (lastStatus === 404 || lastStatus === 410) return { ok: false, err: lastErr };
                                       var b = await tryFetch(u, { credentials: 'omit', mode: 'same-origin', referrerPolicy: 'no-referrer' });
                                       if (b.ok) return b;
                                       lastErr = b.err || lastErr;
+                                      if (b.status) lastStatus = b.status;
+                                      if (lastStatus === 404 || lastStatus === 410) return { ok: false, err: lastErr };
                                     } else {
                                       var c1 = await tryFetch(u, { credentials: 'include', mode: 'cors' });
                                       if (c1.ok) return c1;
                                       lastErr = c1.err || lastErr;
+                                      lastStatus = c1.status || 0;
+                                      if (lastStatus === 404 || lastStatus === 410) return { ok: false, err: lastErr };
                                       var c2 = await tryFetch(u, { credentials: 'omit', mode: 'cors', referrerPolicy: 'no-referrer' });
                                       if (c2.ok) return c2;
                                       lastErr = c2.err || lastErr;
+                                      if (c2.status) lastStatus = c2.status;
+                                      if (lastStatus === 404 || lastStatus === 410) return { ok: false, err: lastErr };
                                     }
-                                    var x1 = await tryXhr(u, true);
-                                    if (x1.ok) return x1;
-                                    lastErr = x1.err || lastErr;
-                                    var x2 = await tryXhr(u, false);
-                                    if (x2.ok) return x2;
-                                    lastErr = x2.err || lastErr;
+                                    if (lastStatus === 0) {
+                                      var x1 = await tryXhr(u, true);
+                                      if (x1.ok) return x1;
+                                      lastErr = x1.err || lastErr;
+                                      if (x1.status === 404 || x1.status === 410) return { ok: false, err: lastErr };
+                                      if (!x1.status) {
+                                        var x2 = await tryXhr(u, false);
+                                        if (x2.ok) return x2;
+                                        lastErr = x2.err || lastErr;
+                                      }
+                                    }
+                                    var ic1 = await tryImgCanvas(u, same, false);
+                                    if (ic1.ok) return ic1;
+                                    lastErr = ic1.err || lastErr;
+                                    var ic2 = await tryImgCanvas(u, same, true);
+                                    if (ic2.ok) return ic2;
+                                    lastErr = ic2.err || lastErr;
                                     return { ok: false, err: lastErr };
                                   }
                                   async function fetchGroup(cands) {
@@ -4456,12 +4522,32 @@ object WebSeriesCrawler {
                             }
                         }
 
+                        val syntheticAnchorUrl = if (anchorOrigin.startsWith("http", ignoreCase = true)) {
+                            "$anchorOrigin/__kuro_same_origin_bridge__"
+                        } else {
+                            ""
+                        }
+                        val syntheticAnchorHtmlBytes = "<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>"
+                            .toByteArray(Charsets.UTF_8)
+
                         webView.webChromeClient = WebChromeClient()
                         webView.webViewClient = object : WebViewClient() {
                             override fun shouldInterceptRequest(
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): WebResourceResponse? {
+                                val reqUrl = request?.url?.toString()?.substringBefore('#')?.substringBefore('?').orEmpty()
+                                if (syntheticAnchorUrl.isNotBlank() && reqUrl.equals(syntheticAnchorUrl, ignoreCase = true)) {
+                                    // Serves a clean, genuine same-origin HTML document instantaneously (0 ms, no CSP, no 403, real origin + cookies)
+                                    return WebResourceResponse(
+                                        "text/html",
+                                        "utf-8",
+                                        200,
+                                        "OK",
+                                        mapOf("Cache-Control" to "no-store"),
+                                        ByteArrayInputStream(syntheticAnchorHtmlBytes)
+                                    )
+                                }
                                 if (!adGuardEnabled) return null
                                 val host = request?.url?.host?.lowercase() ?: return null
                                 return if (AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) {
@@ -4477,7 +4563,7 @@ object WebSeriesCrawler {
                                 pendingPollRunnable?.let { view?.removeCallbacks(it) }
                                 val r = Runnable { pollAnchorReady(activeGen, 0) }
                                 pendingPollRunnable = r
-                                view?.postDelayed(r, 180L)
+                                view?.postDelayed(r, 120L)
                             }
 
                             override fun onReceivedError(
@@ -4486,7 +4572,10 @@ object WebSeriesCrawler {
                                 error: WebResourceError?
                             ) {
                                 if (request?.isForMainFrame == true && !startedScript && error?.errorCode != WebViewClient.ERROR_UNKNOWN) {
-                                    // Even on main-frame error, still attempt launch if origin committed; otherwise finish cleanly
+                                    val reqUrl = request.url?.toString()?.substringBefore('#')?.substringBefore('?').orEmpty()
+                                    if (syntheticAnchorUrl.isNotBlank() && reqUrl.equals(syntheticAnchorUrl, ignoreCase = true)) {
+                                        return
+                                    }
                                     val curOrigin = view?.url.orEmpty()
                                     if (anchorOrigin.isNotBlank() && curOrigin.startsWith(anchorOrigin, ignoreCase = true)) {
                                         launchBatchScript()
@@ -4497,25 +4586,22 @@ object WebSeriesCrawler {
                             }
                         }
 
-                        val extraHeaders = if (pageReferer.isNotBlank()) {
-                            mapOf("Referer" to pageReferer)
-                        } else {
-                            emptyMap()
-                        }
-                        if (extraHeaders.isNotEmpty()) {
-                            webView.loadUrl(anchorUrl, extraHeaders)
+                        if (syntheticAnchorUrl.isNotBlank()) {
+                            webView.loadUrl(syntheticAnchorUrl)
                         } else {
                             webView.loadUrl(anchorUrl)
                         }
-                        // Safety fallback in case onPageFinished is delayed on raw image response
+                        // Hard safety timer: launch if origin committed, otherwise finish cleanly so we never hang!
                         webView.postDelayed({
                             if (!destroyed && !finished && !startedScript) {
                                 val curUrl = webView.url.orEmpty()
                                 if (anchorOrigin.isNotBlank() && curUrl.startsWith(anchorOrigin, ignoreCase = true)) {
                                     launchBatchScript()
+                                } else {
+                                    finishSession()
                                 }
                             }
-                        }, 4_500L)
+                        }, 5_000L)
                     }
                 }
             }

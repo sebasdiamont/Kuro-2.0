@@ -155,7 +155,7 @@ object WebMangaCreator {
 
     private fun hostStateFor(hostKey: String): HostTrafficState =
         hostTrafficStates.computeIfAbsent(hostKey) {
-            HostTrafficState(initialLimit = if (isCloudflareSensitiveGalleryHost(hostKey)) 4 else 10)
+            HostTrafficState(initialLimit = 10)
         }
 
     private fun recordHostOutcome(
@@ -169,7 +169,7 @@ object WebMangaCreator {
         val hostKey = extractHostKey(urlStr)
         if (hostKey.isBlank()) return
         val state = hostStateFor(hostKey)
-        val maxCap = if (isCloudflareSensitiveGalleryHost(hostKey)) 10 else 28
+        val maxCap = if (isCloudflareSensitiveGalleryHost(hostKey)) 16 else 28
         val nowMono = System.nanoTime() / 1_000_000L
         synchronized(state.lock) {
             when {
@@ -1634,6 +1634,7 @@ object WebMangaCreator {
 
                         val pass2Calls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
                         val pass2Sem = Semaphore(if (isCfGalleryBatch) 3 else 4)
+                        val urlConn403Count = AtomicInteger(0)
                         coroutineScope {
                             val rescueJob = coroutineContext[Job]
                             val isRescueCancelled = { rescueJob?.isActive == false }
@@ -1674,8 +1675,44 @@ object WebMangaCreator {
                                                 val payload = out.payload
                                                 if (payload != null && payload.bytes.isNotEmpty()) {
                                                     writeRescuedPayload(slot, payload)
-                                                } else if (!out.error.isNullOrBlank()) {
-                                                    failedSlots[slot.chIdx][slot.imgIdx] = slot.img.copy(lastError = out.error)
+                                                } else {
+                                                    // Extra native Android HttpURLConnection rescue (different TLS/ALPN stack from OkHttp),
+                                                    // capped to 2 candidates and circuit-broken after 3 host 403s so we fly straight into Pass 3A.
+                                                    val urlConnHit = if (urlConn403Count.get() < 3) {
+                                                        expandedCandidates
+                                                            .filter { it.startsWith("http", ignoreCase = true) }
+                                                            .distinct()
+                                                            .take(2)
+                                                            .firstNotNullOfOrNull { cand ->
+                                                                if (isRescueCancelled() || urlConn403Count.get() >= 3) null
+                                                                else fetchImageViaHttpUrlConnection(
+                                                                    rawUrl = cand,
+                                                                    referer = chapterReferer,
+                                                                    userAgent = cleanUa,
+                                                                    cookies = freshCookies,
+                                                                    isCancelledOrPaused = isRescueCancelled,
+                                                                    onHttp403 = { urlConn403Count.incrementAndGet() }
+                                                                )
+                                                            }
+                                                    } else null
+                                                    val urlConnNorm = urlConnHit?.let { (b, ct, finalU) ->
+                                                        validateAndNormalizeImage(b, ct, finalU)?.let { norm ->
+                                                            VerifiedImagePayload(
+                                                                bytes = norm.first,
+                                                                ext = norm.second,
+                                                                urlUsed = finalU,
+                                                                width = norm.third.first,
+                                                                height = norm.third.second,
+                                                                isThumbnailWarning = isLowResThumbnailDims(norm.third.first, norm.third.second, finalU, slot.img.width),
+                                                                candidatesTested = 2
+                                                            )
+                                                        }
+                                                    }
+                                                    if (urlConnNorm != null && urlConnNorm.bytes.isNotEmpty()) {
+                                                        writeRescuedPayload(slot, urlConnNorm)
+                                                    } else if (!out.error.isNullOrBlank()) {
+                                                        failedSlots[slot.chIdx][slot.imgIdx] = slot.img.copy(lastError = out.error)
+                                                    }
                                                 }
                                             }.onFailure { err ->
                                                 if (err is kotlinx.coroutines.CancellationException) throw err
@@ -1728,8 +1765,7 @@ object WebMangaCreator {
                     for ((groupRefKey, groupItems) in groupsByOrigin) {
                         coroutineContext.ensureActive()
                         val originReferer = groupRefKey.substringAfter('|', "")
-                        val primaryHost = extractHostKey(groupItems.first().second.first())
-                        val conc = if (isCloudflareSensitiveGalleryHost(primaryHost)) 5 else 6
+                        val conc = 8
                         runCatching {
                             WebSeriesCrawler.fetchImagesSameOriginBatchViaCdnWebView(
                                 context = context,
@@ -4096,24 +4132,12 @@ object WebMangaCreator {
         val rawRefModes = buildList {
             if (pageReferer.isNotBlank()) add(0 to pageReferer)
             if (originRef.isNotBlank() && originRef != pageReferer) add(1 to originRef)
-            val apexSite = extractRegistrableSite(extractHostKey(pageReferer))
-            if (apexSite.isNotBlank() && (apexSite.contains("3hentai.net") || apexSite.contains("nhentai.net"))) {
-                val apexRef = "https://$apexSite/"
-                if (apexRef != originRef && apexRef != pageReferer) add(3 to apexRef)
-            }
             add(2 to "")
         }.distinctBy { it.second }
         val imageExtPathRe = Regex("""\.(?:jpe?g|png|webp|avif|gif|bmp)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
-        val hasCfSensitiveProbeTarget = cleanItems.any { (_, urls) ->
-            urls.any { isCloudflareSensitiveGalleryHost(extractHostKey(it)) }
-        }
-        val workerCount = if (hasCfSensitiveProbeTarget) {
-            4.coerceAtMost(total)
-        } else {
-            (if (context != null) AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context) else 16)
-                .coerceIn(8, 24)
-                .coerceAtMost(total)
-        }
+        val workerCount = (if (context != null) AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context) else 16)
+            .coerceIn(8, 24)
+            .coerceAtMost(total)
 
         fun buildProbeRequest(urlStr: String, activeReferer: String, useHead: Boolean): Request {
             val reqBuilder = Request.Builder()
@@ -4759,6 +4783,55 @@ object WebMangaCreator {
             Thread.sleep(minOf(step, totalMs - waited))
             waited += step
         }
+    }
+
+    private fun fetchImageViaHttpUrlConnection(
+        rawUrl: String,
+        referer: String,
+        userAgent: String,
+        cookies: String,
+        isCancelledOrPaused: () -> Boolean = { false },
+        onHttp403: () -> Unit = {}
+    ): Triple<ByteArray, String, String>? {
+        val originRef = extractOriginReferer(referer)
+        val refTries = listOf(referer, originRef, "").distinct()
+        var recorded403 = false
+        for (ref in refTries) {
+            if (isCancelledOrPaused()) return null
+            var conn: java.net.HttpURLConnection? = null
+            try {
+                val opened = URL(rawUrl).openConnection() as? java.net.HttpURLConnection ?: continue
+                conn = opened
+                opened.instanceFollowRedirects = true
+                opened.connectTimeout = 5_000
+                opened.readTimeout = 8_000
+                opened.requestMethod = "GET"
+                opened.setRequestProperty("Accept", "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.9,*/*;q=0.5")
+                opened.setRequestProperty("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+                if (userAgent.isNotBlank()) opened.setRequestProperty("User-Agent", userAgent)
+                if (ref.isNotBlank()) opened.setRequestProperty("Referer", ref)
+                val merged = getMergedCookieHeader(rawUrl, cookies)
+                if (merged.isNotBlank()) opened.setRequestProperty("Cookie", merged)
+                val code = opened.responseCode
+                if (code in 200..299) {
+                    val ct = opened.contentType?.lowercase().orEmpty()
+                    val bytes = opened.inputStream.use { it.readBytes() }
+                    if (bytes.size >= 128 && !ct.contains("text/html")) {
+                        return Triple(bytes, ct, opened.url?.toString() ?: rawUrl)
+                    }
+                } else if (code == 404 || code == 410) {
+                    break
+                } else if (code == 403 && !recorded403) {
+                    recorded403 = true
+                    onHttp403()
+                }
+            } catch (_: Throwable) {
+                // try next referer
+            } finally {
+                runCatching { conn?.disconnect() }
+            }
+        }
+        return null
     }
 
     private fun fetchImageBytesWithRetry(
