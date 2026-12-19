@@ -1339,9 +1339,11 @@ object YoutubeHybridExtractor {
                     val lastCallbackMono = AtomicLong(System.nanoTime())
                     val lastProgressMono = AtomicLong(System.nanoTime())
                     val sawRealProgress = AtomicBoolean(false)
+                    val isPostProcessingActive = AtomicBoolean(false)
                     val stalledReason = java.util.concurrent.atomic.AtomicReference<String?>(null)
                     val initialNoProgressTimeoutMs = if (isYoutube) 28_000L else 24_000L
-                    val midDownloadStallTimeoutMs = if (isYoutube) 22_000L else 36_000L
+                    val midDownloadStallTimeoutMs = 60_000L
+                    val postProcessTimeoutMs = 180_000L
                     val attemptStartedMono = System.nanoTime()
                     withContext(Dispatchers.IO) {
                         val req = YoutubeDLRequest(videoUrl).apply {
@@ -1351,14 +1353,15 @@ object YoutubeHybridExtractor {
                             addOption("--no-mtime")
                             addOption("--no-color")
                             addOption("--progress")
+                            addOption("--continue")
                             addOption("--geo-bypass")
                             addOption("--newline")
                             addOption("--force-ipv4")
-                            addOption("--socket-timeout", "10")
-                            addOption("--extractor-retries", "2")
+                            addOption("--socket-timeout", "25")
+                            addOption("--extractor-retries", "3")
                             addOption("--concurrent-fragments", if (isYoutube) "1" else if (idx == 0) "2" else "1")
-                            addOption("--retries", "3")
-                            addOption("--fragment-retries", "3")
+                            addOption("--retries", "10")
+                            addOption("--fragment-retries", "10")
                             addOption("--buffer-size", "16k")
                             if (!attempt.httpChunkSize.isNullOrBlank()) {
                                 addOption("--http-chunk-size", attempt.httpChunkSize)
@@ -1418,10 +1421,14 @@ object YoutubeHybridExtractor {
                                     runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
                                     break
                                 }
-                                if (sawRealProgress.get() && (noProgressMs > midDownloadStallTimeoutMs || silenceMs > 28_000L)) {
-                                    stalledReason.compareAndSet(null, "La descarga dejó de avanzar en yt-dlp")
-                                    runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-                                    break
+                                if (sawRealProgress.get()) {
+                                    val allowedIdleMs = if (isPostProcessingActive.get()) postProcessTimeoutMs else midDownloadStallTimeoutMs
+                                    val allowedSilenceMs = if (isPostProcessingActive.get()) postProcessTimeoutMs else 75_000L
+                                    if (noProgressMs > allowedIdleMs || silenceMs > allowedSilenceMs) {
+                                        stalledReason.compareAndSet(null, "La descarga dejó de avanzar en yt-dlp")
+                                        runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+                                        break
+                                    }
                                 }
                                 try {
                                     Thread.sleep(250L)
@@ -1450,6 +1457,9 @@ object YoutubeHybridExtractor {
                                     val postProcessing = parsed.stageText.contains("Combinando") ||
                                         parsed.stageText.contains("Finalizando") ||
                                         parsed.stageText.contains("Extrayendo")
+                                    if (postProcessing) {
+                                        isPostProcessingActive.set(true)
+                                    }
                                     if (pctAdvanced || bytesAdvanced || postProcessing) {
                                         sawRealProgress.set(true)
                                         lastProgressMono.set(System.nanoTime())

@@ -3910,13 +3910,16 @@ object WebSeriesCrawler {
                                   } catch (e) { resolve(null); }
                                 });
                               }
-                              async function fetchOne(targetUrl, allowCanvasFallback) {
+                              async function tryFetchMode(targetUrl, opts) {
                                 try {
                                   var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                                  var fetchTimer = ctrl ? setTimeout(function() { try { ctrl.abort(); } catch (ae) {} }, 4500) : null;
-                                  var resp = await fetch(targetUrl, ctrl ? { credentials: 'include', signal: ctrl.signal } : { credentials: 'include' });
+                                  var fetchTimer = ctrl ? setTimeout(function() { try { ctrl.abort(); } catch (ae) {} }, 8000) : null;
+                                  var reqOpts = ctrl ? Object.assign({}, opts, { signal: ctrl.signal }) : opts;
+                                  var resp = await fetch(targetUrl, reqOpts);
                                   if (fetchTimer) clearTimeout(fetchTimer);
                                   if (resp && resp.ok) {
+                                    var ct = ((resp.headers && resp.headers.get('content-type')) || '').toLowerCase();
+                                    if (ct.indexOf('text/html') !== -1) return null;
                                     var blob = await resp.blob();
                                     if (blob && blob.size > 32) {
                                       var parsed = await blobToBase64(blob);
@@ -3924,12 +3927,21 @@ object WebSeriesCrawler {
                                     }
                                   }
                                 } catch (e) {}
+                                return null;
+                              }
+                              async function fetchOne(targetUrl, allowCanvasFallback) {
+                                var r1 = await tryFetchMode(targetUrl, { credentials: 'include', mode: 'cors' });
+                                if (r1) return r1;
+                                var r2 = await tryFetchMode(targetUrl, { credentials: 'omit', mode: 'cors' });
+                                if (r2) return r2;
+                                var r3 = await tryFetchMode(targetUrl, { credentials: 'omit', mode: 'cors', referrerPolicy: 'no-referrer' });
+                                if (r3) return r3;
                                 if (!allowCanvasFallback) return null;
                                 return await new Promise(function(resolve) {
                                   try {
                                     var img = new Image();
                                     img.crossOrigin = 'anonymous';
-                                    var timer = setTimeout(function() { resolve(null); }, 2500);
+                                    var timer = setTimeout(function() { resolve(null); }, 4500);
                                     img.onload = function() {
                                       clearTimeout(timer);
                                       try {

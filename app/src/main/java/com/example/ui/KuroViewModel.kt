@@ -2748,13 +2748,20 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }.onSuccess { result ->
                     val created = result.manga
                     if (created == null) {
+                        val topErr = result.failedImages
+                            .mapNotNull { it.lastError?.trim()?.takeIf { s -> s.isNotBlank() } }
+                            .groupingBy { it }
+                            .eachCount()
+                            .maxByOrNull { it.value }
+                            ?.key
+                        val reasonSuffix = if (!topErr.isNullOrBlank()) " · Motivo: $topErr" else ""
                         _uiState.update {
                             it.copy(
                                 isCreatingWebManga = false,
                                 webCreateProgress = null,
                                 webCreateTitle = "",
                                 showCbzProgressModal = false,
-                                snackbarMessage = "No se pudo descargar ninguna imagen (${result.failedImages.size} fallidas)."
+                                snackbarMessage = "No se pudo descargar ninguna imagen (${result.failedImages.size} fallidas)$reasonSuffix"
                             )
                         }
                         onFinished(false)
@@ -2807,7 +2814,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             webCaptureRetryUserAgent = firstCh.userAgent,
                             webCaptureRetryCookies = firstCh.cookies,
                             snackbarMessage = when {
-                                hasFailures -> "\"${created.title}\" guardado con ${result.savedCount}/${result.requestedCount} imágenes (${result.failedImages.size} fallidas)."
+                                hasFailures -> {
+                                    val topErr = result.failedImages
+                                        .mapNotNull { it.lastError?.trim()?.takeIf { s -> s.isNotBlank() } }
+                                        .groupingBy { it }
+                                        .eachCount()
+                                        .maxByOrNull { it.value }
+                                        ?.key
+                                    val reasonSuffix = if (!topErr.isNullOrBlank()) " · $topErr" else ""
+                                    "\"${created.title}\" guardado con ${result.savedCount}/${result.requestedCount} imágenes (${result.failedImages.size} fallidas$reasonSuffix)."
+                                }
                                 else -> "\"${created.title}\" guardado en biblioteca (${created.chapters.size} cap. · ${created.pageCount} págs.)"
                             }
                         )
@@ -8353,7 +8369,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         showSnackbar("Descargando en segundo plano · Puedes salir de la app")
 
         externalWebDownloadJob = viewModelScope.launch {
-            val dlDir = File(app.cacheDir, "kuro_web_downloads").apply { mkdirs() }
+            val dlDir = File(app.filesDir, "kuro_web_downloads").apply { mkdirs() }
             val targetTmp = File(dlDir, "web_dl_${System.currentTimeMillis()}.bin")
             var lastNotifMs = 0L
             var lastUiMs = 0L

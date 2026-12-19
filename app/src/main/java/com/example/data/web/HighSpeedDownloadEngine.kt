@@ -131,6 +131,37 @@ object HighSpeedDownloadEngine {
         return ranges
     }
 
+    private fun computeLargeFileChunkRanges(totalBytes: Long, minChunkBytes: Long = 16L * 1024L * 1024L): List<LongRange> {
+        if (totalBytes <= 0L) return emptyList()
+        val maxChunks = 256L
+        val chunkSize = maxOf(minChunkBytes, (totalBytes + maxChunks - 1L) / maxChunks)
+        val ranges = ArrayList<LongRange>()
+        var start = 0L
+        while (start < totalBytes) {
+            val end = minOf(totalBytes - 1L, start + chunkSize - 1L)
+            ranges.add(start..end)
+            start = end + 1L
+        }
+        return ranges
+    }
+
+    private fun isOutOfSpaceError(t: Throwable?): Boolean {
+        var cur = t
+        var depth = 0
+        while (cur != null && depth < 6) {
+            val msg = cur.message.orEmpty()
+            if (msg.contains("ENOSPC", ignoreCase = true) ||
+                msg.contains("No space left", ignoreCase = true) ||
+                msg.contains("espacio suficiente", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
     fun formatSpeedLabel(bytesPerSec: Long): String {
         if (bytesPerSec <= 0L) return "0 KB/s"
         val mbPerSec = bytesPerSec / (1024.0 * 1024.0)
@@ -215,8 +246,8 @@ object HighSpeedDownloadEngine {
 
     private val youtubeStreamClient by lazy {
         BitChordHttp.client.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -617,6 +648,9 @@ object HighSpeedDownloadEngine {
             if (ok != null) return@withContext ok
             val err = multiResult.exceptionOrNull()
             if (err is DownloadPausedException || err is CancellationException) throw err
+            if (isOutOfSpaceError(err)) {
+                throw IOException("No hay espacio suficiente en el dispositivo para descargar este vídeo.", err)
+            }
         }
 
         downloadSingleStreamToFile(
@@ -970,6 +1004,7 @@ object HighSpeedDownloadEngine {
         val metaFile = File(destFile.parentFile, "${destFile.name}.kuro.part.meta")
 
         var initialDoneBytes = 0L
+        val isLargeFile = totalBytes >= 64L * 1024L * 1024L
         val activeRanges: List<LongRange> = run {
             val savedLines = if (allowResumeFromPart && tmpPart.exists() && tmpPart.length() == totalBytes && metaFile.exists()) {
                 runCatching { metaFile.readLines() }.getOrNull()
@@ -988,9 +1023,13 @@ object HighSpeedDownloadEngine {
                     val remainingTotal = parsed.sumOf { (s, e) -> if (s <= e) (e - s + 1L) else 0L }
                     initialDoneBytes = (totalBytes - remainingTotal).coerceAtLeast(0L)
                     parsed.filter { it.first <= it.second }.map { it.first..it.second }
+                } else if (isLargeFile) {
+                    computeLargeFileChunkRanges(totalBytes)
                 } else {
                     computeChunkRanges(totalBytes, segmentCount)
                 }
+            } else if (isLargeFile) {
+                computeLargeFileChunkRanges(totalBytes)
             } else {
                 computeChunkRanges(totalBytes, segmentCount)
             }
@@ -998,6 +1037,7 @@ object HighSpeedDownloadEngine {
         if (activeRanges.isEmpty() && initialDoneBytes < totalBytes) error("Segmentación no aplicable")
         if (activeRanges.size <= 1 && initialDoneBytes == 0L) error("Segmentación no aplicable")
 
+        val workerCount = segmentCount.coerceIn(2, 10).coerceAtMost(activeRanges.size)
         val downloadedCounter = AtomicLong(initialDoneBytes)
         val lastProgressMono = AtomicLong(monoMs())
         val rangeCursor = Array(activeRanges.size) { idx -> AtomicLong(activeRanges[idx].first) }
@@ -1058,9 +1098,45 @@ object HighSpeedDownloadEngine {
         }
 
         try {
+            val parentUsable = destFile.parentFile?.usableSpace ?: Long.MAX_VALUE
+            val existingLen = if (tmpPart.exists()) tmpPart.length() else 0L
+            val neededExtra = (totalBytes - existingLen).coerceAtLeast(0L)
+            if (parentUsable in 1L until (neededExtra + 16L * 1024L * 1024L)) {
+                throw IOException("No hay espacio suficiente en el dispositivo para este vídeo.")
+            }
+            val metaLock = Any()
+            val lastMetaSaveMono = AtomicLong(monoMs())
+            fun saveResumeMetaThrottled(force: Boolean = false) {
+                if (!allowResumeFromPart || !isLargeFile) return
+                val now = monoMs()
+                if (!force && now - lastMetaSaveMono.get() < 2_500L) return
+                synchronized(metaLock) {
+                    if (!force && now - lastMetaSaveMono.get() < 2_500L) return
+                    lastMetaSaveMono.set(now)
+                    saveResumeMeta()
+                }
+            }
+
             RandomAccessFile(tmpPart, "rw").use { raf ->
-                if (raf.length() != totalBytes) raf.setLength(totalBytes)
+                if (raf.length() != totalBytes) {
+                    runCatching { raf.setLength(totalBytes) }.onFailure { err ->
+                        if (isOutOfSpaceError(err)) {
+                            throw IOException("No hay espacio suficiente en el dispositivo para este vídeo.", err)
+                        }
+                    }
+                }
                 val channel: FileChannel = raf.channel
+                val zeroProgressTimeoutMs = if (isLargeFile) 12_000L else 9_000L
+                val midIdleTimeoutMs = if (isLargeFile) 35_000L else 18_000L
+                val segmentReadTimeoutMs = if (isLargeFile) 30_000 else 14_000
+                val maxZeroProgressAttempts = if (isLargeFile) 6 else 2
+
+                val workChannel = Channel<Int>(activeRanges.size)
+                for (rIdx in activeRanges.indices) {
+                    workChannel.trySend(rIdx)
+                }
+                workChannel.close()
+
                 coroutineScope {
                     val watchdog = launch(Dispatchers.IO) {
                         while (true) {
@@ -1071,127 +1147,141 @@ object HighSpeedDownloadEngine {
                             }
                             val idleMs = monoMs() - lastProgressMono.get()
                             val madeZeroBytes = downloadedCounter.get() == initialDoneBytes
-                            if ((madeZeroBytes && idleMs > 9_000L) || idleMs > 18_000L) {
+                            if ((madeZeroBytes && idleMs > zeroProgressTimeoutMs) || idleMs > midIdleTimeoutMs) {
                                 abortActiveSockets()
                                 throw IOException("La conexión paralela no recibe datos; cambiando de método.")
                             }
                         }
                     }
                     try {
-                        activeRanges.forEachIndexed { rIdx, range ->
+                        repeat(workerCount) {
                             launch(Dispatchers.IO) {
-                                var remainingStart = range.first
-                                val rangeEnd = range.last
-                                var attempt = 0
-                                while (remainingStart <= rangeEnd) {
-                                    if (isPaused()) {
-                                        saveResumeMeta()
-                                        throw DownloadPausedException(downloadedCounter.get())
-                                    }
-                                    if (isCancelled()) throw CancellationException("Descarga cancelada")
-                                    attempt++
-                                    activeConnections.incrementAndGet()
-                                    var conn: HttpURLConnection? = null
-                                    try {
-                                        var reqUrl = urlStr
-                                        var reqRef = referer
-                                        val jar = LinkedHashMap<String, String>()
-                                        absorbCookieHeader(jar, cookies)
-                                        var openedConn: HttpURLConnection? = null
-                                        var hop = 0
-                                        while (hop < 6) {
-                                            if (isPaused()) {
-                                                saveResumeMeta()
-                                                throw DownloadPausedException(downloadedCounter.get())
-                                            }
-                                            if (isCancelled()) throw CancellationException("Descarga cancelada")
-                                            hop++
-                                            val parsed = URL(reqUrl)
-                                            val cookieHeader = resolveCookiesForUrl(reqUrl, jar)
-                                            val candidateConn = (parsed.openConnection() as HttpURLConnection).apply {
-                                                instanceFollowRedirects = false
-                                                connectTimeout = 8_000
-                                                readTimeout = 14_000
-                                                requestMethod = "GET"
-                                                applyHeaders(this, userAgent, reqRef, cookieHeader, extraHeaders)
-                                                setRequestProperty("Range", "bytes=$remainingStart-$rangeEnd")
-                                            }
-                                            activeSockets.add(candidateConn)
-                                            val code = candidateConn.responseCode
-                                            candidateConn.headerFields?.forEach { (k, vals) ->
-                                                if (k.equals("Set-Cookie", ignoreCase = true)) {
-                                                    vals.forEach { sc -> absorbCookieHeader(jar, sc.substringBefore(';')) }
-                                                }
-                                            }
-                                            if (code in 300..399) {
-                                                val loc = candidateConn.getHeaderField("Location")
-                                                activeSockets.remove(candidateConn)
-                                                runCatching { candidateConn.disconnect() }
-                                                if (loc.isNullOrBlank()) throw IOException("Redirección sin destino (HTTP $code)")
-                                                reqRef = reqUrl
-                                                reqUrl = URL(parsed, loc).toString()
-                                                continue
-                                            }
-                                            openedConn = candidateConn
-                                            break
+                                for (rIdx in workChannel) {
+                                    val range = activeRanges[rIdx]
+                                    var remainingStart = range.first
+                                    val rangeEnd = range.last
+                                    var attempt = 0
+                                    while (remainingStart <= rangeEnd) {
+                                        if (isPaused()) {
+                                            saveResumeMeta()
+                                            throw DownloadPausedException(downloadedCounter.get())
                                         }
-                                        conn = openedConn ?: throw IOException("Demasiadas redirecciones al descargar rango.")
-                                        val code = conn.responseCode
-                                        if (validateMediaPayload && isRejectedNonMediaMime(conn.contentType)) {
-                                            throw PermanentHttpStatusException(code, "El servidor devolvió contenido no multimedia (${conn.contentType}).")
-                                        }
-                                        if (code == 401 || code == 403 || code == 404 || code == 410 || code == 429) {
-                                            throw PermanentHttpStatusException(code, "Enlace temporal rechazado o caducado (HTTP $code)")
-                                        }
-                                        if (code != 206 && !(code == 200 && remainingStart == 0L && rangeEnd == totalBytes - 1L)) {
-                                            throw IOException("Rango rechazado (HTTP $code)")
-                                        }
-                                        val expectedForSegment = (rangeEnd - remainingStart) + 1L
+                                        if (isCancelled()) throw CancellationException("Descarga cancelada")
+                                        attempt++
                                         var writtenInAttempt = 0L
-                                        BufferedInputStream(conn.inputStream, STREAM_BUFFER_BYTES).use { bis ->
-                                            val buf = ByteArray(STREAM_BUFFER_BYTES)
-                                            while (writtenInAttempt < expectedForSegment) {
+                                        activeConnections.incrementAndGet()
+                                        var conn: HttpURLConnection? = null
+                                        try {
+                                            var reqUrl = urlStr
+                                            var reqRef = referer
+                                            val jar = LinkedHashMap<String, String>()
+                                            absorbCookieHeader(jar, cookies)
+                                            var openedConn: HttpURLConnection? = null
+                                            var hop = 0
+                                            while (hop < 6) {
                                                 if (isPaused()) {
-                                                    rangeCursor[rIdx].set(remainingStart + writtenInAttempt)
                                                     saveResumeMeta()
                                                     throw DownloadPausedException(downloadedCounter.get())
                                                 }
                                                 if (isCancelled()) throw CancellationException("Descarga cancelada")
-                                                val toRead = minOf(buf.size.toLong(), expectedForSegment - writtenInAttempt).toInt()
-                                                val n = bis.read(buf, 0, toRead)
-                                                if (n <= 0) break
-                                                val byteBuf = ByteBuffer.wrap(buf, 0, n)
-                                                var writePos = remainingStart + writtenInAttempt
-                                                while (byteBuf.hasRemaining()) {
-                                                    val wrote = channel.write(byteBuf, writePos)
-                                                    writePos += wrote
+                                                hop++
+                                                val parsed = URL(reqUrl)
+                                                val cookieHeader = resolveCookiesForUrl(reqUrl, jar)
+                                                val candidateConn = (parsed.openConnection() as HttpURLConnection).apply {
+                                                    instanceFollowRedirects = false
+                                                    connectTimeout = if (isLargeFile) 12_000 else 8_000
+                                                    readTimeout = segmentReadTimeoutMs
+                                                    requestMethod = "GET"
+                                                    applyHeaders(this, userAgent, reqRef, cookieHeader, extraHeaders)
+                                                    setRequestProperty("Range", "bytes=$remainingStart-$rangeEnd")
                                                 }
-                                                writtenInAttempt += n
-                                                rangeCursor[rIdx].set(remainingStart + writtenInAttempt)
-                                                val nowTotal = downloadedCounter.addAndGet(n.toLong())
-                                                lastProgressMono.set(monoMs())
-                                                emitSpeedProgress(force = (nowTotal == initialDoneBytes + n))
+                                                activeSockets.add(candidateConn)
+                                                val code = candidateConn.responseCode
+                                                candidateConn.headerFields?.forEach { (k, vals) ->
+                                                    if (k.equals("Set-Cookie", ignoreCase = true)) {
+                                                        vals.forEach { sc -> absorbCookieHeader(jar, sc.substringBefore(';')) }
+                                                    }
+                                                }
+                                                if (code in 300..399) {
+                                                    val loc = candidateConn.getHeaderField("Location")
+                                                    activeSockets.remove(candidateConn)
+                                                    runCatching { candidateConn.disconnect() }
+                                                    if (loc.isNullOrBlank()) throw IOException("Redirección sin destino (HTTP $code)")
+                                                    reqRef = reqUrl
+                                                    reqUrl = URL(parsed, loc).toString()
+                                                    continue
+                                                }
+                                                openedConn = candidateConn
+                                                break
                                             }
-                                        }
-                                        remainingStart += writtenInAttempt
-                                        rangeCursor[rIdx].set(remainingStart)
-                                        if (remainingStart <= rangeEnd) {
-                                            throw IOException("Segmento incompleto ($remainingStart/$rangeEnd)")
-                                        }
-                                    } catch (e: Throwable) {
-                                        if (e is DownloadPausedException || isPaused()) {
-                                            saveResumeMeta()
-                                            throw DownloadPausedException(downloadedCounter.get())
-                                        }
-                                        if (e is CancellationException || isCancelled()) throw CancellationException("Descarga cancelada")
-                                        if (e is PermanentHttpStatusException || attempt >= 2) {
-                                            throw e
-                                        }
-                                    } finally {
-                                        activeConnections.decrementAndGet()
-                                        if (conn != null) {
-                                            activeSockets.remove(conn)
-                                            runCatching { conn.disconnect() }
+                                            conn = openedConn ?: throw IOException("Demasiadas redirecciones al descargar rango.")
+                                            val code = conn.responseCode
+                                            if (validateMediaPayload && isRejectedNonMediaMime(conn.contentType)) {
+                                                throw PermanentHttpStatusException(code, "El servidor devolvió contenido no multimedia (${conn.contentType}).")
+                                            }
+                                            if (code == 401 || code == 403 || code == 404 || code == 410 || code == 429) {
+                                                throw PermanentHttpStatusException(code, "Enlace temporal rechazado o caducado (HTTP $code)")
+                                            }
+                                            if (code != 206 && !(code == 200 && remainingStart == 0L && rangeEnd == totalBytes - 1L)) {
+                                                throw IOException("Rango rechazado (HTTP $code)")
+                                            }
+                                            val expectedForSegment = (rangeEnd - remainingStart) + 1L
+                                            BufferedInputStream(conn.inputStream, STREAM_BUFFER_BYTES).use { bis ->
+                                                val buf = ByteArray(STREAM_BUFFER_BYTES)
+                                                while (writtenInAttempt < expectedForSegment) {
+                                                    if (isPaused()) {
+                                                        rangeCursor[rIdx].set(remainingStart + writtenInAttempt)
+                                                        saveResumeMeta()
+                                                        throw DownloadPausedException(downloadedCounter.get())
+                                                    }
+                                                    if (isCancelled()) throw CancellationException("Descarga cancelada")
+                                                    val toRead = minOf(buf.size.toLong(), expectedForSegment - writtenInAttempt).toInt()
+                                                    val n = bis.read(buf, 0, toRead)
+                                                    if (n <= 0) break
+                                                    val byteBuf = ByteBuffer.wrap(buf, 0, n)
+                                                    var writePos = remainingStart + writtenInAttempt
+                                                    while (byteBuf.hasRemaining()) {
+                                                        val wrote = channel.write(byteBuf, writePos)
+                                                        writePos += wrote
+                                                    }
+                                                    writtenInAttempt += n
+                                                    rangeCursor[rIdx].set(remainingStart + writtenInAttempt)
+                                                    val nowTotal = downloadedCounter.addAndGet(n.toLong())
+                                                    lastProgressMono.set(monoMs())
+                                                    emitSpeedProgress(force = (nowTotal == initialDoneBytes + n))
+                                                    saveResumeMetaThrottled(force = false)
+                                                }
+                                            }
+                                            remainingStart += writtenInAttempt
+                                            rangeCursor[rIdx].set(remainingStart)
+                                            if (writtenInAttempt > 0L && isLargeFile) {
+                                                attempt = 0
+                                            }
+                                            if (remainingStart <= rangeEnd) {
+                                                throw IOException("Segmento incompleto ($remainingStart/$rangeEnd)")
+                                            }
+                                            saveResumeMetaThrottled(force = true)
+                                        } catch (e: Throwable) {
+                                            if (e is DownloadPausedException || isPaused()) {
+                                                saveResumeMeta()
+                                                throw DownloadPausedException(downloadedCounter.get())
+                                            }
+                                            if (e is CancellationException || isCancelled()) throw CancellationException("Descarga cancelada")
+                                            if (isOutOfSpaceError(e)) {
+                                                throw IOException("No hay espacio suficiente en el dispositivo para este vídeo.", e)
+                                            }
+                                            if (e is PermanentHttpStatusException || attempt >= maxZeroProgressAttempts) {
+                                                throw e
+                                            }
+                                            if (isLargeFile) {
+                                                delay((250L * attempt).coerceAtMost(2_000L))
+                                            }
+                                        } finally {
+                                            activeConnections.decrementAndGet()
+                                            if (conn != null) {
+                                                activeSockets.remove(conn)
+                                                runCatching { conn.disconnect() }
+                                            }
                                         }
                                     }
                                 }
@@ -1269,11 +1359,22 @@ object HighSpeedDownloadEngine {
         } else {
             File(destFile.parentFile, "${destFile.name}.${System.nanoTime()}.part")
         }
-        val existingOffset = if (allowResumeFromPart && tmp.exists()) tmp.length() else 0L
+        var bytesWritten = if (allowResumeFromPart && tmp.exists()) tmp.length() else 0L
+        var expectedTotalLen = -1L
+        var resolvedMime: String? = null
+        var resolvedDisposition: String? = null
+        var resolvedParsedUrl: URL? = null
+        var lastTickMono = monoMs()
+        var lastTickBytes = bytesWritten
+        var smoothedSpeed = 0L
+        var peakSpeed = 0L
+        var emittedFirstRead = false
+        var resumeAttemptsWithoutGain = 0
+        var totalResumeRounds = 0
 
         val activeSockets = ConcurrentHashMap.newKeySet<HttpURLConnection>()
         val lastActivityMono = AtomicLong(monoMs())
-        val firstPayloadRead = AtomicBoolean(false)
+        val firstPayloadRead = AtomicBoolean(bytesWritten > 0L)
         val stalledTimedOut = AtomicBoolean(false)
 
         fun abortActiveSockets() {
@@ -1282,7 +1383,6 @@ object HighSpeedDownloadEngine {
 
         val isYtStream = isYouTubeCdnUrl(currentUrl)
         val firstByteTimeoutMs = if (isYtStream) 8_500L else 14_000L
-        val midStreamIdleTimeoutMs = if (isYtStream) 14_000L else 22_000L
         coroutineScope {
             val watchdog = launch(Dispatchers.IO) {
                 while (true) {
@@ -1292,8 +1392,13 @@ object HighSpeedDownloadEngine {
                         break
                     }
                     val idleMs = monoMs() - lastActivityMono.get()
+                    val midIdleLimit = when {
+                        isYtStream -> 22_000L
+                        expectedTotalLen >= 64L * 1024L * 1024L || bytesWritten >= 64L * 1024L * 1024L -> 35_000L
+                        else -> 22_000L
+                    }
                     val stalled = (!firstPayloadRead.get() && idleMs > firstByteTimeoutMs) ||
-                        (firstPayloadRead.get() && idleMs > midStreamIdleTimeoutMs)
+                        (firstPayloadRead.get() && idleMs > midIdleLimit)
                     if (stalled) {
                         stalledTimedOut.set(true)
                         abortActiveSockets()
@@ -1303,23 +1408,28 @@ object HighSpeedDownloadEngine {
             }
             try {
                 var hop = 0
-                while (hop < 10) {
-                    if (isPaused()) throw DownloadPausedException(existingOffset)
+                while (hop < 10 && totalResumeRounds <= 64) {
+                    if (isPaused()) throw DownloadPausedException(bytesWritten)
                     if (isCancelled()) throw CancellationException("Descarga cancelada")
                     hop++
+                    stalledTimedOut.set(false)
+                    lastActivityMono.set(monoMs())
+                    val requestOffset = bytesWritten
                     val parsedUrl = URL(currentUrl)
                     val cookieHeader = resolveCookiesForUrl(currentUrl, jar)
+                    val isLargeSoFar = expectedTotalLen >= 64L * 1024L * 1024L || requestOffset >= 64L * 1024L * 1024L
                     val conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
                         instanceFollowRedirects = false
-                        connectTimeout = 10_000
-                        readTimeout = 15_000
+                        connectTimeout = if (isLargeSoFar) 15_000 else 10_000
+                        readTimeout = if (isLargeSoFar) 30_000 else 15_000
                         requestMethod = "GET"
                         applyHeaders(this, ua, currentReferer, cookieHeader, extraHeaders)
-                        if (existingOffset > 0L) {
-                            setRequestProperty("Range", "bytes=$existingOffset-")
+                        if (requestOffset > 0L) {
+                            setRequestProperty("Range", "bytes=$requestOffset-")
                         }
                     }
                     activeSockets.add(conn)
+                    var bytesReadThisRound = 0L
                     try {
                         val code = conn.responseCode
                         conn.headerFields?.forEach { (k, vals) ->
@@ -1335,7 +1445,10 @@ object HighSpeedDownloadEngine {
                             lastActivityMono.set(monoMs())
                             continue
                         }
-                        if (code == 416 && existingOffset > 0L) {
+                        if (code == 416 && requestOffset > 0L) {
+                            if (expectedTotalLen > 0L && requestOffset >= expectedTotalLen) {
+                                break
+                            }
                             runCatching { tmp.delete() }
                             throw IOException("El rango parcial ya no es válido; reintentando desde el inicio.")
                         }
@@ -1346,36 +1459,48 @@ object HighSpeedDownloadEngine {
                             throw IOException("El servidor respondió HTTP $code al descargar.")
                         }
 
+                        if (requestOffset > 0L && code == 200 && expectedTotalLen > 0L && requestOffset < expectedTotalLen) {
+                            // Server ignored Range mid-file after a drop; don't overwrite a partial large download silently.
+                            throw IOException("El servidor reinició la descarga y no permitió reanudar en ${requestOffset / (1024L * 1024L)} MB.")
+                        }
+
                         val contentDisposition = conn.getHeaderField("Content-Disposition")
                         val mime = conn.contentType?.substringBefore(';')?.trim()
                         if (validateMediaPayload && isRejectedNonMediaMime(mime)) {
                             throw IOException("El enlace devolvió contenido no multimedia ($mime) en lugar del vídeo.")
                         }
-                        val isAppending = existingOffset > 0L && code == 206
+                        resolvedMime = mime ?: resolvedMime
+                        resolvedDisposition = contentDisposition ?: resolvedDisposition
+                        resolvedParsedUrl = parsedUrl
+
+                        val isAppending = requestOffset > 0L && code == 206
                         val contentRangeTotal = if (isAppending) {
                             conn.getHeaderField("Content-Range")?.substringAfter('/', "")?.trim()?.toLongOrNull() ?: -1L
                         } else -1L
-                        val totalLen = when {
+                        val roundTotalLen = when {
                             contentRangeTotal > 0L -> contentRangeTotal
-                            conn.contentLengthLong > 0L -> if (isAppending) existingOffset + conn.contentLengthLong else conn.contentLengthLong
+                            conn.contentLengthLong > 0L -> if (isAppending) requestOffset + conn.contentLengthLong else conn.contentLengthLong
                             else -> -1L
                         }
+                        if (roundTotalLen > 0L && (expectedTotalLen <= 0L || roundTotalLen > expectedTotalLen)) {
+                            expectedTotalLen = roundTotalLen
+                        }
 
-                        var bytesWritten = if (isAppending) existingOffset else 0L
-                        var lastTickMono = monoMs()
-                        var lastTickBytes = bytesWritten
-                        var smoothedSpeed = 0L
-                        var peakSpeed = 0L
-                        var emittedFirstRead = false
+                        if (!isAppending && requestOffset > 0L) {
+                            bytesWritten = 0L
+                            lastTickBytes = 0L
+                        }
 
-                        onProgress(
-                            DownloadProgressSnapshot(
-                                downloadedBytes = bytesWritten,
-                                totalBytes = totalLen,
-                                speedBytesPerSec = 0L,
-                                activeConnections = 1
+                        if (bytesReadThisRound == 0L && totalResumeRounds == 0) {
+                            onProgress(
+                                DownloadProgressSnapshot(
+                                    downloadedBytes = bytesWritten,
+                                    totalBytes = expectedTotalLen,
+                                    speedBytesPerSec = 0L,
+                                    activeConnections = 1
+                                )
                             )
-                        )
+                        }
 
                         val rawIn: InputStream = when (conn.contentEncoding?.lowercase(Locale.ROOT).orEmpty()) {
                             "gzip" -> GZIPInputStream(conn.inputStream)
@@ -1397,6 +1522,7 @@ object HighSpeedDownloadEngine {
                                     firstPayloadRead.set(true)
                                     lastActivityMono.set(monoMs())
                                     out.write(buf, 0, n)
+                                    bytesReadThisRound += n
                                     bytesWritten += n
                                     val now = monoMs()
                                     val dt = now - lastTickMono
@@ -1411,7 +1537,7 @@ object HighSpeedDownloadEngine {
                                         onProgress(
                                             DownloadProgressSnapshot(
                                                 downloadedBytes = bytesWritten,
-                                                totalBytes = totalLen,
+                                                totalBytes = expectedTotalLen,
                                                 speedBytesPerSec = smoothedSpeed,
                                                 activeConnections = 1
                                             )
@@ -1422,56 +1548,53 @@ object HighSpeedDownloadEngine {
                             }
                         }
 
-                        if (stalledTimedOut.get()) {
+                        if (expectedTotalLen <= 0L || bytesWritten >= expectedTotalLen) {
+                            break
+                        }
+                        // Server closed connection early (e.g. ~250 MB cap) while totalLen is known -> resume via Range!
+                        if (bytesReadThisRound >= 256L * 1024L) {
+                            resumeAttemptsWithoutGain = 0
+                        } else {
+                            resumeAttemptsWithoutGain++
+                        }
+                        if (stalledTimedOut.get() && resumeAttemptsWithoutGain >= 4) {
                             throw IOException("La descarga se detuvo sin recibir datos del servidor.")
                         }
-                        if (!tmp.exists() || tmp.length() <= 0L) {
-                            runCatching { tmp.delete() }
-                            throw IOException("El archivo descargado está vacío (0 bytes).")
+                        if (resumeAttemptsWithoutGain >= 6) {
+                            throw IOException("El servidor cortó la descarga en ${bytesWritten / (1024L * 1024L)} MB de ${expectedTotalLen / (1024L * 1024L)} MB.")
                         }
-                        if (validateMediaPayload && !isLikelyValidMediaFile(tmp, mime)) {
-                            runCatching { tmp.delete() }
-                            throw IOException("El archivo descargado no corresponde a un vídeo válido (HTML o dañado).")
-                        }
-                        if (destFile.exists()) destFile.delete()
-                        if (!tmp.renameTo(destFile)) {
-                            tmp.copyTo(destFile, overwrite = true)
-                            tmp.delete()
-                        }
-
-                        onProgress(
-                            DownloadProgressSnapshot(
-                                downloadedBytes = destFile.length(),
-                                totalBytes = destFile.length(),
-                                speedBytesPerSec = smoothedSpeed,
-                                activeConnections = 1
-                            )
-                        )
-
-                        val urlPathName = runCatching {
-                            URLDecoder.decode(parsedUrl.path.substringAfterLast('/'), "UTF-8").substringBefore('?')
-                        }.getOrDefault("")
-                        val rawName = DeviceDownloadExporter.extractFilenameFromDisposition(contentDisposition)
-                            ?: urlPathName.takeIf { it.isNotBlank() }
-                            ?: "descarga_kuro"
-                        val finalName = DeviceDownloadExporter.resolveFilenameWithExtension(rawName, mime, destFile)
-
-                        return@coroutineScope FastDownloadResult(
-                            file = destFile,
-                            filename = finalName,
-                            mimeType = mime,
-                            byteCount = destFile.length(),
-                            usedMultiStream = false,
-                            peakSpeedBytesPerSec = peakSpeed
-                        )
+                        totalResumeRounds++
+                        hop = 0
+                        delay((400L * (resumeAttemptsWithoutGain + 1)).coerceAtMost(2_500L))
                     } catch (p: DownloadPausedException) {
                         throw p
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (perm: PermanentHttpStatusException) {
+                        if (!allowResumeFromPart) runCatching { tmp.delete() }
+                        throw perm
                     } catch (t: Throwable) {
+                        if (isOutOfSpaceError(t)) {
+                            runCatching { tmp.delete() }
+                            throw IOException("No hay espacio suficiente en el dispositivo para este vídeo.", t)
+                        }
+                        val canResumeDrop = bytesWritten > 0L && (expectedTotalLen <= 0L || bytesWritten < expectedTotalLen)
+                        if (canResumeDrop && totalResumeRounds < 64 && resumeAttemptsWithoutGain < 6) {
+                            if (bytesReadThisRound >= 256L * 1024L) {
+                                resumeAttemptsWithoutGain = 0
+                            } else {
+                                resumeAttemptsWithoutGain++
+                            }
+                            totalResumeRounds++
+                            hop = 0
+                            delay((500L * (resumeAttemptsWithoutGain + 1)).coerceAtMost(3_000L))
+                            continue
+                        }
                         if (!allowResumeFromPart || t !is CancellationException) {
                             runCatching { tmp.delete() }
                         }
                         if (stalledTimedOut.get()) {
-                            throw IOException("El servidor dejó de enviar datos (0%).", t)
+                            throw IOException("El servidor dejó de enviar datos.", t)
                         }
                         throw t
                     } finally {
@@ -1479,7 +1602,51 @@ object HighSpeedDownloadEngine {
                         runCatching { conn.disconnect() }
                     }
                 }
-                throw IOException("Demasiadas redirecciones al descargar el archivo.")
+
+                if (expectedTotalLen > 0L && bytesWritten < expectedTotalLen) {
+                    if (!allowResumeFromPart) runCatching { tmp.delete() }
+                    throw IOException("El servidor interrumpió la descarga en ${bytesWritten / (1024L * 1024L)} MB de ${expectedTotalLen / (1024L * 1024L)} MB.")
+                }
+                if (!tmp.exists() || tmp.length() <= 0L) {
+                    runCatching { tmp.delete() }
+                    throw IOException("El archivo descargado está vacío (0 bytes).")
+                }
+                if (validateMediaPayload && !isLikelyValidMediaFile(tmp, resolvedMime)) {
+                    runCatching { tmp.delete() }
+                    throw IOException("El archivo descargado no corresponde a un vídeo válido (HTML o dañado).")
+                }
+                if (destFile.exists()) destFile.delete()
+                if (!tmp.renameTo(destFile)) {
+                    tmp.copyTo(destFile, overwrite = true)
+                    tmp.delete()
+                }
+
+                onProgress(
+                    DownloadProgressSnapshot(
+                        downloadedBytes = destFile.length(),
+                        totalBytes = destFile.length(),
+                        speedBytesPerSec = smoothedSpeed,
+                        activeConnections = 1
+                    )
+                )
+
+                val finalParsed = resolvedParsedUrl ?: URL(currentUrl)
+                val urlPathName = runCatching {
+                    URLDecoder.decode(finalParsed.path.substringAfterLast('/'), "UTF-8").substringBefore('?')
+                }.getOrDefault("")
+                val rawName = DeviceDownloadExporter.extractFilenameFromDisposition(resolvedDisposition)
+                    ?: urlPathName.takeIf { it.isNotBlank() }
+                    ?: "descarga_kuro"
+                val finalName = DeviceDownloadExporter.resolveFilenameWithExtension(rawName, resolvedMime, destFile)
+
+                return@coroutineScope FastDownloadResult(
+                    file = destFile,
+                    filename = finalName,
+                    mimeType = resolvedMime,
+                    byteCount = destFile.length(),
+                    usedMultiStream = false,
+                    peakSpeedBytesPerSec = peakSpeed
+                )
             } finally {
                 watchdog.cancel()
                 abortActiveSockets()
@@ -1564,8 +1731,13 @@ object HighSpeedDownloadEngine {
                         break
                     }
                     val idleMs = monoMs() - lastActivityMono.get()
+                    val midIdleLimit = if (expectedTotal >= 64L * 1024L * 1024L || bytesWritten >= 64L * 1024L * 1024L) {
+                        26_000L
+                    } else {
+                        14_000L
+                    }
                     val stalled = (!firstPayloadRead.get() && idleMs > 10_000L) ||
-                        (firstPayloadRead.get() && idleMs > 14_000L)
+                        (firstPayloadRead.get() && idleMs > midIdleLimit)
                     if (stalled) {
                         stalledTimedOut.set(true)
                         abortActiveCalls()
@@ -1577,17 +1749,24 @@ object HighSpeedDownloadEngine {
                 BufferedOutputStream(FileOutputStream(tmp, bytesWritten > 0L), COPY_BUFFER_BYTES).use { out ->
                     val buf = ByteArray(STREAM_BUFFER_BYTES)
                     var emittedFirstRead = false
-                    val baseRangeChunk = BitChordPlayerClient.rangeBytesFor(cleanUrl)
+                    val rawBaseChunk = BitChordPlayerClient.rangeBytesFor(cleanUrl)
                         .takeIf { it in (256L * 1024L)..(4L * 1024L * 1024L) }
                         ?: (1024L * 1024L)
+                    // For very large YouTube files (>128 MB) on non-narrow clients, use 2 MB chunks to cut request overhead safely.
+                    val baseRangeChunk = if (expectedTotal >= 128L * 1024L * 1024L && rawBaseChunk >= 1024L * 1024L) {
+                        2L * 1024L * 1024L
+                    } else {
+                        rawBaseChunk
+                    }
                     var useQueryRange = false
+                    var flippedOn416 = false
                     var consecutiveChunkErrors = 0
                     var requestSeq = 0
                     var lastHttpCode = 403
                     var maxRequests = if (expectedTotal > 0L) {
-                        ((expectedTotal / baseRangeChunk) + 24L).coerceIn(32L, 2000L).toInt()
+                        ((expectedTotal / baseRangeChunk) + 64L).coerceIn(32L, 16_384L).toInt()
                     } else {
-                        2000
+                        16_384
                     }
 
                     fun buildChunkUrl(start: Long, end: Long, seq: Int): String {
@@ -1649,6 +1828,12 @@ object HighSpeedDownloadEngine {
                                     return@use
                                 }
                                 if (code == 416 && bytesWritten > 0L && bytesWritten < expectedTotal) {
+                                    if (!flippedOn416) {
+                                        flippedOn416 = true
+                                        useQueryRange = !useQueryRange
+                                        retryImmediately = true
+                                        return@use
+                                    }
                                     fatalPerm = PermanentHttpStatusException(416, "Rango parcial expirado en YouTube (HTTP 416).")
                                     return@use
                                 }
@@ -1711,7 +1896,7 @@ object HighSpeedDownloadEngine {
                                 }
                                 if (derivedTotal > 0L && (expectedTotal <= 0L || derivedTotal > expectedTotal)) {
                                     expectedTotal = derivedTotal
-                                    maxRequests = ((expectedTotal / baseRangeChunk) + 24L).coerceIn(32L, 2000L).toInt()
+                                    maxRequests = ((expectedTotal / baseRangeChunk) + 64L).coerceIn(32L, 16_384L).toInt()
                                 }
 
                                 val bodyStream = resp.body?.byteStream()
@@ -1757,18 +1942,28 @@ object HighSpeedDownloadEngine {
                         } catch (c: CancellationException) {
                             throw c
                         } catch (io: Throwable) {
+                            if (isOutOfSpaceError(io)) {
+                                throw IOException("No hay espacio suficiente en el dispositivo para este vídeo.", io)
+                            }
                             if (chunkBytesRead > 0L) {
                                 consecutiveChunkErrors = 0
+                                stalledTimedOut.set(false)
                             } else {
                                 consecutiveChunkErrors++
                             }
-                            if (consecutiveChunkErrors >= 3 || (stalledTimedOut.get() && chunkBytesRead == 0L && consecutiveChunkErrors >= 2)) {
+                            val isLargeYt = expectedTotal >= 64L * 1024L * 1024L || bytesWritten >= 64L * 1024L * 1024L
+                            val errLimit = if (isLargeYt) 8 else 3
+                            val stallLimit = if (isLargeYt) 5 else 2
+                            if (consecutiveChunkErrors >= errLimit || (stalledTimedOut.get() && chunkBytesRead == 0L && consecutiveChunkErrors >= stallLimit)) {
                                 throw PermanentHttpStatusException(
                                     if (stalledTimedOut.get()) 408 else lastHttpCode,
                                     io.message ?: "YouTube interrumpió la descarga."
                                 )
                             }
                             useQueryRange = !useQueryRange
+                            if (isLargeYt) {
+                                delay((200L * consecutiveChunkErrors).coerceAtMost(2_500L))
+                            }
                             retryImmediately = true
                         } finally {
                             activeCalls.remove(call)
@@ -1784,6 +1979,7 @@ object HighSpeedDownloadEngine {
                         }
                         if (chunkBytesRead > 0L) {
                             consecutiveChunkErrors = 0
+                            stalledTimedOut.set(false)
                             continue
                         }
                         if (retryImmediately) {
@@ -1793,12 +1989,13 @@ object HighSpeedDownloadEngine {
                         if (expectedTotal <= 0L) {
                             break
                         }
+                        val isLargeYtLoop = expectedTotal >= 64L * 1024L * 1024L || bytesWritten >= 64L * 1024L * 1024L
                         consecutiveChunkErrors++
-                        if (consecutiveChunkErrors >= 3) {
+                        if (consecutiveChunkErrors >= (if (isLargeYtLoop) 8 else 3)) {
                             throw PermanentHttpStatusException(lastHttpCode, "YouTube dejó de enviar datos.")
                         }
                         useQueryRange = !useQueryRange
-                        delay(180L)
+                        delay((180L * consecutiveChunkErrors).coerceAtMost(2_500L))
                     }
                     out.flush()
                 }
@@ -2054,7 +2251,8 @@ object HighSpeedDownloadEngine {
                             break
                         }
                         val idleMs = monoMs() - lastProgressMono.get()
-                        if ((doneSegments.get() == 0 && idleMs > 14_000L) || idleMs > 24_000L) {
+                        val hlsIdleLimit = if (totalSegments > 120) 38_000L else 24_000L
+                        if ((doneSegments.get() == 0 && idleMs > 14_000L) || idleMs > hlsIdleLimit) {
                             abortActiveSockets()
                             throw IOException("Los segmentos HLS dejaron de responder.")
                         }
@@ -2074,7 +2272,8 @@ object HighSpeedDownloadEngine {
                                 } else null
                                 var rawSeg: ByteArray? = null
                                 var permErr: PermanentHttpStatusException? = null
-                                for (attempt in 1..3) {
+                                val maxSegAttempts = if (totalSegments > 120) 6 else 3
+                                for (attempt in 1..maxSegAttempts) {
                                     if (isPaused()) {
                                         keepStageOnPause = true
                                         throw DownloadPausedException(downloadedBytes.get())
@@ -2097,6 +2296,9 @@ object HighSpeedDownloadEngine {
                                     } catch (p: PermanentHttpStatusException) {
                                         permErr = p
                                         break
+                                    }
+                                    if (attempt < maxSegAttempts) {
+                                        delay((250L * attempt).coerceAtMost(2_000L))
                                     }
                                 }
                                 if (permErr != null) throw permErr
@@ -2157,6 +2359,8 @@ object HighSpeedDownloadEngine {
                             n = inp.read(copyBuf)
                         }
                     }
+                    // Free each staged segment immediately after copying so >1 GB HLS videos don't need 2x disk space.
+                    runCatching { sf.delete() }
                 }
                 bos.flush()
             }

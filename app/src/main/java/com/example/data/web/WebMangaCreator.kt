@@ -102,6 +102,20 @@ object WebMangaCreator {
             .build()
     }
 
+    private val http1Client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(50, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
     private val viewerHttpClient: OkHttpClient by lazy {
         httpClient.newBuilder()
             .followRedirects(true)
@@ -135,7 +149,7 @@ object WebMangaCreator {
         runCatching { URL(urlStr).host?.lowercase().orEmpty() }.getOrDefault("")
 
     private fun hostStateFor(hostKey: String): HostTrafficState =
-        hostTrafficStates.computeIfAbsent(hostKey) { HostTrafficState(initialLimit = 18) }
+        hostTrafficStates.computeIfAbsent(hostKey) { HostTrafficState(initialLimit = 10) }
 
     private fun recordHostOutcome(
         urlStr: String,
@@ -155,9 +169,9 @@ object WebMangaCreator {
                     state.consecutive403 = 0
                     state.consecutiveTransient = 0
                     state.consecutiveOk++
-                    // AIMD additive increase: ramp healthy HTTP/2 CDNs smoothly up to 36 parallel streams
-                    if (state.consecutiveOk >= 8 && state.maxPermits < 36) {
-                        state.maxPermits = (state.maxPermits + 2).coerceAtMost(36)
+                    // AIMD additive increase: ramp healthy CDNs smoothly up to 28 parallel streams
+                    if (state.consecutiveOk >= 8 && state.maxPermits < 28) {
+                        state.maxPermits = (state.maxPermits + 2).coerceAtMost(28)
                         state.consecutiveOk = 0
                     }
                     state.lock.notifyAll()
@@ -1129,10 +1143,20 @@ object WebMangaCreator {
                                         val resolvedHighAlreadyLoaded = !task.img.highResUrl.isNullOrBlank() &&
                                             !WebPageImageScanner.isLikelyThumbnailUrl(task.img.highResUrl) &&
                                             out.payload?.urlUsed == normalizeFetchUrl(task.img.highResUrl, chapterReferer)
+                                        val hasVerifiedDirectHighUrl = !task.img.highResUrl.isNullOrBlank() &&
+                                            !WebPageImageScanner.isLikelyThumbnailUrl(task.img.highResUrl) &&
+                                            !OriginalQualityOracle.isThumbSubdomainUrl(task.img.highResUrl)
+                                        // Defer failed downloads with an already-resolved high-res URL to Pass 2 (gentle HTTP/1.1) & Pass 3 (WebView)
+                                        // instead of stampeding all 48 Pass-1 workers into HiddenWebView simultaneously.
+                                        val shouldTryViewerInPass1 = if (out.payload == null) {
+                                            !hasVerifiedDirectHighUrl
+                                        } else {
+                                            out.payload.isThumbnailWarning || maxOf(out.payload.width, out.payload.height) < 600
+                                        }
                                         if (!task.img.isCanvasDataUri && !isCancelledCheck() &&
                                             !task.img.viewerPageUrl.isNullOrBlank() &&
                                             !resolvedHighAlreadyLoaded &&
-                                            (out.payload == null || out.payload.isThumbnailWarning || maxOf(out.payload.width, out.payload.height) < 600)
+                                            shouldTryViewerInPass1
                                         ) {
                                             val viewerUrl = task.img.viewerPageUrl.trim()
                                             val nowMs = (System.nanoTime() / 1_000_000L)
@@ -1583,7 +1607,7 @@ object WebMangaCreator {
                 val pass2Slots = collectFailedRescueSlots()
                 if (pass2Slots.isNotEmpty()) {
                     val sampleUrls = pass2Slots.mapNotNull { it.img.highResUrl ?: it.img.url }
-                    val settleMs = if (wasAnyHostRateLimited(sampleUrls)) 900L else 250L
+                    val settleMs = if (wasAnyHostRateLimited(sampleUrls)) 1200L else 400L
                     resetHostTrafficBurstFlags(sampleUrls)
                     runCatching { android.webkit.CookieManager.getInstance()?.flush() }
                     sampleUrls.forEach { invalidateHostCookies(it) }
@@ -1627,7 +1651,8 @@ object WebMangaCreator {
                                                 isCancelledOrPaused = isRescueCancelled,
                                                 activeCalls = pass2Calls,
                                                 forceCheckAllCandidates = true,
-                                                maxRetriesOverride = 3
+                                                maxRetriesOverride = 3,
+                                                preferHttp1 = true
                                             )
                                             val payload = out.payload
                                             if (payload != null && payload.bytes.isNotEmpty()) {
@@ -3298,7 +3323,8 @@ object WebMangaCreator {
         activeCalls: MutableSet<okhttp3.Call>? = null,
         forceCheckAllCandidates: Boolean = false,
         targetMinLongestSide: Int = 950,
-        maxRetriesOverride: Int? = null
+        maxRetriesOverride: Int? = null,
+        preferHttp1: Boolean = false
     ): FetchAttemptResult {
         val baseImageUrl = normalizeFetchUrl(image.url, referer)
         val baseHighResUrl = image.highResUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
@@ -3478,7 +3504,8 @@ object WebMangaCreator {
                     cookies = cookies,
                     isCancelledOrPaused = isCancelledOrPaused,
                     maxRetries = maxRetries,
-                    activeCalls = activeCalls
+                    activeCalls = activeCalls,
+                    preferHttp1 = preferHttp1
                 )
             }
             val rawOutcome = attempt.getOrNull()
@@ -3980,6 +4007,7 @@ object WebMangaCreator {
                 .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
                 .header("Sec-Fetch-Dest", "image")
                 .header("Sec-Fetch-Mode", "no-cors")
+                .header("Sec-Fetch-Site", computeSecFetchSite(urlStr, activeReferer))
             if (useHead) {
                 reqBuilder.head()
             } else {
@@ -4564,6 +4592,28 @@ object WebMangaCreator {
         }.getOrDefault("")
     }
 
+    private fun extractRegistrableSite(hostRaw: String): String {
+        val h = hostRaw.lowercase().trimEnd('.')
+        if (h.isBlank()) return ""
+        val parts = h.split('.')
+        return if (parts.size >= 2) "${parts[parts.size - 2]}.${parts[parts.size - 1]}" else h
+    }
+
+    private fun computeSecFetchSite(targetUrl: String, referer: String): String {
+        if (referer.isBlank()) return "none"
+        return runCatching {
+            val tu = URL(targetUrl)
+            val ru = URL(referer)
+            val tHost = tu.host.orEmpty().lowercase()
+            val rHost = ru.host.orEmpty().lowercase()
+            when {
+                tu.protocol.equals(ru.protocol, ignoreCase = true) && tHost == rHost -> "same-origin"
+                extractRegistrableSite(tHost).isNotEmpty() && extractRegistrableSite(tHost) == extractRegistrableSite(rHost) -> "same-site"
+                else -> "cross-site"
+            }
+        }.getOrDefault("cross-site")
+    }
+
     private fun mergeCookies(baseCookieHeader: String, setCookieHeaders: List<String>?): String {
         if (setCookieHeaders.isNullOrEmpty()) return baseCookieHeader
         val jar = linkedMapOf<String, String>()
@@ -4603,7 +4653,8 @@ object WebMangaCreator {
         cookies: String,
         isCancelledOrPaused: () -> Boolean = { false },
         maxRetries: Int = 1,
-        activeCalls: MutableSet<okhttp3.Call>? = null
+        activeCalls: MutableSet<okhttp3.Call>? = null,
+        preferHttp1: Boolean = false
     ): Triple<ByteArray, String, String>? {
         val imgHostKey = runCatching { URL(rawUrl).host?.lowercase().orEmpty() }.getOrDefault("")
         val originRef = extractOriginReferer(referer)
@@ -4626,6 +4677,7 @@ object WebMangaCreator {
         var refererSwitches = 0
         var sleepRetriesUsed = 0
         var cookieRefreshedOn403 = false
+        var useHttp1 = preferHttp1
         val maxSleepRetries = maxRetries.coerceIn(0, 3)
 
         while (true) {
@@ -4633,7 +4685,7 @@ object WebMangaCreator {
             val (modeId, activeReferer) = refererCandidates[refererIdx.coerceAtMost(refererCandidates.lastIndex)]
             val t0 = System.nanoTime() / 1_000_000L
             val res = runCatching {
-                fetchImageBytes(rawUrl, activeReferer, userAgent, cookies, isCancelledOrPaused, activeCalls)
+                fetchImageBytes(rawUrl, activeReferer, userAgent, cookies, isCancelledOrPaused, activeCalls, useHttp1 = useHttp1)
             }
             val elapsed = ((System.nanoTime() / 1_000_000L) - t0).coerceAtLeast(1L)
             val value = res.getOrNull()
@@ -4665,19 +4717,28 @@ object WebMangaCreator {
                 break
             }
 
+            val isHttp2OrStreamErr = lastError is java.net.ProtocolException ||
+                lastError is javax.net.ssl.SSLException ||
+                lastError is java.net.SocketException ||
+                lastError is java.io.EOFException ||
+                (lastError is IOException && lastError !is HttpStatusException && lastError !is HttpRateLimitedException)
+
             val isTransient = isRateLimited ||
                 statusCode in setOf(408, 500, 502, 503, 504) ||
                 lastError is java.net.SocketTimeoutException ||
-                lastError is java.io.EOFException ||
-                lastError is java.net.ProtocolException ||
-                lastError is java.net.ConnectException
+                lastError is java.net.ConnectException ||
+                isHttp2OrStreamErr
 
             if (sleepRetriesUsed < maxSleepRetries && isTransient) {
+                if (isHttp2OrStreamErr && !useHttp1) {
+                    // Automatically downgrade failing HTTP/2 streams (RST_STREAM / reset / incomplete read) to clean HTTP/1.1
+                    useHttp1 = true
+                }
                 val jitter = java.util.concurrent.ThreadLocalRandom.current().nextLong(100L, 450L)
                 val backoffMs = if (isRateLimited) {
                     ((lastError as HttpRateLimitedException).retryAfterMs + jitter).coerceIn(450L, 6_000L)
                 } else {
-                    (300L * (sleepRetriesUsed + 1) + jitter).coerceAtMost(3_500L)
+                    (250L * (sleepRetriesUsed + 1) + jitter).coerceAtMost(3_000L)
                 }
                 sleepRetriesUsed++
                 sleepInterruptibly(backoffMs, isCancelledOrPaused)
@@ -4695,7 +4756,8 @@ object WebMangaCreator {
         userAgent: String,
         cookies: String,
         isCancelledOrPaused: () -> Boolean = { false },
-        activeCalls: MutableSet<okhttp3.Call>? = null
+        activeCalls: MutableSet<okhttp3.Call>? = null,
+        useHttp1: Boolean = false
     ): Triple<ByteArray, String, String>? {
         val normalizedRaw = normalizeFetchUrl(rawUrl, referer)
         if (normalizedRaw.startsWith("data:image/", ignoreCase = true)) {
@@ -4731,6 +4793,8 @@ object WebMangaCreator {
             return Triple(localFile.readBytes(), mime, normalizedRaw)
         }
 
+        val initialSite = extractRegistrableSite(extractHostKey(normalizedRaw))
+        val clientToUse = if (useHttp1) http1Client else httpClient
         var currentUrl = normalizedRaw
         var effectiveCookies = cookies
         var redirects = 0
@@ -4738,6 +4802,8 @@ object WebMangaCreator {
         while (redirects < 6) {
             if (isCancelledOrPaused()) throw InterruptedException("Pausado")
             val url = URL(currentUrl)
+            val curSite = extractRegistrableSite(url.host.orEmpty())
+            val reqCookiesSource = if (initialSite.isNotEmpty() && curSite == initialSite) effectiveCookies else ""
             val reqBuilder = Request.Builder()
                 .url(currentUrl)
                 .get()
@@ -4745,7 +4811,8 @@ object WebMangaCreator {
                 .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
                 .header("Sec-Fetch-Dest", "image")
                 .header("Sec-Fetch-Mode", "no-cors")
-            val mergedReqCookies = getMergedCookieHeader(currentUrl, effectiveCookies)
+                .header("Sec-Fetch-Site", computeSecFetchSite(currentUrl, referer))
+            val mergedReqCookies = getMergedCookieHeader(currentUrl, reqCookiesSource)
             if (cleanUa.isNotBlank()) reqBuilder.header("User-Agent", cleanUa)
             if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
             if (mergedReqCookies.isNotBlank()) reqBuilder.header("Cookie", mergedReqCookies)
@@ -4754,11 +4821,15 @@ object WebMangaCreator {
             var updatedCookies = effectiveCookies
             val fetched: Triple<ByteArray, String, String>? = withHostConcurrencyPermit(currentUrl, isCancelledOrPaused) {
                 try {
-                    executeCallInterruptibly(httpClient, reqBuilder.build(), isCancelledOrPaused, activeCalls).use { resp ->
+                    executeCallInterruptibly(clientToUse, reqBuilder.build(), isCancelledOrPaused, activeCalls).use { resp ->
                         val code = resp.code
                         val setCookies = resp.headers("Set-Cookie")
                         if (setCookies.isNotEmpty()) {
                             updatedCookies = mergeCookies(updatedCookies, setCookies)
+                            runCatching {
+                                val cm = android.webkit.CookieManager.getInstance()
+                                setCookies.forEach { hdr -> cm?.setCookie(currentUrl, hdr) }
+                            }
                             invalidateHostCookies(currentUrl)
                         }
                         if (code in 300..399) {
