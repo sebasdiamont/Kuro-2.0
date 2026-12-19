@@ -256,7 +256,8 @@ object YoutubeHybridExtractor {
         videoId: String,
         hasReachableMediaOption: (ResolvedVideoSource) -> Boolean,
         onStatus: (String) -> Unit,
-        excludedClients: Set<String> = emptySet()
+        excludedClients: Set<String> = emptySet(),
+        skipMidStreamProbe: Boolean = false
     ): Pair<ResolvedVideoSource?, String?> {
         runCatching { BitChordStreamResolver.installEarly(context.applicationContext) }
         var diagnosticReason: String? = null
@@ -389,7 +390,7 @@ object YoutubeHybridExtractor {
                         poToken = if (spec.isNativeAppClient) null else poBundle?.videoPot?.takeIf { it.isNotBlank() }
                     )
                     if (reason != null) capturedDiag.compareAndSet(null, reason)
-                    if (resolved != null && hasReachableMediaOption(resolved) && passesYoutubeMidStreamCheck(resolved)) {
+                    if (resolved != null && hasReachableMediaOption(resolved) && (skipMidStreamProbe || passesYoutubeMidStreamCheck(resolved))) {
                         resolved
                     } else null
                 }
@@ -401,7 +402,7 @@ object YoutubeHybridExtractor {
                         timeoutMs = 8_500L,
                         context = context
                     )
-                    if (npResolved != null && hasReachableMediaOption(npResolved) && passesYoutubeMidStreamCheck(npResolved)) {
+                    if (npResolved != null && hasReachableMediaOption(npResolved) && (skipMidStreamProbe || passesYoutubeMidStreamCheck(npResolved))) {
                         npResolved
                     } else null
                 }
@@ -445,7 +446,7 @@ object YoutubeHybridExtractor {
                         cookies = ytCookies,
                         poToken = poBundle?.videoPot?.takeIf { it.isNotBlank() }
                     )
-                    if (resolved != null && hasReachableMediaOption(resolved) && passesYoutubeMidStreamCheck(resolved)) {
+                    if (resolved != null && hasReachableMediaOption(resolved) && (skipMidStreamProbe || passesYoutubeMidStreamCheck(resolved))) {
                         return resolved to null
                     }
                     if (diagnosticReason == null && !reason.isNullOrBlank()) {
@@ -643,7 +644,8 @@ object YoutubeHybridExtractor {
                 videoId = videoId,
                 hasReachableMediaOption = { it.videos.any { v -> v.options.isNotEmpty() } },
                 onStatus = {},
-                excludedClients = excluded
+                excludedClients = excluded,
+                skipMidStreamProbe = true
             )
             val opts = fresh?.videos?.firstOrNull()?.options.orEmpty()
             val picked = pickMatchingCandidate(opts)
@@ -653,9 +655,9 @@ object YoutubeHybridExtractor {
     }
 
     /**
-     * Probes real payload bytes (4 KiB) past 1 MiB, 8.5 MiB, AND 25%/75% on large googlevideo.com
-     * streams using IPv4-aware BitChordHttp + exact client headers so any PO-token / ~19% cutoff is
-     * rejected cleanly during extraction rather than stalling mid-download.
+     * Probes real payload bytes (4 KiB) past 1 MiB AND past 8.5 MiB on googlevideo.com streams using
+     * IPv4-aware BitChordHttp + exact client headers so any PO-token 403 cutoff is rejected cleanly
+     * during extraction without falsely discarding valid 4K/1440p DASH sources.
      */
     private fun passesYoutubeMidStreamCheck(source: ResolvedVideoSource): Boolean {
         val topOpt = source.videos.firstOrNull()?.options?.firstOrNull { !it.isAudioOnly && !it.isHls }
@@ -676,10 +678,6 @@ object YoutubeHybridExtractor {
                 add(8_912_896L) // 8.5 MiB boundary (catches 6-9 MB PO-token cutoffs!)
             } else if (estVideoSize > 5L * 1024L * 1024L) {
                 add((estVideoSize * 6L) / 10L)
-            }
-            if (estVideoSize > 32L * 1024L * 1024L) {
-                add(estVideoSize / 4L) // 25% boundary (catches ~19% DASH cutoffs!)
-                add((estVideoSize * 3L) / 4L) // 75% boundary
             }
         }
         if (probeOffsets.isEmpty()) return true
