@@ -7069,56 +7069,174 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         } else null
 
-                    coroutineScope {
-                        val videoDeferred = async {
-                            HighSpeedDownloadEngine.downloadToFileFast(
-                                urlStr = targetOption.downloadUrl,
-                                destFile = stageVideoFile,
-                                initialCookies = targetOption.cookies,
-                                userAgent = targetOption.userAgent,
-                                referer = effectiveReferer,
-                                extraHeaders = targetOption.headers,
-                                maxParallelSegments = dashMaxParallel,
-                                isCancelled = { videoDownloadCancelled },
-                                isPaused = { false },
-                                allowResumeFromPart = false,
-                                validateMediaPayload = false,
-                                onRefreshStreamUrl = videoRefreshHook,
-                                onProgress = { snap ->
-                                    vDone.set(snap.downloadedBytes)
-                                    if (snap.totalBytes > 0L) vTotal.set(snap.totalBytes)
-                                    vSpeed.set(snap.speedBytesPerSec)
-                                    vConns.set(snap.activeConnections)
-                                    emitDashProgress(force = snap.downloadedBytes > 0L && _videoDownloaderState.value.downloadedBytes == 0L)
+                    var activeVideoUrl = targetOption.downloadUrl
+                    var activeVideoUa = targetOption.userAgent
+                    var activeVideoRef = effectiveReferer
+                    var activeVideoHdrs = targetOption.headers
+                    var activeVideoCookies = targetOption.cookies
+
+                    var activeAudioUrl = targetOption.auxiliaryAudioUrl
+                    var activeAudioUa = targetOption.userAgent
+                    var activeAudioRef = effectiveReferer
+                    var activeAudioHdrs = audioHeaders
+                    var activeAudioCookies = targetOption.cookies
+
+                    var videoFinished = false
+                    var audioFinished = false
+                    val videoPartFile = File("${stageVideoFile.absolutePath}.part")
+                    val audioPartFile = File("${stageAudioFile.absolutePath}.part")
+
+                    var dashAttempt = 0
+                    val maxDashAttempts = if (isYoutubeOpt) 2 else 1
+                    var lastDashErr: Throwable? = null
+                    while (dashAttempt < maxDashAttempts) {
+                        dashAttempt++
+                        try {
+                            coroutineScope {
+                                val videoDeferred = if (!videoFinished) {
+                                    async {
+                                        val res = HighSpeedDownloadEngine.downloadToFileFast(
+                                            urlStr = activeVideoUrl,
+                                            destFile = stageVideoFile,
+                                            initialCookies = activeVideoCookies,
+                                            userAgent = activeVideoUa,
+                                            referer = activeVideoRef,
+                                            extraHeaders = activeVideoHdrs,
+                                            maxParallelSegments = dashMaxParallel,
+                                            isCancelled = { videoDownloadCancelled },
+                                            isPaused = { false },
+                                            allowResumeFromPart = true,
+                                            validateMediaPayload = false,
+                                            onRefreshStreamUrl = videoRefreshHook,
+                                            onProgress = { snap ->
+                                                vDone.set(maxOf(vDone.get(), snap.downloadedBytes))
+                                                if (snap.totalBytes > 0L) vTotal.set(snap.totalBytes)
+                                                vSpeed.set(snap.speedBytesPerSec)
+                                                vConns.set(snap.activeConnections)
+                                                emitDashProgress(force = snap.downloadedBytes > 0L && _videoDownloaderState.value.downloadedBytes == 0L)
+                                            }
+                                        )
+                                        videoFinished = true
+                                        res
+                                    }
+                                } else null
+
+                                val audioDeferred = if (!audioFinished) {
+                                    async {
+                                        val res = HighSpeedDownloadEngine.downloadToFileFast(
+                                            urlStr = activeAudioUrl,
+                                            destFile = stageAudioFile,
+                                            initialCookies = activeAudioCookies,
+                                            userAgent = activeAudioUa,
+                                            referer = activeAudioRef,
+                                            extraHeaders = activeAudioHdrs,
+                                            maxParallelSegments = dashMaxParallel,
+                                            isCancelled = { videoDownloadCancelled },
+                                            isPaused = { false },
+                                            allowResumeFromPart = true,
+                                            validateMediaPayload = false,
+                                            onRefreshStreamUrl = audioRefreshHook,
+                                            onProgress = { snap ->
+                                                aDone.set(maxOf(aDone.get(), snap.downloadedBytes))
+                                                if (snap.totalBytes > 0L) aTotal.set(snap.totalBytes)
+                                                aSpeed.set(snap.speedBytesPerSec)
+                                                aConns.set(snap.activeConnections)
+                                                emitDashProgress()
+                                            }
+                                        )
+                                        audioFinished = true
+                                        res
+                                    }
+                                } else null
+
+                                videoDeferred?.await()
+                                audioDeferred?.await()
+                            }
+                            lastDashErr = null
+                            break
+                        } catch (attemptErr: Throwable) {
+                            if (attemptErr is DownloadPausedException || videoDownloadPaused ||
+                                attemptErr is CancellationException || videoDownloadCancelled
+                            ) {
+                                throw attemptErr
+                            }
+                            lastDashErr = attemptErr
+                            if (stageVideoFile.exists() && stageVideoFile.length() > 0L) {
+                                videoFinished = true
+                            }
+                            if (stageAudioFile.exists() && stageAudioFile.length() > 0L) {
+                                audioFinished = true
+                            }
+                            if (dashAttempt >= maxDashAttempts || !isYoutubeOpt || !ytSourceForRefresh.startsWith("http")) {
+                                throw attemptErr
+                            }
+                            if (!videoFinished) {
+                                failedVideoUrls.add(activeVideoUrl)
+                                val curVOff = if (videoPartFile.exists()) videoPartFile.length() else 0L
+                                _videoDownloaderState.update { st ->
+                                    st.copy(
+                                        speedBytesPerSec = 0L,
+                                        downloadStatusText = "Continuando vídeo desde ${curVOff / (1024L * 1024L)} MB…"
+                                    )
                                 }
-                            )
-                        }
-                        val audioDeferred = async {
-                            HighSpeedDownloadEngine.downloadToFileFast(
-                                urlStr = targetOption.auxiliaryAudioUrl,
-                                destFile = stageAudioFile,
-                                initialCookies = targetOption.cookies,
-                                userAgent = targetOption.userAgent,
-                                referer = effectiveReferer,
-                                extraHeaders = audioHeaders,
-                                maxParallelSegments = dashMaxParallel,
-                                isCancelled = { videoDownloadCancelled },
-                                isPaused = { false },
-                                allowResumeFromPart = false,
-                                validateMediaPayload = false,
-                                onRefreshStreamUrl = audioRefreshHook,
-                                onProgress = { snap ->
-                                    aDone.set(snap.downloadedBytes)
-                                    if (snap.totalBytes > 0L) aTotal.set(snap.totalBytes)
-                                    aSpeed.set(snap.speedBytesPerSec)
-                                    aConns.set(snap.activeConnections)
-                                    emitDashProgress()
+                                val freshV = YoutubeHybridExtractor.resolveFreshYoutubeStreamUrl(
+                                    context = app,
+                                    cleanUrl = ytSourceForRefresh,
+                                    failedUrls = failedVideoUrls.toSet(),
+                                    targetItag = videoItag,
+                                    expectedClen = videoClen,
+                                    wantedHeight = wantedHeight,
+                                    isAudioTrack = false,
+                                    byteOffset = curVOff
+                                ) ?: YoutubeHybridExtractor.resolveFreshYoutubeStreamUrl(
+                                    context = app,
+                                    cleanUrl = ytSourceForRefresh,
+                                    failedUrls = emptySet(),
+                                    targetItag = videoItag,
+                                    expectedClen = videoClen,
+                                    wantedHeight = wantedHeight,
+                                    isAudioTrack = false,
+                                    byteOffset = curVOff
+                                ) ?: throw attemptErr
+                                activeVideoUrl = freshV.url
+                                if (freshV.userAgent.isNotBlank()) activeVideoUa = freshV.userAgent
+                                activeVideoRef = freshV.referer
+                                if (freshV.headers.isNotEmpty()) activeVideoHdrs = freshV.headers
+                                if (freshV.cookies.isNotBlank()) activeVideoCookies = freshV.cookies
+                            }
+                            if (!audioFinished) {
+                                failedAudioUrls.add(activeAudioUrl)
+                                val curAOff = if (audioPartFile.exists()) audioPartFile.length() else 0L
+                                val freshA = YoutubeHybridExtractor.resolveFreshYoutubeStreamUrl(
+                                    context = app,
+                                    cleanUrl = ytSourceForRefresh,
+                                    failedUrls = failedAudioUrls.toSet(),
+                                    targetItag = audioItag,
+                                    expectedClen = audioClen,
+                                    wantedHeight = wantedHeight,
+                                    isAudioTrack = true,
+                                    byteOffset = curAOff
+                                ) ?: YoutubeHybridExtractor.resolveFreshYoutubeStreamUrl(
+                                    context = app,
+                                    cleanUrl = ytSourceForRefresh,
+                                    failedUrls = emptySet(),
+                                    targetItag = audioItag,
+                                    expectedClen = audioClen,
+                                    wantedHeight = wantedHeight,
+                                    isAudioTrack = true,
+                                    byteOffset = curAOff
+                                )
+                                if (freshA != null) {
+                                    activeAudioUrl = freshA.url
+                                    if (freshA.userAgent.isNotBlank()) activeAudioUa = freshA.userAgent
+                                    activeAudioRef = freshA.referer
+                                    if (freshA.headers.isNotEmpty()) activeAudioHdrs = freshA.headers
+                                    if (freshA.cookies.isNotBlank()) activeAudioCookies = freshA.cookies
                                 }
-                            )
+                            }
                         }
-                        videoDeferred.await()
-                        audioDeferred.await()
                     }
+                    if (lastDashErr != null) throw lastDashErr
                     emitDashProgress(force = true)
 
                     val muxStatus = "Combinando vídeo y audio en MP4…"

@@ -7236,8 +7236,15 @@ private suspend fun resolveDraftViewerLinksInvisibly(
         }
 
     var workingDraft = if (initialCookies.isNotBlank()) draft.copy(cookies = initialCookies) else draft
+    val isCfHost = WebMangaCreator.isCloudflareSensitiveUrl(liveUrl) ||
+        workingDraft.images.any {
+            WebMangaCreator.isCloudflareSensitiveUrl(it.viewerPageUrl.orEmpty()) ||
+                WebMangaCreator.isCloudflareSensitiveUrl(it.highResUrl.orEmpty()) ||
+                WebMangaCreator.isCloudflareSensitiveUrl(it.url)
+        }
+    val hasViewerFallback = workingDraft.images.any { !it.viewerPageUrl.isNullOrBlank() && needsHighResLookup(it) }
     var verifiedByProbeIds: Set<String> = emptySet()
-    if (directProbeItems.isNotEmpty()) {
+    if (directProbeItems.isNotEmpty() && !(isCfHost && hasViewerFallback)) {
         val probeTotal = directProbeItems.size
         onProgress(0, probeTotal)
         val probedById = WebMangaCreator.probeDirectHighResCandidatesFast(
@@ -7295,27 +7302,29 @@ private suspend fun resolveDraftViewerLinksInvisibly(
 
     val combinedMap = LinkedHashMap<String, WebPageImageScanner.ViewerLinkResolution>()
 
-    // 1. Fast parallel OkHttp HTML resolution (capped concurrency, zero WebView overhead)
-    val fastMap = WebMangaCreator.resolveViewerPagesBatchFast(
-        context = appContext,
-        viewerUrls = viewerUrls,
-        pageReferer = liveUrl,
-        userAgent = workingDraft.userAgent,
-        cookies = workingDraft.cookies,
-        onProgress = { done, _ ->
-            onProgress(done.coerceAtMost(total), total)
-        }
-    )
-    fastMap.forEach { (vp, res) ->
-        if (res.imageUrl.isNotBlank()) {
-            combinedMap[vp] = WebPageImageScanner.ViewerLinkResolution(
-                viewerPageUrl = vp,
-                imageUrl = res.imageUrl,
-                width = 0,
-                height = 0,
-                candidates = res.candidates,
-                needsWebViewOpen = false
-            )
+    // 1. Fast parallel OkHttp HTML resolution (skip on Cloudflare hosts so Step 2 live-WebView JS runs immediately)
+    if (!isCfHost) {
+        val fastMap = WebMangaCreator.resolveViewerPagesBatchFast(
+            context = appContext,
+            viewerUrls = viewerUrls,
+            pageReferer = liveUrl,
+            userAgent = workingDraft.userAgent,
+            cookies = workingDraft.cookies,
+            onProgress = { done, _ ->
+                onProgress(done.coerceAtMost(total), total)
+            }
+        )
+        fastMap.forEach { (vp, res) ->
+            if (res.imageUrl.isNotBlank()) {
+                combinedMap[vp] = WebPageImageScanner.ViewerLinkResolution(
+                    viewerPageUrl = vp,
+                    imageUrl = res.imageUrl,
+                    width = 0,
+                    height = 0,
+                    candidates = res.candidates,
+                    needsWebViewOpen = false
+                )
+            }
         }
     }
 

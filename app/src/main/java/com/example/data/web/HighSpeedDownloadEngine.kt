@@ -1780,7 +1780,7 @@ object HighSpeedDownloadEngine {
                     var requestSeq = 0
                     var lastHttpCode = 403
                     var refreshCount = 0
-                    val maxRefreshes = 16
+                    val maxRefreshes = if (expectedTotal >= 64L * 1024L * 1024L) 48 else 24
                     var lastRefreshAtOffset = -1L
                     var sameOffsetRefreshes = 0
                     var maxRequests = if (expectedTotal > 0L) {
@@ -1804,7 +1804,7 @@ object HighSpeedDownloadEngine {
                         val refresher = onRefreshStreamUrl ?: return false
                         if (isCancelled() || isPaused() || refreshCount >= maxRefreshes) return false
                         if (bytesWritten == lastRefreshAtOffset) {
-                            if (sameOffsetRefreshes >= 3) return false
+                            if (sameOffsetRefreshes >= 5) return false
                             sameOffsetRefreshes++
                         } else {
                             lastRefreshAtOffset = bytesWritten
@@ -2129,7 +2129,8 @@ object HighSpeedDownloadEngine {
                 throw p
             } catch (t: Throwable) {
                 ipv4TrialKey?.let { YouTubeAddressFamily.endTrial(it, played = false) }
-                if (!allowResumeFromPart || t !is CancellationException) {
+                val preservePartForRetry = allowResumeFromPart && !isCancelled()
+                if (!preservePartForRetry) {
                     runCatching { tmp.delete() }
                 }
                 if (stalledTimedOut.get() && t !is PermanentHttpStatusException) {

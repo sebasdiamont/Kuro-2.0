@@ -402,6 +402,10 @@ object UniversalVideoExtractorEngine {
             )
         }
 
+        val ytVid = OnlineVideoDownloaderService.extractYoutubeVideoId(sourceUrl).orEmpty()
+        if (ytVid.isNotBlank() && candidates.isNotEmpty()) {
+            YoutubeHybridExtractor.cacheCandidatesForVideo(ytVid, candidates)
+        }
         val options = YoutubeHybridExtractor.buildCombinedYoutubeOptions(
             candidates = candidates,
             hlsManifestUrl = info.hlsUrl.orEmpty().trim(),
@@ -467,11 +471,11 @@ object UniversalVideoExtractorEngine {
 
         val strategies = buildList {
             if (isYoutube) {
-                add(ResolveStrategy(useCookies = false, refreshBinaryFirst = false, extraYoutubeClients = "tv,web_safari,mweb"))
-                add(ResolveStrategy(useCookies = false, refreshBinaryFirst = false, extraYoutubeClients = "web_embedded,mweb,tv"))
+                add(ResolveStrategy(useCookies = false, refreshBinaryFirst = false, extraYoutubeClients = "tv,android_vr,ios"))
+                add(ResolveStrategy(useCookies = false, refreshBinaryFirst = false, extraYoutubeClients = "android_vr,ios,mweb"))
                 add(ResolveStrategy(useCookies = false, refreshBinaryFirst = true, extraYoutubeClients = null))
                 if (cookies.isNotBlank()) {
-                    add(ResolveStrategy(useCookies = true, refreshBinaryFirst = false, extraYoutubeClients = "tv_simply,web_safari,web"))
+                    add(ResolveStrategy(useCookies = true, refreshBinaryFirst = false, extraYoutubeClients = "tv,web_safari,web"))
                 }
             } else if (isInstagram) {
                 add(ResolveStrategy(useCookies = cookies.isNotBlank(), refreshBinaryFirst = false))
@@ -490,7 +494,7 @@ object UniversalVideoExtractorEngine {
 
         val ytPoBundle = if (isYoutube) {
             val vid = OnlineVideoDownloaderService.extractYoutubeVideoId(cleanUrl).orEmpty()
-            if (vid.isNotBlank()) YoutubeHybridExtractor.resolvePoTokenAndVisitor(context, vid, timeoutMs = 8_000L) else null
+            if (vid.isNotBlank()) YoutubeHybridExtractor.resolvePoTokenAndVisitor(context, vid, timeoutMs = 3_500L) else null
         } else null
 
         for (strategy in strategies) {
@@ -535,7 +539,7 @@ object UniversalVideoExtractorEngine {
                         sourceUrl = cleanUrl,
                         platform = platform,
                         cookies = if (strategy.useCookies) cookies else "",
-                        preferYtdlpDownload = preferYtdlpDownload
+                        preferYtdlpDownload = if (isYoutube) false else preferYtdlpDownload
                     )
                     if (mapped != null) return mapped
                 }
@@ -643,6 +647,12 @@ object UniversalVideoExtractorEngine {
             ?.takeIf { it.isNotBlank() }
             ?: DESKTOP_UA
 
+        if (platform.equals("YouTube", ignoreCase = true) && candidates.isNotEmpty()) {
+            val ytVid = OnlineVideoDownloaderService.extractYoutubeVideoId(sourceUrl).orEmpty()
+            if (ytVid.isNotBlank()) {
+                YoutubeHybridExtractor.cacheCandidatesForVideo(ytVid, candidates)
+            }
+        }
         val options = YoutubeHybridExtractor.buildCombinedYoutubeOptions(
             candidates = candidates,
             hlsManifestUrl = info.manifestUrl?.trim().orEmpty(),

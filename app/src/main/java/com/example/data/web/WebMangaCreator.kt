@@ -148,9 +148,14 @@ object WebMangaCreator {
     private fun extractHostKey(urlStr: String): String =
         runCatching { URL(urlStr).host?.lowercase().orEmpty() }.getOrDefault("")
 
-    private fun isCloudflareSensitiveGalleryHost(hostKey: String): Boolean {
+    internal fun isCloudflareSensitiveGalleryHost(hostKey: String): Boolean {
         val h = hostKey.lowercase()
         return h.contains("3hentai.net") || h.contains("nhentai.net")
+    }
+
+    internal fun isCloudflareSensitiveUrl(urlStr: String): Boolean {
+        if (urlStr.isBlank()) return false
+        return isCloudflareSensitiveGalleryHost(extractHostKey(urlStr))
     }
 
     private fun hostStateFor(hostKey: String): HostTrafficState =
@@ -1622,7 +1627,7 @@ object WebMangaCreator {
                         val e = slot.img.lastError.orEmpty()
                         e.contains("403") || e.contains("401")
                     }
-                    val skipPass2StraightToChromium = isCfGalleryBatch && massive403Count >= 6 && massive403Count >= (pass2Slots.size / 2)
+                    val skipPass2StraightToChromium = isCfGalleryBatch && massive403Count >= 1 && massive403Count >= (pass2Slots.size / 2).coerceAtLeast(1)
                     if (!skipPass2StraightToChromium) {
                         val settleMs = if (wasAnyHostRateLimited(sampleUrls)) 1200L else 400L
                         resetHostTrafficBurstFlags(sampleUrls)
@@ -1750,6 +1755,7 @@ object WebMangaCreator {
                             )
                             .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
                             .distinct()
+                            .sortedBy { WebPageImageScanner.isLikelyThumbnailUrl(it) }
                             .take(8)
                         if (cands.isEmpty()) continue
                         val primaryUrl = cands.first()
@@ -1916,6 +1922,78 @@ object WebMangaCreator {
                             }.awaitAll()
                         } finally {
                             handle?.dispose()
+                        }
+                    }
+                }
+
+                // Pass 3C: Direct-Navigation Pooled Chromium Extractor for strict-Referer / hotlink / Cloudflare CDNs
+                val pass3CSlots = collectFailedRescueSlots().filterNot {
+                    it.img.isCanvasDataUri || it.img.url.startsWith("file:", ignoreCase = true) ||
+                        it.img.url.startsWith("data:image/", ignoreCase = true)
+                }
+                if (pass3CSlots.isNotEmpty()) {
+                    val slotByKey = LinkedHashMap<String, FailedRescueSlot>()
+                    val byReferer = LinkedHashMap<String, MutableList<Pair<String, List<String>>>>()
+                    for (slot in pass3CSlots) {
+                        val key = "${slot.chIdx}_${slot.imgIdx}"
+                        val cands = (
+                            listOfNotNull(
+                                slot.img.highResUrl?.trim()?.takeIf { it.isNotBlank() },
+                                slot.img.url.trim().takeIf { it.isNotBlank() }
+                            ) +
+                                deriveFullResolutionCandidates(slot.img.highResUrl ?: slot.img.url, includeSpeculative = false) +
+                                slot.img.candidateUrls
+                            )
+                            .filter { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+                            .distinct()
+                            .sortedBy { WebPageImageScanner.isLikelyThumbnailUrl(it) }
+                            .take(4)
+                        if (cands.isEmpty()) continue
+                        slotByKey[key] = slot
+                        val ref = slot.img.viewerPageUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+                            ?: slot.stagedCh.pageUrl.trim()
+                        byReferer.getOrPut(ref) { mutableListOf() }.add(key to cands)
+                    }
+                    for ((refUrl, refItems) in byReferer) {
+                        coroutineContext.ensureActive()
+                        runCatching {
+                            WebSeriesCrawler.fetchImagesDirectNavigationViaWebView(
+                                context = context,
+                                items = refItems,
+                                pageReferer = refUrl,
+                                adGuardEnabled = true,
+                                poolSize = 2,
+                                onImageFetched = { slotKey, urlUsed, fetched ->
+                                    val slot = slotByKey[slotKey] ?: return@fetchImagesDirectNavigationViaWebView
+                                    val normalized = validateAndNormalizeImage(fetched.bytes, fetched.mimeType, urlUsed)
+                                    if (normalized != null) {
+                                        val (finalBytes, finalExt, dims) = normalized
+                                        if (isCloudflareSensitiveGalleryHost(extractHostKey(urlUsed))) {
+                                            recordPredictableGalleryPattern(urlUsed)
+                                        }
+                                        writeRescuedPayload(
+                                            slot,
+                                            VerifiedImagePayload(
+                                                bytes = finalBytes,
+                                                ext = finalExt,
+                                                urlUsed = urlUsed,
+                                                width = dims.first,
+                                                height = dims.second,
+                                                isThumbnailWarning = isLowResThumbnailDims(dims.first, dims.second, urlUsed, slot.img.width),
+                                                candidatesTested = 4
+                                            )
+                                        )
+                                    }
+                                },
+                                onImageFailed = { slotKey, errMsg ->
+                                    val slot = slotByKey[slotKey] ?: return@fetchImagesDirectNavigationViaWebView
+                                    if (!savedPagesByChapter[slot.chIdx].containsKey(slot.imgIdx)) {
+                                        failedSlots[slot.chIdx][slot.imgIdx] = slot.img.copy(lastError = errMsg)
+                                    }
+                                }
+                            )
+                        }.onFailure { err ->
+                            if (err is kotlinx.coroutines.CancellationException) throw err
                         }
                     }
                 }
@@ -4121,10 +4199,13 @@ object WebMangaCreator {
         val total = cleanItems.size
         val results = ConcurrentHashMap<String, String>()
         val doneCounter = AtomicInteger(0)
+        val cf403Strikes = AtomicInteger(0)
+        val cfSuccesses = AtomicInteger(0)
+        val cfAborted = java.util.concurrent.atomic.AtomicBoolean(false)
         val cleanUa = HiddenWebViewHost.stripWebViewToken(userAgent)
         val activeCalls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
         val parentJob = coroutineContext[Job]
-        val isCancelled = { parentJob?.isActive == false }
+        val isCancelled = { parentJob?.isActive == false || cfAborted.get() }
         val cancelHandle = parentJob?.invokeOnCompletion { cause ->
             if (cause != null) activeCalls.toList().forEach { runCatching { it.cancel() } }
         }
@@ -4247,6 +4328,13 @@ object WebMangaCreator {
                             if (headInfo == "RATE_LIMIT" && tries < 3) {
                                 continue
                             }
+                            if (headInfo == "HTTP_403") {
+                                if (cf403Strikes.incrementAndGet() >= 3 && cfSuccesses.get() == 0) {
+                                    cfAborted.set(true)
+                                    activeCalls.toList().forEach { runCatching { it.cancel() } }
+                                    break
+                                }
+                            }
                             if (headInfo == "HTTP_405" || headInfo == "HTTP_403" || headInfo == "HTTP_501" ||
                                 headInfo == "HTTP_400" || headInfo == "NEED_RANGE"
                             ) {
@@ -4262,6 +4350,7 @@ object WebMangaCreator {
                                         ).use { checkResponseValid(it, isRangeProbe = true, candUrl = candUrl) }
                                     }
                                     if (okRange && rangeInfo != null) {
+                                        cfSuccesses.incrementAndGet()
                                         if (hostKey.isNotBlank()) hostWorkingRefererMode[hostKey] = modeId
                                         resolved = rangeInfo
                                         break
@@ -4270,11 +4359,16 @@ object WebMangaCreator {
                                         continue
                                     }
                                     if (rangeInfo == "HTTP_403" || rangeInfo == "HTTP_401" || headInfo == "HTTP_403") {
+                                        if (rangeInfo == "HTTP_403" && cf403Strikes.incrementAndGet() >= 3 && cfSuccesses.get() == 0) {
+                                            cfAborted.set(true)
+                                            activeCalls.toList().forEach { runCatching { it.cancel() } }
+                                            break
+                                        }
                                         shouldSwitchRef = true
                                     }
                                     break
                                 }
-                                if (resolved != null || shouldSwitchRef) break
+                                if (resolved != null || shouldSwitchRef || cfAborted.get()) break
                             }
                             break
                         }
@@ -4288,6 +4382,7 @@ object WebMangaCreator {
                     }
                 }.getOrNull()
                 if (!hit.isNullOrBlank()) {
+                    cfSuccesses.incrementAndGet()
                     recordPredictableGalleryPattern(hit)
                     results[itemId] = hit
                     break
@@ -4363,11 +4458,14 @@ object WebMangaCreator {
         val total = cleanUrls.size
         val results = ConcurrentHashMap<String, FastViewerResolution>()
         val doneCounter = AtomicInteger(0)
+        val cf403OrChallenge = AtomicInteger(0)
+        val okHtmlSuccesses = AtomicInteger(0)
+        val cfAborted = java.util.concurrent.atomic.AtomicBoolean(false)
         val cleanUa = HiddenWebViewHost.stripWebViewToken(userAgent)
         val coverUrlRe = Regex("""/cover\.(?:jpe?g|png|webp|avif)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
         val activeCalls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
         val parentJob = coroutineContext[Job]
-        val isCancelled = { parentJob?.isActive == false }
+        val isCancelled = { parentJob?.isActive == false || cfAborted.get() }
         val cancelHandle = parentJob?.invokeOnCompletion { cause ->
             if (cause != null) activeCalls.toList().forEach { runCatching { it.cancel() } }
         }
@@ -4386,6 +4484,7 @@ object WebMangaCreator {
                     launch(Dispatchers.IO) {
                         for (vUrl in channel) {
                             coroutineContext.ensureActive()
+                            if (cfAborted.get()) break
                             val resolved = runCatching {
                                 val now = (System.nanoTime() / 1_000_000L)
                                 val cached = viewerUrlCache[vUrl]?.let { (ts, cachedUrl) ->
@@ -4436,6 +4535,10 @@ object WebMangaCreator {
                                                 shouldRetry429 = true
                                             } else if (resp.code == 403) {
                                                 recordHostOutcome(vUrl, statusCode = 403)
+                                                if (cf403OrChallenge.incrementAndGet() >= 3 && okHtmlSuccesses.get() == 0) {
+                                                    cfAborted.set(true)
+                                                    activeCalls.toList().forEach { runCatching { it.cancel() } }
+                                                }
                                             } else if (resp.code in setOf(408, 500, 502, 504)) {
                                                 recordHostOutcome(vUrl, statusCode = resp.code, isTransientError = true)
                                             } else if (resp.isSuccessful) {
@@ -4463,6 +4566,7 @@ object WebMangaCreator {
                                 if (!directImageUrl.isNullOrBlank()) {
                                     val img = directImageUrl!!
                                     if (!WebPageImageScanner.isLikelyThumbnailUrl(img) && !coverUrlRe.containsMatchIn(img)) {
+                                        okHtmlSuccesses.incrementAndGet()
                                         viewerUrlCache[vUrl] = now to img
                                         val cands = (deriveFullResolutionCandidates(img, includeSpeculative = false) + img).distinct()
                                         return@runCatching FastViewerResolution(vUrl, img, cands)
@@ -4476,7 +4580,14 @@ object WebMangaCreator {
                                     headLow.contains("just a moment") ||
                                     headLow.contains("checking your browser") ||
                                     headLow.contains("cf-turnstile")
-                                if (isCf) return@runCatching null
+                                if (isCf) {
+                                    if (cf403OrChallenge.incrementAndGet() >= 3 && okHtmlSuccesses.get() == 0) {
+                                        cfAborted.set(true)
+                                        activeCalls.toList().forEach { runCatching { it.cancel() } }
+                                    }
+                                    return@runCatching null
+                                }
+                                okHtmlSuccesses.incrementAndGet()
 
                                 val bestUrl = extractBestViewerImageUrlFromHtml(
                                     html = html,

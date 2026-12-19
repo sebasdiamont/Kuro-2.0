@@ -1720,14 +1720,15 @@ object WebPageImageScanner {
                 pickBestSrcset(im.getAttribute('data-srcset') || im.getAttribute('srcset'));
               var s = hiSrc || abs(im.getAttribute('data-src')) || abs(im.getAttribute('src'));
               if (!s || /\/(favicon|apple-touch-icon|spinner|loading|loader|blank)\b/i.test(s)) continue;
-              var inPrimary = !!(im.closest && im.closest('#image-container, .image-container, #viewer, .viewer, #reader, .reader-container, .reader-image, #main-image, .reading-content, #readerarea, .container-chapter-reader, #comic-img, .page-img, main'));
-              var isPrimaryTag = /^(image|main-img|main-image|viewer-img)$/i.test(im.id || '') || /\b(main-image|reader-image|full-image|viewer-img|fit-horizontal|fit-vertical)\b/i.test(im.className || '');
+              var inPrimary = !!(im.closest && im.closest('#image-container, .image-container, #viewer, .viewer, #reader, .reader-container, .reader-image, #main-image, #main-content, #image-box, .image-box, #main-img, .main-img, .reader-area, #page-container, .page-container, #comic-page, .comic-page, .reading-content, #readerarea, .container-chapter-reader, #comic-img, .page-img, [id*="image-container"], main'));
+              var isPrimaryTag = /^(image|main-img|main-image|viewer-img|full-img)$/i.test(im.id || '') || /\b(main-image|reader-image|full-image|viewer-img|current-img|fit-horizontal|fit-vertical)\b/i.test(im.className || '');
               var inNoise = !!(im.closest && im.closest('header, nav, footer, aside, #related-container, #related, .related, #thumbnail-container, .thumbnail-container, .thumbs, .gallerythumbs, [id*="related"], [class*="related"], [class*="sidebar"], [class*="recommend"]'));
+              var isGalleryPagePath = /\/(?:galleries|d|comic|manga|reader)\/[^?#]+\/(?:[1-9]\d{0,4}|p?\d{2,5})\.(?:jpe?g|png|webp|avif)(?:[?#]|$)/i.test(s) && !isThumbOrCover(s);
               var iw = parseInt(im.getAttribute('width') || '0', 10) || 0;
               var ih = parseInt(im.getAttribute('height') || '0', 10) || 0;
               if (iw > 0 && iw <= 64 && ih > 0 && ih <= 64 && !hiSrc) continue;
-              var sc = (iw * ih) + (hiSrc ? 1500000 : 0) + (inPrimary ? 4000000 : 0) + (isPrimaryTag ? 2500000 : 0) - (inNoise ? 8000000 : 0) - (isThumbOrCover(s) ? 5000000 : 0);
-              scored.push({ url: s, w: iw, h: ih, score: sc, inPrimary: inPrimary || isPrimaryTag, inNoise: inNoise, hasHi: !!hiSrc });
+              var sc = (iw * ih) + (hiSrc ? 1500000 : 0) + (inPrimary ? 4000000 : 0) + (isPrimaryTag ? 2500000 : 0) + (isGalleryPagePath ? 2000000 : 0) - (inNoise ? 8000000 : 0) - (isThumbOrCover(s) ? 5000000 : 0);
+              scored.push({ url: s, w: iw, h: ih, score: sc, inPrimary: inPrimary || isPrimaryTag || isGalleryPagePath, inNoise: inNoise, hasHi: !!hiSrc });
             }
             scored.sort(function(a, b) { return b.score - a.score; });
             for (var k = 0; k < scored.length && k < 6; k++) pushC(scored[k].url);
@@ -1736,6 +1737,13 @@ object WebPageImageScanner {
               if (linkImg && linkImg.getAttribute('href')) {
                 var lh = abs(linkImg.getAttribute('href'));
                 if (lh && !isThumbOrCover(lh)) pushC(lh);
+              }
+            }
+            if (cands.length === 0) {
+              var ogImg = doc.querySelector('meta[property="og:image"], meta[name="twitter:image"]');
+              if (ogImg && ogImg.getAttribute('content')) {
+                var oh = abs(ogImg.getAttribute('content'));
+                if (oh && !isThumbOrCover(oh)) pushC(oh);
               }
             }
             return {
@@ -1773,7 +1781,11 @@ object WebPageImageScanner {
                   } else {
                     var html = await resp.text();
                     var lowHtml = (html || '').slice(0, 4000).toLowerCase();
-                    var isCf = lowHtml.indexOf('cf-browser-verification') !== -1 || lowHtml.indexOf('challenge-platform') !== -1 || lowHtml.indexOf('just a moment') !== -1;
+                    var isCf = lowHtml.indexOf('cf-browser-verification') !== -1 ||
+                      lowHtml.indexOf('challenge-platform') !== -1 ||
+                      lowHtml.indexOf('just a moment') !== -1 ||
+                      lowHtml.indexOf('cf-turnstile') !== -1 ||
+                      lowHtml.indexOf('checking your browser') !== -1;
                     if (!isCf && html && html.length > 80) {
                       var doc = new DOMParser().parseFromString(html, 'text/html');
                       var ext = extractBestFromDoc(doc, resp.url || vUrl);
