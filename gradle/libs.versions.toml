@@ -33,6 +33,7 @@ mlkitTextRecognition = "16.0.1"
 mlkitTranslate = "17.0.3"
 mlkitLanguageId = "17.0.3"
 litertlm = "0.16.1"
+llamaAndroid = "0.1.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -92,6 +93,7 @@ mlkit-text-recognition-chinese = { group = "com.google.mlkit", name = "text-reco
 mlkit-translate = { group = "com.google.mlkit", name = "translate", version.ref = "mlkitTranslate" }
 mlkit-language-id = { group = "com.google.mlkit", name = "language-id", version.ref = "mlkitLanguageId" }
 litertlm-android = { group = "com.google.ai.edge.litertlm", name = "litertlm-android", version.ref = "litertlm" }
+llama-android = { group = "dev.ffmpegkit-maintained", name = "llama-android", version.ref = "llamaAndroid" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

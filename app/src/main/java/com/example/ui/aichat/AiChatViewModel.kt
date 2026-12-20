@@ -23,9 +23,13 @@ import com.example.data.aichat.AiChatGlobalConfig
 import com.example.data.aichat.AiChatLinkImportOutcome
 import com.example.data.aichat.AiChatLinkImportResult
 import com.example.data.aichat.AiChatLinkImporter
+import com.example.data.aichat.AiChatLocalApiServerStatus
+import com.example.data.aichat.AiChatLocalMetrics
 import com.example.data.aichat.AiChatLocalModel
 import com.example.data.aichat.AiChatLocalModelEngine
 import com.example.data.aichat.AiChatLocalModelValidator
+import com.example.data.aichat.AiChatLocalOpenAiServer
+import com.example.data.aichat.GgufMetadataParser
 import com.example.data.aichat.AiChatMemoryConfig
 import com.example.data.aichat.AiChatMessage
 import com.example.data.aichat.AiChatPromptBuilder
@@ -100,6 +104,8 @@ data class AiChatUiState(
     val loadedLocalModelId: String? = null,
     val loadedLocalBackendLabel: String = "",
     val isLoadingLocalModel: Boolean = false,
+    val localMetrics: AiChatLocalMetrics = AiChatLocalMetrics(),
+    val localApiServerStatus: AiChatLocalApiServerStatus = AiChatLocalApiServerStatus(),
     val keyHintsByProviderId: Map<String, String> = emptyMap(),
     val hasProxyPassword: Boolean = false,
     val storageBytes: Long = 0L,
@@ -220,6 +226,16 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(isLoadingLocalModel = loading) }
             }
         }
+        viewModelScope.launch {
+            AiChatLocalModelEngine.metrics.collect { m ->
+                _uiState.update { it.copy(localMetrics = m) }
+            }
+        }
+        viewModelScope.launch {
+            AiChatLocalOpenAiServer.status.collect { st ->
+                _uiState.update { it.copy(localApiServerStatus = st) }
+            }
+        }
     }
 
     private suspend fun loadInitialState() {
@@ -276,6 +292,18 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             hasProxyPassword = vault.hasProxyPassword(),
             storageBytes = bytes
         )
+        if (updatedConfig.localApiServerEnabled) {
+            AiChatLocalOpenAiServer.start(
+                context = getApplication(),
+                port = updatedConfig.localApiServerPort,
+                apiToken = updatedConfig.localApiServerToken,
+                modelsProvider = { _uiState.value.globalConfig.localModels },
+                activeModelIdProvider = {
+                    val cfg = _uiState.value.globalConfig
+                    if (cfg.defaultProviderId == AI_CHAT_PROVIDER_ON_DEVICE_ID) cfg.defaultModelId else null
+                }
+            )
+        }
     }
 
     private fun computeKeyHints(providers: List<AiChatProviderProfile>): Map<String, String> {
@@ -2161,6 +2189,68 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             AiChatLocalModelEngine.unloadModel()
             showStatus("Modelo local descargado de la RAM.")
         }
+    }
+
+    fun toggleLocalApiServer(enabled: Boolean, port: Int, apiToken: String) {
+        val safePort = port.coerceIn(1024, 65535)
+        val cleanToken = apiToken.trim().take(128)
+        updateGlobalConfig { cfg ->
+            cfg.copy(
+                localApiServerEnabled = enabled,
+                localApiServerPort = safePort,
+                localApiServerToken = cleanToken
+            )
+        }
+        if (enabled) {
+            val res = AiChatLocalOpenAiServer.start(
+                context = getApplication(),
+                port = safePort,
+                apiToken = cleanToken,
+                modelsProvider = { _uiState.value.globalConfig.localModels },
+                activeModelIdProvider = {
+                    val cfg = _uiState.value.globalConfig
+                    if (cfg.defaultProviderId == AI_CHAT_PROVIDER_ON_DEVICE_ID) cfg.defaultModelId else null
+                }
+            )
+            res.onSuccess { st ->
+                showStatus("Servidor local OpenAI activo en ${st.baseUrl}")
+            }.onFailure { err ->
+                updateGlobalConfig { cfg -> cfg.copy(localApiServerEnabled = false) }
+                showError(err.message ?: "No se pudo iniciar el servidor local.")
+            }
+        } else {
+            AiChatLocalOpenAiServer.stop()
+            showStatus("Servidor local OpenAI detenido.")
+        }
+    }
+
+    fun downloadCustomGgufUrl(rawUrl: String) {
+        val cleanUrl = rawUrl.trim()
+        if (!AiChatUrlValidator.isValidHttpUrl(cleanUrl)) {
+            showError("Introduce una URL HTTP/HTTPS válida hacia un archivo .gguf.")
+            return
+        }
+        val fileName = cleanUrl.substringBefore('?').substringAfterLast('/').ifBlank { "custom_model.gguf" }
+        val normalizedFileName = if (fileName.endsWith(".gguf", ignoreCase = true)) fileName else "$fileName.gguf"
+        val idSlug = AiChatUrlValidator.sanitizeId(normalizedFileName.substringBeforeLast('.').lowercase()).take(32)
+        val spec = AiChatUncensoredRepoModel(
+            id = "custom_$idSlug",
+            displayName = AiChatLocalModelValidator.deriveDisplayName(normalizedFileName),
+            author = "URL / Hugging Face",
+            license = "Usuario",
+            quantizationLabel = GgufMetadataParser.inferQuantFromFileName(normalizedFileName).ifBlank { "GGUF" },
+            fileName = normalizedFileName,
+            downloadUrl = cleanUrl,
+            sizeBytes = 0L,
+            sha256 = "",
+            contextTokens = 4096,
+            minRamMb = 3000L,
+            preferGpu = false,
+            languagesLabel = "Local offline",
+            summaryEs = "Modelo GGUF personalizado descargado por enlace directo.",
+            format = "gguf"
+        )
+        downloadUncensoredRepoModel(spec)
     }
 
     fun resetGlobalAppearance() {

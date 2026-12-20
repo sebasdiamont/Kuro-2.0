@@ -75,20 +75,20 @@ class DownloadPausedException(
 
 /**
  * Motor de descarga sin límites artificiales de velocidad.
- * - Habilita hasta 128 conexiones HTTP persistentes (`http.maxConnections = 128`).
- * - Usa búferes de E/S de 512 KB - 1 MB para saturar conexiones de 300+ Mbps (~40 MB/s).
- * - Divide descargas compatibles con `Accept-Ranges: bytes` en hasta 16 flujos paralelos
+ * - Habilita hasta 256 conexiones HTTP persistentes (`http.maxConnections = 256`).
+ * - Usa búferes de E/S de 1 MB - 2 MB para saturar conexiones de alta velocidad.
+ * - Divide descargas compatibles con `Accept-Ranges: bytes` en hasta 32 flujos paralelos
  *   escribiendo directamente por offset mediante `FileChannel`.
- * - Descarga flujos HLS (`.m3u8`) con hasta 16 segmentos simultáneos en paralelo.
+ * - Descarga flujos HLS (`.m3u8`) con hasta 32 segmentos simultáneos en paralelo.
  * - Valida encabezados MIME y firmas binarias para evitar guardar páginas HTML como vídeos,
  *   y soporta pausa y reanudación por rangos HTTP.
  */
 object HighSpeedDownloadEngine {
 
-    const val STREAM_BUFFER_BYTES = 512 * 1024
-    const val COPY_BUFFER_BYTES = 1024 * 1024
-    const val DEFAULT_MAX_PARALLEL_SEGMENTS = 24
-    const val DEFAULT_HLS_CONCURRENCY = 24
+    const val STREAM_BUFFER_BYTES = 1024 * 1024
+    const val COPY_BUFFER_BYTES = 2 * 1024 * 1024
+    const val DEFAULT_MAX_PARALLEL_SEGMENTS = 32
+    const val DEFAULT_HLS_CONCURRENCY = 32
     private const val MULTI_STREAM_MIN_BYTES = 512 * 1024L // 512 KB
     private const val YOUTUBE_CHUNK_BYTES = 4L * 1024L * 1024L // 4 MB fresh chunks stay below YouTube's 6-10 MB cutoff
 
@@ -624,42 +624,69 @@ object HighSpeedDownloadEngine {
             )
         }
 
-        if (!hasResumableSinglePart &&
+        val hasResumableMultiPart = allowResumeFromPart &&
+            singlePartFile.exists() &&
+            singlePartFile.length() > 0L &&
+            multiMetaFile.exists()
+
+        if ((!hasResumableSinglePart || hasResumableMultiPart) &&
             probe != null &&
             probe.supportsRanges &&
             totalBytes >= MULTI_STREAM_MIN_BYTES &&
             maxParallelSegments > 1
         ) {
-            val segmentCount = when {
-                totalBytes >= 24L * 1024L * 1024L -> maxParallelSegments.coerceIn(4, 10)
-                totalBytes >= 6L * 1024L * 1024L -> maxParallelSegments.coerceIn(4, 8)
-                else -> maxParallelSegments.coerceIn(2, 6)
+            val baseSegmentCount = when {
+                totalBytes >= 16L * 1024L * 1024L -> maxParallelSegments.coerceIn(4, 32)
+                totalBytes >= 4L * 1024L * 1024L -> maxParallelSegments.coerceIn(4, 24)
+                else -> maxParallelSegments.coerceIn(2, 12)
             }
-            val multiResult = runCatching {
-                downloadSegmentedRangesToFile(
-                    urlStr = targetUrl,
-                    totalBytes = totalBytes,
-                    segmentCount = segmentCount,
-                    destFile = destFile,
-                    cookies = effectiveCookies,
-                    userAgent = effectiveUa,
-                    referer = referer,
-                    extraHeaders = extraHeaders,
-                    hintMime = probe.mimeType,
-                    hintDisposition = probe.contentDisposition,
-                    isCancelled = isCancelled,
-                    isPaused = isPaused,
-                    allowResumeFromPart = allowResumeFromPart,
-                    validateMediaPayload = validateMediaPayload,
-                    onProgress = onProgress
-                )
+            val maxMultiAttempts = if (totalBytes >= 64L * 1024L * 1024L) 3 else 2
+            var lastMultiErr: Throwable? = null
+            for (multiAttempt in 1..maxMultiAttempts) {
+                val segCountForAttempt = if (multiAttempt == 1) {
+                    baseSegmentCount
+                } else {
+                    (baseSegmentCount / multiAttempt).coerceAtLeast(2)
+                }
+                val multiResult = runCatching {
+                    downloadSegmentedRangesToFile(
+                        urlStr = targetUrl,
+                        totalBytes = totalBytes,
+                        segmentCount = segCountForAttempt,
+                        destFile = destFile,
+                        cookies = effectiveCookies,
+                        userAgent = effectiveUa,
+                        referer = referer,
+                        extraHeaders = extraHeaders,
+                        hintMime = probe.mimeType,
+                        hintDisposition = probe.contentDisposition,
+                        isCancelled = isCancelled,
+                        isPaused = isPaused,
+                        allowResumeFromPart = allowResumeFromPart,
+                        validateMediaPayload = validateMediaPayload,
+                        onProgress = onProgress
+                    )
+                }
+                val ok = multiResult.getOrNull()
+                if (ok != null) return@withContext ok
+                val err = multiResult.exceptionOrNull()
+                lastMultiErr = err
+                if (err is DownloadPausedException || err is CancellationException) throw err
+                if (isOutOfSpaceError(err)) {
+                    throw IOException("No hay espacio suficiente en el dispositivo para descargar este vídeo.", err)
+                }
+                if (err is PermanentHttpStatusException &&
+                    err.statusCode in setOf(401, 403, 404, 410, 416)
+                ) {
+                    break
+                }
+                if (multiAttempt < maxMultiAttempts && !isCancelled() && !isPaused()) {
+                    delay(450L * multiAttempt)
+                }
             }
-            val ok = multiResult.getOrNull()
-            if (ok != null) return@withContext ok
-            val err = multiResult.exceptionOrNull()
-            if (err is DownloadPausedException || err is CancellationException) throw err
-            if (isOutOfSpaceError(err)) {
-                throw IOException("No hay espacio suficiente en el dispositivo para descargar este vídeo.", err)
+            // Never append sequentially to a pre-allocated sparse multi-part file.
+            if (allowResumeFromPart && multiMetaFile.exists()) {
+                throw (lastMultiErr ?: IOException("No se pudo completar la descarga segmentada."))
             }
         }
 
@@ -1047,7 +1074,7 @@ object HighSpeedDownloadEngine {
         if (activeRanges.isEmpty() && initialDoneBytes < totalBytes) error("Segmentación no aplicable")
         if (activeRanges.size <= 1 && initialDoneBytes == 0L) error("Segmentación no aplicable")
 
-        val workerCount = segmentCount.coerceIn(2, 10).coerceAtMost(activeRanges.size)
+        val workerCount = segmentCount.coerceIn(2, 32).coerceAtMost(activeRanges.size)
         val downloadedCounter = AtomicLong(initialDoneBytes)
         val lastProgressMono = AtomicLong(monoMs())
         val rangeCursor = Array(activeRanges.size) { idx -> AtomicLong(activeRanges[idx].first) }
@@ -1236,7 +1263,7 @@ object HighSpeedDownloadEngine {
                                                 throw IOException("Rango rechazado (HTTP $code)")
                                             }
                                             val expectedForSegment = (rangeEnd - remainingStart) + 1L
-                                            BufferedInputStream(conn.inputStream, STREAM_BUFFER_BYTES).use { bis ->
+                                            conn.inputStream.use { bis ->
                                                 val buf = ByteArray(STREAM_BUFFER_BYTES)
                                                 while (writtenInAttempt < expectedForSegment) {
                                                     if (isPaused()) {
@@ -1339,8 +1366,17 @@ object HighSpeedDownloadEngine {
             saveResumeMeta()
             throw p
         } catch (t: Throwable) {
-            runCatching { tmpPart.delete() }
-            runCatching { metaFile.delete() }
+            val unrecoverable = t is CancellationException ||
+                isCancelled() ||
+                isOutOfSpaceError(t) ||
+                (t is PermanentHttpStatusException && t.statusCode in setOf(401, 403, 404, 410, 416)) ||
+                (t.message?.contains("no contiene un stream de vídeo válido", ignoreCase = true) == true)
+            if (allowResumeFromPart && !unrecoverable) {
+                saveResumeMeta()
+            } else {
+                runCatching { tmpPart.delete() }
+                runCatching { metaFile.delete() }
+            }
             throw t
         }
     }
@@ -1768,19 +1804,15 @@ object HighSpeedDownloadEngine {
                     val rawBaseChunk = BitChordPlayerClient.rangeBytesFor(activeUrl)
                         .takeIf { it in (256L * 1024L)..(4L * 1024L * 1024L) }
                         ?: (1024L * 1024L)
-                    // For very large YouTube files (>128 MB) on non-narrow clients, use 2 MB chunks to cut request overhead safely.
-                    val baseRangeChunk = if (expectedTotal >= 128L * 1024L * 1024L && rawBaseChunk >= 1024L * 1024L) {
-                        2L * 1024L * 1024L
-                    } else {
-                        rawBaseChunk
-                    }
+                    // Keep large YouTube Range requests at <= 1 MB to stay safer under per-request CDN burst caps.
+                    val baseRangeChunk = rawBaseChunk.coerceAtMost(1024L * 1024L)
                     var useQueryRange = false
                     var flippedOn416 = false
                     var consecutiveChunkErrors = 0
                     var requestSeq = 0
                     var lastHttpCode = 403
                     var refreshCount = 0
-                    val maxRefreshes = if (expectedTotal >= 64L * 1024L * 1024L) 48 else 24
+                    val maxRefreshes = if (expectedTotal >= 64L * 1024L * 1024L) 64 else 24
                     var lastRefreshAtOffset = -1L
                     var sameOffsetRefreshes = 0
                     var maxRequests = if (expectedTotal > 0L) {
@@ -1804,7 +1836,7 @@ object HighSpeedDownloadEngine {
                         val refresher = onRefreshStreamUrl ?: return false
                         if (isCancelled() || isPaused() || refreshCount >= maxRefreshes) return false
                         if (bytesWritten == lastRefreshAtOffset) {
-                            if (sameOffsetRefreshes >= 5) return false
+                            if (sameOffsetRefreshes >= 8) return false
                             sameOffsetRefreshes++
                         } else {
                             lastRefreshAtOffset = bytesWritten
@@ -2281,7 +2313,7 @@ object HighSpeedDownloadEngine {
         var lastMono = monoMs()
         var lastBytes = 0L
         var smoothedSpeed = 0L
-        val workerCount = concurrency.coerceIn(4, 12).coerceAtMost(totalSegments)
+        val workerCount = concurrency.coerceIn(4, 32).coerceAtMost(totalSegments)
         var keepStageOnPause = false
 
         try {
@@ -2626,7 +2658,7 @@ object HighSpeedDownloadEngine {
                     return BufferedInputStream(rawIn, STREAM_BUFFER_BYTES).use { inp ->
                         if (maxBytes <= 0) {
                             val out = java.io.ByteArrayOutputStream()
-                            val buf = ByteArray(32 * 1024)
+                            val buf = ByteArray(256 * 1024)
                             while (true) {
                                 if (isPaused() || isCancelled()) return@use null
                                 val n = inp.read(buf)
@@ -2636,7 +2668,7 @@ object HighSpeedDownloadEngine {
                             out.toByteArray()
                         } else {
                             val out = java.io.ByteArrayOutputStream()
-                            val buf = ByteArray(16 * 1024)
+                            val buf = ByteArray(256 * 1024)
                             var total = 0
                             while (total < maxBytes) {
                                 if (isPaused() || isCancelled()) return@use null

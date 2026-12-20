@@ -65,6 +65,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -424,9 +426,18 @@ fun AiChatGeneralSettingsSheet(
                         val loadedId = state.loadedLocalModelId
                         if (loadedId != null) {
                             val loadedModel = global.localModels.firstOrNull { it.id == loadedId }
+                            val metrics = state.localMetrics
+                            val metricsLine = if (metrics.tokensPerSecond > 0.0) {
+                                String.format(
+                                    Locale.US,
+                                    " · %.1f tok/s (%.1fs)",
+                                    metrics.tokensPerSecond,
+                                    metrics.elapsedMs / 1000.0
+                                )
+                            } else ""
                             AiChatSectionCard(
                                 title = "Cargado en memoria RAM",
-                                subtitle = "${loadedModel?.displayName ?: loadedId} · ${state.loadedLocalBackendLabel.ifBlank { "LiteRT-LM" }}"
+                                subtitle = "${loadedModel?.displayName ?: loadedId} · ${state.loadedLocalBackendLabel.ifBlank { "Local" }}$metricsLine"
                             ) {
                                 OutlinedButton(
                                     onClick = aiChatViewModel::unloadActiveLocalModel,
@@ -551,7 +562,7 @@ fun AiChatGeneralSettingsSheet(
 
                         AiChatSectionCard(
                             title = "Mini repositorio privado y sin censura (${AiChatUncensoredCatalog.models.size})",
-                            subtitle = "Modelos ligeros, 100% offline y sin filtros para ejecutar en este dispositivo (verificados por SHA-256)."
+                            subtitle = "Modelos ligeros, 100% offline y sin filtros (GGUF llama.cpp y LiteRT-LM, verificados)."
                         ) {
                             AiChatUncensoredCatalog.models.forEach { spec ->
                                 val installedModel = global.localModels.firstOrNull {
@@ -614,7 +625,7 @@ fun AiChatGeneralSettingsSheet(
                                                 )
                                             ) {
                                                 Text(
-                                                    text = "Sin censura",
+                                                    text = spec.badgeLabel,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = kuro.accentSecondary,
@@ -642,7 +653,7 @@ fun AiChatGeneralSettingsSheet(
                                                     modifier = Modifier.fillMaxWidth()
                                                 )
                                                 Text(
-                                                    text = "Verificando integridad SHA-256…",
+                                                    text = if (spec.sha256.isNotBlank()) "Verificando integridad SHA-256…" else "Verificando cabecera GGUF…",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = kuro.accentSecondary
                                                 )
@@ -740,6 +751,103 @@ fun AiChatGeneralSettingsSheet(
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        var customGgufUrl by remember { mutableStateOf("") }
+                        AiChatSectionCard(
+                            title = "Descargar modelo GGUF por enlace directo",
+                            subtitle = "Pega un enlace directo /resolve/main/ de Hugging Face u otro servidor HTTP/HTTPS."
+                        ) {
+                            OutlinedTextField(
+                                value = customGgufUrl,
+                                onValueChange = { customGgufUrl = it.take(512) },
+                                label = { Text("URL directa del archivo .gguf") },
+                                placeholder = { Text("https://huggingface.co/.../modelo.Q4_K_M.gguf") },
+                                singleLine = true,
+                                colors = kuroTextFieldColors(kuro),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    aiChatViewModel.downloadCustomGgufUrl(customGgufUrl)
+                                    customGgufUrl = ""
+                                },
+                                enabled = customGgufUrl.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Descargar GGUF (llama.cpp)", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        val apiStatus = state.localApiServerStatus
+                        var portDraft by remember(global.localApiServerPort) {
+                            mutableStateOf(global.localApiServerPort.toString())
+                        }
+                        var tokenDraft by remember(global.localApiServerToken) {
+                            mutableStateOf(global.localApiServerToken)
+                        }
+                        AiChatSectionCard(
+                            title = "Servidor API local OpenAI (127.0.0.1)",
+                            subtitle = if (apiStatus.isRunning) {
+                                "Activo en ${apiStatus.baseUrl} · ${apiStatus.requestsServed} peticiones"
+                            } else {
+                                "Expone /v1/models y /v1/chat/completions (streaming SSE) solo en este dispositivo."
+                            }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (apiStatus.isRunning) "Servidor local encendido" else "Servidor local apagado",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (apiStatus.isRunning) kuro.accentSecondary else kuro.textPrimary
+                                    )
+                                    if (!apiStatus.lastError.isNullOrBlank()) {
+                                        Text(
+                                            text = apiStatus.lastError,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.danger
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = apiStatus.isRunning,
+                                    onCheckedChange = { enable ->
+                                        val parsedPort = portDraft.toIntOrNull() ?: global.localApiServerPort
+                                        aiChatViewModel.toggleLocalApiServer(enable, parsedPort, tokenDraft)
+                                    },
+                                    colors = SwitchDefaults.colors(checkedTrackColor = kuro.accent)
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    value = portDraft,
+                                    onValueChange = { raw -> portDraft = raw.filter(Char::isDigit).take(5) },
+                                    label = { Text("Puerto") },
+                                    singleLine = true,
+                                    colors = kuroTextFieldColors(kuro),
+                                    modifier = Modifier.width(104.dp)
+                                )
+                                OutlinedTextField(
+                                    value = tokenDraft,
+                                    onValueChange = { tokenDraft = it.take(128) },
+                                    label = { Text("Token Bearer (opcional)") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    colors = kuroTextFieldColors(kuro),
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
                         }
                     }

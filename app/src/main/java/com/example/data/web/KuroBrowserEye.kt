@@ -1056,7 +1056,7 @@ object KuroBrowserEye {
         val platform = KuroNovelParsers.detectPlatform(originPageUrl)
         val effectiveConc = when (platform) {
             KuroNovelPlatform.AO3, KuroNovelPlatform.FANFICTION, KuroNovelPlatform.FICTIONPRESS -> concurrency.coerceIn(2, 4)
-            else -> concurrency.coerceIn(3, 10)
+            else -> concurrency.coerceIn(3, 24)
         }.coerceAtMost(chapters.size)
 
         val outMap = ConcurrentHashMap<Int, WebSeriesCrawler.CrawledChapterNovelResult>()

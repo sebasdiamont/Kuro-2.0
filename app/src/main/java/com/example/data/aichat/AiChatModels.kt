@@ -1001,8 +1001,21 @@ data class AiChatLocalModel(
     val preferGpu: Boolean = true,
     val notes: String = "",
     val importedAtMs: Long = 0L,
-    val repoCatalogId: String? = null
-)
+    val repoCatalogId: String? = null,
+    val format: String = "",
+    val architecture: String = "",
+    val quantization: String = "",
+    val cpuThreads: Int = 0
+) {
+    fun isGguf(): Boolean =
+        format.equals("gguf", ignoreCase = true) || GgufMetadataParser.isGgufFileName(fileName)
+
+    fun resolvedFormatLabel(): String = when {
+        isGguf() -> "GGUF"
+        fileName.endsWith(".task", ignoreCase = true) -> "MediaPipe Task"
+        else -> "LiteRT-LM"
+    }
+}
 
 @Serializable
 data class AiChatGlobalConfig(
@@ -1022,7 +1035,10 @@ data class AiChatGlobalConfig(
     val promptControl: AiChatPromptControlConfig = AiChatPromptControlConfig.DEFAULT,
     val localModels: List<AiChatLocalModel> = emptyList(),
     val activeCharacterId: String? = null,
-    val activeConversationByCharacter: Map<String, String> = emptyMap()
+    val activeConversationByCharacter: Map<String, String> = emptyMap(),
+    val localApiServerEnabled: Boolean = false,
+    val localApiServerPort: Int = AI_CHAT_DEFAULT_LOCAL_API_PORT,
+    val localApiServerToken: String = ""
 ) {
     fun normalizedProviders(): List<AiChatProviderProfile> {
         val base = providers.ifEmpty { DEFAULT_AI_CHAT_PROVIDERS }
@@ -1960,14 +1976,17 @@ data class AiChatUncensoredRepoModel(
     val fileName: String,
     val downloadUrl: String,
     val sizeBytes: Long,
-    val sha256: String,
+    val sha256: String = "",
     val contextTokens: Int,
     val minRamMb: Long,
     val preferGpu: Boolean = true,
     val languagesLabel: String,
-    val summaryEs: String
+    val summaryEs: String,
+    val format: String = "litertlm",
+    val badgeLabel: String = "Sin censura"
 ) {
     val localModelId: String get() = "repo_$id"
+    val isGguf: Boolean get() = format.equals("gguf", ignoreCase = true) || GgufMetadataParser.isGgufFileName(fileName)
 }
 
 enum class AiChatRepoDownloadStatus {
@@ -1990,12 +2009,85 @@ data class AiChatRepoDownloadState(
 }
 
 /**
- * Curated mini-repository of lightweight, 100% offline/private & uncensored/abliterated
- * `.litertlm` models compatible with the module's LiteRT-LM runtime (`0.16.1`),
- * pinned to immutable Hugging Face commits with verified byte sizes and SHA-256 hashes.
+ * Curated mini-repository of offline/private models: includes the exact GGUF catalog from
+ * `techjarves/Uncensored-Local-AI-Multiplatform` (`assets/models_catalog.json`) with verified
+ * Hugging Face URLs and exact byte sizes, plus LiteRT-LM (`0.16.1`) models pinned to immutable
+ * commits with verified SHA-256 hashes.
  */
 object AiChatUncensoredCatalog {
     val models: List<AiChatUncensoredRepoModel> = listOf(
+        AiChatUncensoredRepoModel(
+            id = "gemma_2_2b_abliterated",
+            displayName = "Gemma 2 2B Abliterated (GGUF)",
+            author = "bartowski / Google",
+            license = "Gemma",
+            quantizationLabel = "GGUF Q4_K_M · 1.59 GB",
+            fileName = "gemma-2-2b-it-abliterated-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/gemma-2-2b-it-abliterated-GGUF/resolve/main/gemma-2-2b-it-abliterated-Q4_K_M.gguf",
+            sizeBytes = 1_708_582_784L,
+            sha256 = "",
+            contextTokens = 4096,
+            minRamMb = 4000L,
+            preferGpu = false,
+            languagesLabel = "Multilingüe (ES, EN)",
+            summaryEs = "Recomendado y el más rápido (catálogo Uncensored Local AI). Abliterado sin filtros para móviles desde 4 GB de RAM.",
+            format = "gguf",
+            badgeLabel = "Recomendado · Sin censura"
+        ),
+        AiChatUncensoredRepoModel(
+            id = "gemma_4_heretic",
+            displayName = "Gemma 4 E4B Heretic (GGUF)",
+            author = "llmfan46 / Google",
+            license = "Gemma",
+            quantizationLabel = "GGUF Q4_K_M · 4.97 GB",
+            fileName = "gemma-4-E4B-it-ultra-uncensored-heretic-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/llmfan46/gemma-4-E4B-it-ultra-uncensored-heretic-GGUF/resolve/main/gemma-4-E4B-it-ultra-uncensored-heretic-Q4_K_M.gguf",
+            sizeBytes = 5_335_289_696L,
+            sha256 = "",
+            contextTokens = 4096,
+            minRamMb = 8000L,
+            preferGpu = false,
+            languagesLabel = "Multilingüe (ES, EN)",
+            summaryEs = "Edición Heretic ultra sin censura (catálogo Uncensored Local AI). Alta calidad de respuesta; requiere 8 GB+ de RAM.",
+            format = "gguf",
+            badgeLabel = "Heretic · Sin censura"
+        ),
+        AiChatUncensoredRepoModel(
+            id = "dolphin_llama3_8b",
+            displayName = "Dolphin 2.9 Llama 3 8B (GGUF)",
+            author = "bartowski / Cognitive Computations",
+            license = "Llama 3",
+            quantizationLabel = "GGUF Q4_K_M · 4.58 GB",
+            fileName = "dolphin-2.9-llama3-8b-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/dolphin-2.9-llama3-8b-GGUF/resolve/main/dolphin-2.9-llama3-8b-Q4_K_M.gguf",
+            sizeBytes = 4_920_746_560L,
+            sha256 = "",
+            contextTokens = 4096,
+            minRamMb = 8000L,
+            preferGpu = false,
+            languagesLabel = "Multilingüe (ES, EN)",
+            summaryEs = "Dolphin 2.9 sobre Llama 3 8B sin censura (catálogo Uncensored Local AI). Ideal en dispositivos con 8 GB+ de RAM.",
+            format = "gguf",
+            badgeLabel = "Sin censura"
+        ),
+        AiChatUncensoredRepoModel(
+            id = "phi_3_5_mini",
+            displayName = "Phi-3.5 Mini 3.8B (GGUF)",
+            author = "bartowski / Microsoft",
+            license = "MIT",
+            quantizationLabel = "GGUF Q4_K_M · 2.23 GB",
+            fileName = "Phi-3.5-mini-instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Phi-3.5-mini-instruct-GGUF/resolve/main/Phi-3.5-mini-instruct-Q4_K_M.gguf",
+            sizeBytes = 2_393_232_672L,
+            sha256 = "",
+            contextTokens = 4096,
+            minRamMb = 4000L,
+            preferGpu = false,
+            languagesLabel = "Multilingüe (ES, EN)",
+            summaryEs = "Modelo estándar ligero (catálogo Uncensored Local AI) enfocado en razonamiento y análisis desde 4 GB de RAM.",
+            format = "gguf",
+            badgeLabel = "Estándar · Ligero"
+        ),
         AiChatUncensoredRepoModel(
             id = "qwen2_5_1_5b_uncensored_wi8",
             displayName = "Qwen 2.5 1.5B Uncensored",
@@ -2059,6 +2151,57 @@ object AiChatUncensoredCatalog {
             preferGpu = true,
             languagesLabel = "Inglés (Roleplay / Ficción)",
             summaryEs = "Ajustado para narrativa y rol sin censura en cuantización INT8 dentro de un paquete ligero de 2B."
+        ),
+        AiChatUncensoredRepoModel(
+            id = "gguf_qwen2_5_1_5b_uncensored_q4km",
+            displayName = "Qwen 2.5 1.5B Uncensored (GGUF)",
+            author = "mradermacher / ThirdeyeAI",
+            license = "Apache 2.0",
+            quantizationLabel = "GGUF Q4_K_M · ~1.12 GB",
+            fileName = "Qwen2.5-1.5B-Instruct-uncensored.Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/mradermacher/Qwen2.5-1.5B-Instruct-uncensored-GGUF/resolve/main/Qwen2.5-1.5B-Instruct-uncensored.Q4_K_M.gguf",
+            sizeBytes = 1_117_320_512L,
+            sha256 = "",
+            contextTokens = 4096,
+            minRamMb = 4000L,
+            preferGpu = false,
+            languagesLabel = "Multilingüe (ES, EN, JA, ZH)",
+            summaryEs = "Motor nativo llama.cpp (GGUF). Muy ligero y rápido en CPU sin filtros, ideal para teléfonos de 4–6 GB de RAM.",
+            format = "gguf"
+        ),
+        AiChatUncensoredRepoModel(
+            id = "gguf_dolphin3_qwen2_5_1_5b_q4km",
+            displayName = "Dolphin 3.0 Qwen 2.5 1.5B (GGUF)",
+            author = "itlwas / Cognitive Computations",
+            license = "Apache 2.0",
+            quantizationLabel = "GGUF Q4_K_M · ~986 MB",
+            fileName = "dolphin3.0-qwen2.5-1.5b-q4_k_m.gguf",
+            downloadUrl = "https://huggingface.co/itlwas/Dolphin3.0-Qwen2.5-1.5B-Q4_K_M-GGUF/resolve/main/dolphin3.0-qwen2.5-1.5b-q4_k_m.gguf",
+            sizeBytes = 986_000_000L,
+            sha256 = "",
+            contextTokens = 4096,
+            minRamMb = 4000L,
+            preferGpu = false,
+            languagesLabel = "Multilingüe (ES, EN)",
+            summaryEs = "Dolphin 3.0 sin censura en formato GGUF (~986 MB), ejecutado 100% offline con llama.cpp.",
+            format = "gguf"
+        ),
+        AiChatUncensoredRepoModel(
+            id = "gguf_llama3_2_1b_instruct_q4km",
+            displayName = "Llama 3.2 1B Instruct (GGUF)",
+            author = "bartowski / Meta",
+            license = "Llama 3.2",
+            quantizationLabel = "GGUF Q4_K_M · ~808 MB",
+            fileName = "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+            downloadUrl = "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+            sizeBytes = 808_000_000L,
+            sha256 = "",
+            contextTokens = 4096,
+            minRamMb = 3000L,
+            preferGpu = false,
+            languagesLabel = "Multilingüe (ES, EN)",
+            summaryEs = "El GGUF más liviano (~808 MB). Arranque rápido y bajo consumo de memoria en cualquier Android ARM64.",
+            format = "gguf"
         )
     )
 

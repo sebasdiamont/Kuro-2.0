@@ -7000,6 +7000,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
+                var shouldCleanupDashArtifacts = false
                 return try {
                     val effectiveReferer = if (targetOption.id.startsWith("yt_")) {
                         targetOption.referer
@@ -7083,11 +7084,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
                     var videoFinished = false
                     var audioFinished = false
-                    val videoPartFile = File("${stageVideoFile.absolutePath}.part")
-                    val audioPartFile = File("${stageAudioFile.absolutePath}.part")
+                    val videoPartFile = File("${stageVideoFile.absolutePath}.kuro.part")
+                    val audioPartFile = File("${stageAudioFile.absolutePath}.kuro.part")
 
                     var dashAttempt = 0
-                    val maxDashAttempts = if (isYoutubeOpt) 2 else 1
+                    val maxDashAttempts = if (isYoutubeOpt) 6 else 3
                     var lastDashErr: Throwable? = null
                     while (dashAttempt < maxDashAttempts) {
                         dashAttempt++
@@ -7263,6 +7264,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         outputFile = stageFile,
                         isCancelled = { videoDownloadCancelled }
                     )
+                    shouldCleanupDashArtifacts = true
                     val muxedExt = muxedFile.extension.ifBlank { "mp4" }
                     FastDownloadResult(
                         file = muxedFile,
@@ -7273,10 +7275,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         peakSpeedBytesPerSec = 0L
                     )
                 } finally {
-                    HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageVideoFile)
-                    HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageAudioFile)
-                    runCatching { stageVideoFile.delete() }
-                    runCatching { stageAudioFile.delete() }
+                    if (shouldCleanupDashArtifacts || videoDownloadCancelled) {
+                        HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageVideoFile)
+                        HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageAudioFile)
+                        runCatching { stageVideoFile.delete() }
+                        runCatching { stageAudioFile.delete() }
+                    }
                 }
             }
 
@@ -7467,15 +7471,24 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             var latestErr: Throwable = tier1Err
                             for (cand in fallbackCandidates) {
                                 if (videoDownloadPaused || videoDownloadCancelled) break
-                                HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
-                                runCatching { stageFile.delete() }
+                                val canResumeSamePayload = isYoutubeDirectFailure &&
+                                    cand.isDashMuxedPair == option.isDashMuxedPair &&
+                                    (cand.fileSizeBytes <= 0L || option.fileSizeBytes <= 0L || cand.fileSizeBytes == option.fileSizeBytes)
+                                if (!canResumeSamePayload) {
+                                    HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
+                                    runCatching { stageFile.delete() }
+                                }
                                 _videoDownloaderState.update { st ->
                                     st.copy(
-                                        downloadedBytes = 0L,
-                                        totalBytes = if (cand.fileSizeBytes > 0L) cand.fileSizeBytes else -1L,
+                                        downloadedBytes = if (canResumeSamePayload) st.downloadedBytes else 0L,
+                                        totalBytes = if (cand.fileSizeBytes > 0L) cand.fileSizeBytes else st.totalBytes,
                                         speedBytesPerSec = 0L,
                                         ytdlpPercent = null,
-                                        downloadStatusText = "Reintentando con fuente alternativa (${cand.qualityLabel})…"
+                                        downloadStatusText = if (canResumeSamePayload) {
+                                            "Continuando descarga con fuente alternativa (${cand.qualityLabel})…"
+                                        } else {
+                                            "Reintentando con fuente alternativa (${cand.qualityLabel})…"
+                                        }
                                     )
                                 }
                                 val attemptRes = runCatching { executeOptionAttempt(cand) }
@@ -7837,7 +7850,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                             urlStr = fastStream.url,
                                             destFile = stageFile,
                                             extraHeaders = fastStream.headers,
-                                            maxParallelSegments = 4,
+                                            maxParallelSegments = HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS,
                                             isCancelled = { videoDownloadCancelled },
                                             onProgress = { snap ->
                                                 _videoDownloaderState.update { cur ->

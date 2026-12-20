@@ -340,7 +340,7 @@ object KuroNovelEngine {
                 originPageUrl = originAnchor,
                 chapters = batchLinks,
                 adGuardEnabled = adGuardEnabled,
-                concurrency = effectiveConc.coerceIn(4, 10),
+                concurrency = effectiveConc.coerceIn(4, 24),
                 onChapterReady = { batchDone, _, latestTitle ->
                     val doneTotal = (baseCompleted + batchDone).coerceAtMost(totalToExtract)
                     val now = System.currentTimeMillis()

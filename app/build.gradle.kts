@@ -165,6 +165,7 @@ dependencies {
     implementation(libs.mlkit.translate)
     implementation(libs.mlkit.language.id)
     implementation(libs.litertlm.android)
+    implementation(libs.llama.android)
     debugImplementation(libs.androidx.ui.tooling)
     testImplementation(libs.junit)
 }

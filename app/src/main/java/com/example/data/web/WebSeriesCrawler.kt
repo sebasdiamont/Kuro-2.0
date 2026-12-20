@@ -119,19 +119,19 @@ object WebSeriesCrawler {
     init {
         runCatching {
             System.setProperty("http.keepAlive", "true")
-            System.setProperty("http.maxConnections", "128")
+            System.setProperty("http.maxConnections", "256")
         }
     }
 
     private val crawlerHttpDispatcher = Dispatcher().apply {
-        maxRequests = 96
-        maxRequestsPerHost = 24
+        maxRequests = 256
+        maxRequestsPerHost = 128
     }
 
     private val crawlerHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dispatcher(crawlerHttpDispatcher)
-            .connectionPool(ConnectionPool(48, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(96, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)

@@ -673,7 +673,7 @@ class MusicDownloaderService(
                             userAgent = ua.orEmpty(),
                             referer = ref.orEmpty(),
                             extraHeaders = streamHeaders,
-                            maxParallelSegments = 3,
+                            maxParallelSegments = HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS,
                             isCancelled = { cancelledIds.contains(task.id) },
                             allowResumeFromPart = false,
                             validateMediaPayload = true,

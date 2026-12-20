@@ -6,15 +6,21 @@ import android.os.StatFs
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import com.example.data.reader.SecureTranslationCredentialStore
+import com.example.data.web.HighSpeedDownloadEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -22,6 +28,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Encrypted credential vault for AI Chat API keys and the optional proxy password.
@@ -99,7 +106,15 @@ class AiChatStore(context: Context) {
     private val fileLock = Any()
 
     private val repoDownloadClient: OkHttpClient by lazy {
+        HighSpeedDownloadEngine.configureUnlimitedNetworking()
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 256
+            maxRequestsPerHost = 128
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -463,16 +478,37 @@ class AiChatStore(context: Context) {
             }
             onProgress(displayFileName, copied, copied)
 
+            val ggufMeta = if (GgufMetadataParser.isGgufFileName(safeFileName) || GgufMetadataParser.hasGgufMagic(finalFile)) {
+                GgufMetadataParser.parse(finalFile)
+            } else null
+            val detectedFormat = if (ggufMeta != null) "gguf" else ""
+            val detectedCtx = ggufMeta?.contextLength?.let {
+                AiChatLocalModelValidator.clampContextTokens(it.coerceAtMost(8192))
+            } ?: 4096
+            val derivedName = ggufMeta?.name?.takeIf { it.isNotBlank() }?.take(60)
+                ?: AiChatLocalModelValidator.deriveDisplayName(displayFileName)
+            val notesText = if (ggufMeta != null) {
+                listOfNotNull(
+                    ggufMeta.quantizationLabel.takeIf { it.isNotBlank() },
+                    ggufMeta.architecture.takeIf { it.isNotBlank() },
+                    "llama.cpp (GGUF)"
+                ).joinToString(" · ")
+            } else ""
+
             Result.success(
                 AiChatLocalModel(
                     id = modelId,
-                    displayName = AiChatLocalModelValidator.deriveDisplayName(displayFileName),
+                    displayName = derivedName,
                     fileName = safeFileName,
                     filePath = finalFile.canonicalPath,
                     fileSizeBytes = finalFile.length(),
-                    contextTokens = 4096,
-                    preferGpu = true,
-                    importedAtMs = System.currentTimeMillis()
+                    contextTokens = detectedCtx,
+                    preferGpu = ggufMeta == null,
+                    notes = notesText,
+                    importedAtMs = System.currentTimeMillis(),
+                    format = detectedFormat,
+                    architecture = ggufMeta?.architecture.orEmpty(),
+                    quantization = ggufMeta?.quantizationLabel.orEmpty()
                 )
             )
         } catch (ce: CancellationException) {
@@ -494,8 +530,13 @@ class AiChatStore(context: Context) {
         val safeFileName = AiChatLocalModelValidator.sanitizeModelFileName(spec.fileName)
         val modelFolder = File(modelsDir, modelId)
         val finalFile = File(modelFolder, safeFileName)
-        val partFile = File(modelFolder, "$safeFileName.part")
+        val partFile = File(modelFolder, "$safeFileName.kuro.part")
+        val metaFile = File(modelFolder, "$safeFileName.kuro.part.meta")
+        val legacyPartFile = File(modelFolder, "$safeFileName.part")
+        val cancelFlag = AtomicBoolean(false)
+        val activeJob = currentCoroutineContext()[Job]
         try {
+            HighSpeedDownloadEngine.configureUnlimitedNetworking()
             modelsDir.mkdirs()
             val canonicalRoot = modelsDir.canonicalPath + File.separator
             modelFolder.mkdirs()
@@ -504,16 +545,29 @@ class AiChatStore(context: Context) {
             }
 
             // Fast path if final file is already intact on disk
-            if (finalFile.isFile && finalFile.length() == spec.sizeBytes) {
+            val requiresSha = spec.sha256.isNotBlank()
+            if (finalFile.isFile && finalFile.length() > 0L && (!requiresSha || finalFile.length() == spec.sizeBytes)) {
                 onVerifying()
-                if (sha256Hex(finalFile).equals(spec.sha256, ignoreCase = true)) {
+                val valid = if (requiresSha) {
+                    sha256Hex(finalFile).equals(spec.sha256, ignoreCase = true)
+                } else if (spec.isGguf) {
+                    GgufMetadataParser.hasGgufMagic(finalFile)
+                } else {
+                    true
+                }
+                if (valid) {
                     return@withContext Result.success(buildRepoLocalModel(spec, modelId, safeFileName, finalFile))
                 }
                 finalFile.delete()
             }
 
-            var existingBytes = if (partFile.isFile) partFile.length() else 0L
-            if (existingBytes > spec.sizeBytes) {
+            // Preserve progress from older single-stream .part downloads
+            if (legacyPartFile.isFile && legacyPartFile.length() > 0L && !partFile.exists() && !metaFile.exists()) {
+                legacyPartFile.renameTo(partFile)
+            }
+
+            var existingBytes = if (partFile.isFile && !metaFile.exists()) partFile.length() else 0L
+            if (requiresSha && !metaFile.exists() && existingBytes > spec.sizeBytes) {
                 partFile.delete()
                 existingBytes = 0L
             }
@@ -529,89 +583,200 @@ class AiChatStore(context: Context) {
                 )
             }
 
-            onProgress(existingBytes, spec.sizeBytes, 0L)
+            var resolvedTotalBytes = spec.sizeBytes
+            onProgress(existingBytes, resolvedTotalBytes, 0L)
 
-            val reqBuilder = Request.Builder()
-                .url(spec.downloadUrl)
-                .header("Accept-Encoding", "identity")
-            if (existingBytes > 0L) {
-                reqBuilder.header("Range", "bytes=$existingBytes-")
+            // Primary path: multi-stream parallel Range downloader (up to 32 concurrent flows, zero speed cap)
+            var downloadedViaFastEngine = false
+            val fastAttempt = runCatching {
+                HighSpeedDownloadEngine.downloadToFileFast(
+                    urlStr = spec.downloadUrl,
+                    destFile = finalFile,
+                    extraHeaders = mapOf("Accept-Encoding" to "identity"),
+                    maxParallelSegments = HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS,
+                    isCancelled = { cancelFlag.get() || activeJob?.isActive == false },
+                    allowResumeFromPart = true,
+                    validateMediaPayload = false,
+                    onProgress = { snap ->
+                        if (snap.totalBytes > 0L) {
+                            resolvedTotalBytes = maxOf(resolvedTotalBytes, snap.totalBytes)
+                        }
+                        val totalForUi = maxOf(resolvedTotalBytes, snap.totalBytes, snap.downloadedBytes)
+                        onProgress(snap.downloadedBytes, totalForUi, snap.speedBytesPerSec)
+                    }
+                )
+            }
+            if (fastAttempt.isSuccess && finalFile.isFile && finalFile.length() > 0L) {
+                downloadedViaFastEngine = true
+            } else {
+                val fastErr = fastAttempt.exceptionOrNull()
+                if (fastErr is CancellationException || cancelFlag.get() || activeJob?.isActive == false) {
+                    throw (fastErr as? CancellationException ?: CancellationException("Descarga cancelada"))
+                }
+                val errMsg = fastErr?.message.orEmpty()
+                val isFatalSpace = errMsg.contains("espacio suficiente", ignoreCase = true) ||
+                    errMsg.contains("ENOSPC", ignoreCase = true) ||
+                    errMsg.contains("No space left", ignoreCase = true)
+                val isPermanentHttp = errMsg.contains("HTTP 401") ||
+                    errMsg.contains("HTTP 403") ||
+                    errMsg.contains("HTTP 404") ||
+                    errMsg.contains("HTTP 410")
+                // Never append sequentially to a pre-allocated sparse multi-part file
+                if (fastErr != null && (isFatalSpace || isPermanentHttp || metaFile.exists())) {
+                    throw fastErr
+                }
             }
 
-            val call = repoDownloadClient.newCall(reqBuilder.build())
-            onCallCreated(call)
-
-            call.execute().use { response ->
-                if (!response.isSuccessful && response.code != 416) {
-                    throw IOException("Error del servidor HTTP ${response.code}")
+            if (!downloadedViaFastEngine) {
+                val reqBuilder = Request.Builder()
+                    .url(spec.downloadUrl)
+                    .header("Accept-Encoding", "identity")
+                if (existingBytes > 0L && !metaFile.exists()) {
+                    reqBuilder.header("Range", "bytes=$existingBytes-")
                 }
-                if (response.code == 416 && partFile.isFile && partFile.length() == spec.sizeBytes) {
-                    // Already complete
-                } else {
-                    val body = response.body ?: throw IOException("Respuesta vacía al descargar el modelo.")
-                    val appendMode = response.code == 206 && existingBytes > 0L
-                    var downloaded = if (appendMode) existingBytes else 0L
-                    if (!appendMode && existingBytes > 0L) {
-                        partFile.delete()
+
+                val call = repoDownloadClient.newCall(reqBuilder.build())
+                onCallCreated(call)
+
+                call.execute().use { response ->
+                    if (!response.isSuccessful && response.code != 416) {
+                        throw IOException("Error del servidor HTTP ${response.code}")
                     }
-                    var lastEmitMs = System.currentTimeMillis()
-                    var speedWindowBytes = 0L
-                    var speedWindowStartMs = lastEmitMs
-                    var lastSpeedBps = 0L
+                    if (response.code == 416 && partFile.isFile && partFile.length() > 0L) {
+                        resolvedTotalBytes = partFile.length()
+                    } else {
+                        val body = response.body ?: throw IOException("Respuesta vacía al descargar el modelo.")
+                        val appendMode = response.code == 206 && existingBytes > 0L && !metaFile.exists()
+                        var downloaded = if (appendMode) existingBytes else 0L
+                        if (!appendMode && existingBytes > 0L) {
+                            partFile.delete()
+                        }
+                        val contentRangeTotal = response.header("Content-Range")
+                            ?.substringAfterLast('/', "")
+                            ?.toLongOrNull()
+                            ?.takeIf { it > 0L }
+                        val respLen = body.contentLength().takeIf { it > 0L }
+                        if (!requiresSha) {
+                            resolvedTotalBytes = contentRangeTotal
+                                ?: respLen?.let { if (appendMode) existingBytes + it else it }
+                                ?: resolvedTotalBytes
+                        }
+                        var lastEmitMs = System.currentTimeMillis()
+                        var speedWindowBytes = 0L
+                        var speedWindowStartMs = lastEmitMs
+                        var lastSpeedBps = 0L
 
-                    body.byteStream().use { input ->
-                        FileOutputStream(partFile, appendMode).use { output ->
-                            val buffer = ByteArray(256 * 1024)
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val read = input.read(buffer)
-                                if (read <= 0) break
-                                output.write(buffer, 0, read)
-                                downloaded += read
-                                speedWindowBytes += read
+                        body.byteStream().use { input ->
+                            BufferedOutputStream(FileOutputStream(partFile, appendMode), HighSpeedDownloadEngine.COPY_BUFFER_BYTES).use { output ->
+                                val buffer = ByteArray(HighSpeedDownloadEngine.STREAM_BUFFER_BYTES)
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    output.write(buffer, 0, read)
+                                    downloaded += read
+                                    speedWindowBytes += read
 
-                                val now = System.currentTimeMillis()
-                                val speedElapsed = now - speedWindowStartMs
-                                if (speedElapsed >= 750L) {
-                                    lastSpeedBps = (speedWindowBytes * 1000L) / speedElapsed.coerceAtLeast(1L)
-                                    speedWindowBytes = 0L
-                                    speedWindowStartMs = now
+                                    val now = System.currentTimeMillis()
+                                    val speedElapsed = now - speedWindowStartMs
+                                    if (speedElapsed >= 750L) {
+                                        lastSpeedBps = (speedWindowBytes * 1000L) / speedElapsed.coerceAtLeast(1L)
+                                        speedWindowBytes = 0L
+                                        speedWindowStartMs = now
+                                    }
+                                    if (now - lastEmitMs >= 200L) {
+                                        lastEmitMs = now
+                                        val totalForUi = maxOf(resolvedTotalBytes, downloaded)
+                                        onProgress(downloaded, totalForUi, lastSpeedBps)
+                                    }
                                 }
-                                if (now - lastEmitMs >= 220L) {
-                                    lastEmitMs = now
-                                    onProgress(downloaded.coerceAtMost(spec.sizeBytes), spec.sizeBytes, lastSpeedBps)
-                                }
+                                output.flush()
                             }
-                            output.flush()
                         }
                     }
                 }
+
+                currentCoroutineContext().ensureActive()
+                if (!partFile.isFile || partFile.length() <= 0L) {
+                    throw IOException("Descarga vacía o incompleta.")
+                }
+                if (finalFile.exists()) finalFile.delete()
+                if (!partFile.renameTo(finalFile)) {
+                    partFile.copyTo(finalFile, overwrite = true)
+                    partFile.delete()
+                }
+                metaFile.delete()
             }
 
             currentCoroutineContext().ensureActive()
-            if (!partFile.isFile || partFile.length() != spec.sizeBytes) {
-                throw IOException("Descarga incompleta (${partFile.length()} / ${spec.sizeBytes} bytes).")
+            if (!finalFile.isFile || finalFile.length() <= 0L) {
+                throw IOException("Descarga vacía o incompleta.")
+            }
+            if (requiresSha && finalFile.length() != spec.sizeBytes) {
+                throw IOException("Descarga incompleta (${finalFile.length()} / ${spec.sizeBytes} bytes).")
+            }
+            if (!requiresSha && resolvedTotalBytes > 0L && finalFile.length() < resolvedTotalBytes) {
+                throw IOException("Descarga incompleta (${finalFile.length()} / $resolvedTotalBytes bytes).")
             }
 
             onVerifying()
-            val actualHash = sha256Hex(partFile)
-            if (!actualHash.equals(spec.sha256, ignoreCase = true)) {
-                partFile.delete()
-                throw IOException("Error de verificación SHA-256. Intenta descargarlo de nuevo.")
+            if (requiresSha) {
+                val actualHash = sha256Hex(finalFile)
+                if (!actualHash.equals(spec.sha256, ignoreCase = true)) {
+                    finalFile.delete()
+                    throw IOException("Error de verificación SHA-256. Intenta descargarlo de nuevo.")
+                }
+            } else if (spec.isGguf && !GgufMetadataParser.hasGgufMagic(finalFile)) {
+                finalFile.delete()
+                throw IOException("El archivo descargado no es un modelo GGUF válido.")
             }
 
-            if (finalFile.exists()) finalFile.delete()
-            if (!partFile.renameTo(finalFile)) {
-                partFile.copyTo(finalFile, overwrite = true)
-                partFile.delete()
-            }
-
+            legacyPartFile.delete()
             Result.success(buildRepoLocalModel(spec, modelId, safeFileName, finalFile))
         } catch (ce: CancellationException) {
+            cancelFlag.set(true)
             throw ce
         } catch (t: Throwable) {
             Result.failure(IllegalArgumentException(t.message ?: "No se pudo descargar el modelo."))
         }
+    }
+
+    suspend fun downloadCustomGgufModel(
+        rawUrl: String,
+        onCallCreated: (Call) -> Unit,
+        onProgress: (downloadedBytes: Long, totalBytes: Long, bytesPerSecond: Long) -> Unit,
+        onVerifying: () -> Unit
+    ): Result<AiChatLocalModel> = withContext(Dispatchers.IO) {
+        val cleanUrl = rawUrl.trim()
+        if (!AiChatUrlValidator.isValidHttpUrl(cleanUrl)) {
+            return@withContext Result.failure(IllegalArgumentException("Introduce una URL HTTP/HTTPS válida de un archivo .gguf."))
+        }
+        val rawFileName = cleanUrl.substringBefore('?').substringAfterLast('/').ifBlank { "custom_model.gguf" }
+        val normalizedFileName = if (rawFileName.endsWith(".gguf", ignoreCase = true)) rawFileName else "$rawFileName.gguf"
+        val idSlug = AiChatUrlValidator.sanitizeId(normalizedFileName.substringBeforeLast('.').lowercase()).take(32)
+        val spec = AiChatUncensoredRepoModel(
+            id = "custom_$idSlug",
+            displayName = AiChatLocalModelValidator.deriveDisplayName(normalizedFileName),
+            author = "Enlace directo / HF",
+            license = "Usuario",
+            quantizationLabel = GgufMetadataParser.inferQuantFromFileName(normalizedFileName).ifBlank { "GGUF" },
+            fileName = normalizedFileName,
+            downloadUrl = cleanUrl,
+            sizeBytes = 0L,
+            sha256 = "",
+            contextTokens = 4096,
+            minRamMb = 3000L,
+            preferGpu = false,
+            languagesLabel = "Local offline",
+            summaryEs = "Modelo GGUF descargado desde URL personalizada.",
+            format = "gguf"
+        )
+        downloadUncensoredRepoModel(
+            spec = spec,
+            onCallCreated = onCallCreated,
+            onProgress = onProgress,
+            onVerifying = onVerifying
+        )
     }
 
     suspend fun clearRepoPartialDownload(specId: String) = withContext(Dispatchers.IO) {
@@ -621,12 +786,18 @@ class AiChatStore(context: Context) {
             val canonicalRoot = modelsDir.canonicalPath + File.separator
             if (folder.canonicalPath.startsWith(canonicalRoot) && folder.exists()) {
                 val hasInstalledModel = folder.listFiles()?.any { f ->
-                    f.isFile && !f.name.endsWith(".part")
+                    f.isFile && (
+                        f.name.endsWith(".gguf", ignoreCase = true) ||
+                            f.name.endsWith(".litertlm", ignoreCase = true) ||
+                            f.name.endsWith(".task", ignoreCase = true)
+                        )
                 } == true
                 if (!hasInstalledModel) {
                     folder.deleteRecursively()
                 } else {
-                    folder.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
+                    folder.listFiles()?.filter { f ->
+                        f.name.endsWith(".part") || f.name.endsWith(".meta") || f.name.endsWith(".tmp")
+                    }?.forEach { it.delete() }
                 }
             }
         }
@@ -637,23 +808,36 @@ class AiChatStore(context: Context) {
         modelId: String,
         safeFileName: String,
         finalFile: File
-    ): AiChatLocalModel = AiChatLocalModel(
-        id = modelId,
-        displayName = spec.displayName,
-        fileName = safeFileName,
-        filePath = finalFile.canonicalPath,
-        fileSizeBytes = finalFile.length(),
-        contextTokens = spec.contextTokens,
-        preferGpu = spec.preferGpu,
-        notes = "${spec.quantizationLabel} · ${spec.author} · Sin censura (100% offline)",
-        importedAtMs = System.currentTimeMillis(),
-        repoCatalogId = spec.id
-    )
+    ): AiChatLocalModel {
+        val ggufMeta = if (spec.isGguf || GgufMetadataParser.isGgufFileName(safeFileName)) {
+            GgufMetadataParser.parse(finalFile)
+        } else null
+        val ctx = ggufMeta?.contextLength?.let {
+            AiChatLocalModelValidator.clampContextTokens(it.coerceAtMost(spec.contextTokens.coerceAtLeast(4096)))
+        } ?: spec.contextTokens
+        val formatStr = if (spec.isGguf || ggufMeta != null) "gguf" else spec.format
+        val quantStr = ggufMeta?.quantizationLabel?.takeIf { it.isNotBlank() } ?: spec.quantizationLabel
+        return AiChatLocalModel(
+            id = modelId,
+            displayName = spec.displayName,
+            fileName = safeFileName,
+            filePath = finalFile.canonicalPath,
+            fileSizeBytes = finalFile.length(),
+            contextTokens = ctx,
+            preferGpu = spec.preferGpu,
+            notes = "${quantStr} · ${spec.author} · Sin censura (100% offline)",
+            importedAtMs = System.currentTimeMillis(),
+            repoCatalogId = spec.id,
+            format = formatStr,
+            architecture = ggufMeta?.architecture.orEmpty(),
+            quantization = quantStr
+        )
+    }
 
     private fun sha256Hex(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         FileInputStream(file).use { input ->
-            val buf = ByteArray(256 * 1024)
+            val buf = ByteArray(1024 * 1024)
             while (true) {
                 val read = input.read(buf)
                 if (read <= 0) break

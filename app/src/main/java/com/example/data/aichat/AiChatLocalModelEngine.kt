@@ -76,12 +76,16 @@ object AiChatLocalModelEngine {
     private val _isLoadingModel = MutableStateFlow(false)
     val isLoadingModel: StateFlow<Boolean> = _isLoadingModel.asStateFlow()
 
+    private val _metrics = MutableStateFlow(AiChatLocalMetrics())
+    val metrics: StateFlow<AiChatLocalMetrics> = _metrics.asStateFlow()
+
     fun cancelActiveGeneration(conversationId: String? = null) {
         val currentId = activeConversationId
         if (conversationId == null || currentId == conversationId) {
             activeCancelRequested.set(true)
             runCatching { activeConversationRef?.cancelProcess() }
         }
+        AiChatGgufEngine.cancelActive(conversationId)
     }
 
     suspend fun generateStream(
@@ -115,9 +119,39 @@ object AiChatLocalModelEngine {
         }
         val maxOutput = validated.maxOutputTokens.coerceAtMost(remainingTokens.coerceAtLeast(64))
 
+        // Route quantized GGUF models to native llama.cpp engine
+        if (model.isGguf() || GgufMetadataParser.hasGgufMagic(modelFile)) {
+            engineMutex.withLock { closeEngineLocked() }
+            runCatching { LocalProseTranslationManager.unloadModel() }
+            _loadedModelId.value = model.id
+            _isLoadingModel.value = true
+            val ggufRes = try {
+                AiChatGgufEngine.generate(
+                    conversationId = conversationId,
+                    model = model,
+                    modelFile = modelFile,
+                    systemPrompt = systemText,
+                    userPrompt = userText,
+                    maxOutputTokens = maxOutput,
+                    stream = stream,
+                    onDelta = onDelta
+                )
+            } finally {
+                _isLoadingModel.value = false
+            }
+            _loadedBackendLabel.value = AiChatGgufEngine.loadedBackendLabel.value
+            _metrics.value = AiChatGgufEngine.metrics.value
+            if (_loadedBackendLabel.value.isBlank()) {
+                _loadedModelId.value = null
+            }
+            return@withContext ggufRes
+        }
+
         val accumulated = StringBuilder()
         return@withContext try {
+            val startGenMs = System.currentTimeMillis()
             val resultText = engineMutex.withLock {
+                AiChatGgufEngine.unload()
                 val engine = ensureEngineLoadedLocked(appCtx, model, modelFile, contextTokens)
                 runConversationLocked(
                     engine = engine,
@@ -132,6 +166,16 @@ object AiChatLocalModelEngine {
                 )
             }
             if (resultText.isNotEmpty()) {
+                val elapsed = (System.currentTimeMillis() - startGenMs).coerceAtLeast(1L)
+                val tokEst = AiChatLocalModelValidator.estimateTokens(resultText)
+                _metrics.value = AiChatLocalMetrics(
+                    tokensPerSecond = (tokEst * 1000.0) / elapsed.toDouble(),
+                    generatedTokens = tokEst,
+                    elapsedMs = elapsed,
+                    loadProgress = 1f,
+                    backendEngine = _loadedBackendLabel.value.ifBlank { "LiteRT-LM" },
+                    lastUpdatedMs = System.currentTimeMillis()
+                )
                 AiChatCompletionResult.Success(resultText)
             } else {
                 AiChatCompletionResult.Failure("El modelo privado finalizó sin devolver texto.")
@@ -214,6 +258,9 @@ object AiChatLocalModelEngine {
         engineMutex.withLock {
             closeEngineLocked()
         }
+        AiChatGgufEngine.unload()
+        _loadedModelId.value = null
+        _loadedBackendLabel.value = ""
     }
 
     suspend fun unloadModelIfMatches(modelId: String) {
@@ -221,6 +268,11 @@ object AiChatLocalModelEngine {
             if (loadedModelKey == modelId) {
                 closeEngineLocked()
             }
+        }
+        AiChatGgufEngine.unloadIfMatches(modelId)
+        if (_loadedModelId.value == modelId) {
+            _loadedModelId.value = null
+            _loadedBackendLabel.value = ""
         }
     }
 
