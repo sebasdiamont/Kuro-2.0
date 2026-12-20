@@ -59,6 +59,8 @@ import com.example.data.repository.FileDiagnosticsReport
 import com.example.data.repository.RestoreSummary
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.t
 
 @Composable
 fun DiagnosticsModal(
@@ -67,10 +69,11 @@ fun DiagnosticsModal(
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
-        title = { Text("Diagnóstico de archivos", color = kuro.textPrimary) },
+        title = { Text(s.t("Diagnóstico de archivos", "File diagnostics"), color = kuro.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -83,7 +86,7 @@ fun DiagnosticsModal(
                     ) {
                         Column {
                             Text("${report.availableCount}", fontFamily = KuroMonoFont, style = MaterialTheme.typography.titleMedium, color = kuro.success)
-                            Text("Accesibles", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                            Text(s.t("Accesibles", "Accessible"), style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
                         }
                     }
                     Box(
@@ -95,7 +98,7 @@ fun DiagnosticsModal(
                     ) {
                         Column {
                             Text("${report.unavailableCount}", fontFamily = KuroMonoFont, style = MaterialTheme.typography.titleMedium, color = kuro.danger)
-                            Text("Sin acceso", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                            Text(s.t("Sin acceso", "Unavailable"), style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
                         }
                     }
                 }
@@ -120,7 +123,11 @@ fun DiagnosticsModal(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.manga.title, style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    text = item.reason ?: if (item.storageType == StorageType.INTERNAL) "Copia interna verificada" else "Referencia activa",
+                                    text = item.reason ?: if (item.storageType == StorageType.INTERNAL) {
+                                        s.t("Copia interna verificada", "Verified internal copy")
+                                    } else {
+                                        s.t("Referencia activa", "Active reference")
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (item.isAvailable) kuro.textMuted else kuro.danger
                                 )
@@ -130,7 +137,7 @@ fun DiagnosticsModal(
                                     onClick = { onRelinkFile(item.manga) },
                                     modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                                 ) {
-                                    Icon(Icons.Default.FolderOpen, "Relocalizar archivo", tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.FolderOpen, s.t("Relocalizar archivo", "Relocate file"), tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -144,7 +151,7 @@ fun DiagnosticsModal(
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text("Cerrar", maxLines = 1, softWrap = false)
+                Text(s.t("Cerrar", "Close"), maxLines = 1, softWrap = false)
             }
         }
     )
@@ -157,6 +164,7 @@ fun FreeInternalCopiesModal(
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     val selectedIds = remember(internalMangas) { mutableStateListOf<String>() }
     val selectedBytes = internalMangas.filter { selectedIds.contains(it.id) }.sumOf { it.fileSize }
     var showConfirmStep by remember { mutableStateOf(false) }
@@ -164,16 +172,23 @@ fun FreeInternalCopiesModal(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
-        title = { Text("Liberar copias internas", color = kuro.textPrimary) },
+        title = { Text(s.t("Liberar copias internas", "Free internal copies"), color = kuro.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Selecciona títulos para borrar su copia interna y liberar espacio (${String.format("%.1f MB", selectedBytes / (1024f * 1024f))} seleccionados).",
+                    text = s.t(
+                        "Selecciona títulos para borrar su copia interna y liberar espacio (${String.format("%.1f MB", selectedBytes / (1024f * 1024f))} seleccionados).",
+                        "Select titles to delete their internal copy and free up space (${String.format("%.1f MB", selectedBytes / (1024f * 1024f))} selected)."
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = kuro.textSecondary
                 )
                 if (internalMangas.isEmpty()) {
-                    Text("No tienes copias internas almacenadas.", style = MaterialTheme.typography.bodyMedium, color = kuro.textMuted)
+                    Text(
+                        s.t("No tienes copias internas almacenadas.", "You have no stored internal copies."),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = kuro.textMuted
+                    )
                 } else {
                     LazyColumn(modifier = Modifier.height(250.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(internalMangas, key = { it.id }) { m ->
@@ -210,11 +225,11 @@ fun FreeInternalCopiesModal(
                 onClick = { showConfirmStep = true },
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
                 modifier = Modifier.heightIn(min = 48.dp)
-            ) { Text("Liberar (${selectedIds.size})", maxLines = 1, softWrap = false) }
+            ) { Text(s.t("Liberar (${selectedIds.size})", "Free (${selectedIds.size})"), maxLines = 1, softWrap = false) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
+                Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary, maxLines = 1, softWrap = false)
             }
         }
     )
@@ -223,10 +238,13 @@ fun FreeInternalCopiesModal(
         AlertDialog(
             onDismissRequest = { showConfirmStep = false },
             containerColor = kuro.bgCard,
-            title = { Text("¿Confirmar eliminación de copias?", color = kuro.textPrimary) },
+            title = { Text(s.t("¿Confirmar eliminación de copias?", "Confirm deleting copies?"), color = kuro.textPrimary) },
             text = {
                 Text(
-                    "Se eliminarán ${selectedIds.size} copia(s) interna(s) (${String.format("%.1f MB", selectedBytes / (1024f * 1024f))}). Se conservarán solo las fichas si tienen referencia externa.",
+                    s.t(
+                        "Se eliminarán ${selectedIds.size} copia(s) interna(s) (${String.format("%.1f MB", selectedBytes / (1024f * 1024f))}). Se conservarán solo las fichas si tienen referencia externa.",
+                        "${selectedIds.size} internal cop(ies) (${String.format("%.1f MB", selectedBytes / (1024f * 1024f))}) will be deleted. Library entries are kept only if they have an external reference."
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = kuro.textSecondary
                 )
@@ -239,11 +257,11 @@ fun FreeInternalCopiesModal(
                         onDismiss()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Sí, liberar") }
+                ) { Text(s.t("Sí, liberar", "Yes, free")) }
             },
             dismissButton = {
                 TextButton(onClick = { showConfirmStep = false }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary)
                 }
             }
         )
@@ -256,20 +274,21 @@ fun CustomBackupModal(
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     var opts by remember { mutableStateOf(BackupCustomOptions()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
-        title = { Text("Respaldo personalizado (JSON)", color = kuro.textPrimary) },
+        title = { Text(s.t("Respaldo personalizado (JSON)", "Custom backup (JSON)"), color = kuro.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                CheckOption("Ajustes y tema visual", opts.includeSettings) { opts = opts.copy(includeSettings = it) }
-                CheckOption("Progreso de lectura", opts.includeProgress) { opts = opts.copy(includeProgress = it) }
-                CheckOption("Marcadores", opts.includeBookmarks) { opts = opts.copy(includeBookmarks = it) }
-                CheckOption("Colecciones", opts.includeCollections) { opts = opts.copy(includeCollections = it) }
-                CheckOption("Series y orden de tomos", opts.includeSeries) { opts = opts.copy(includeSeries = it) }
-                CheckOption("Fichas de títulos", opts.includeMangaMetadata) { opts = opts.copy(includeMangaMetadata = it) }
+                CheckOption(s.t("Ajustes y tema visual", "Settings & visual theme"), opts.includeSettings) { opts = opts.copy(includeSettings = it) }
+                CheckOption(s.t("Progreso de lectura", "Reading progress"), opts.includeProgress) { opts = opts.copy(includeProgress = it) }
+                CheckOption(s.t("Marcadores", "Bookmarks"), opts.includeBookmarks) { opts = opts.copy(includeBookmarks = it) }
+                CheckOption(s.t("Colecciones", "Collections"), opts.includeCollections) { opts = opts.copy(includeCollections = it) }
+                CheckOption(s.t("Series y orden de tomos", "Series & volume order"), opts.includeSeries) { opts = opts.copy(includeSeries = it) }
+                CheckOption(s.t("Fichas de títulos", "Title metadata"), opts.includeMangaMetadata) { opts = opts.copy(includeMangaMetadata = it) }
             }
         },
         confirmButton = {
@@ -277,11 +296,11 @@ fun CustomBackupModal(
                 onClick = { onConfirm(opts); onDismiss() },
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                 modifier = Modifier.heightIn(min = 48.dp)
-            ) { Text("Exportar JSON", maxLines = 1, softWrap = false) }
+            ) { Text(s.t("Exportar JSON", "Export JSON"), maxLines = 1, softWrap = false) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
+                Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary, maxLines = 1, softWrap = false)
             }
         }
     )
@@ -310,33 +329,34 @@ fun RestorePreviewModal(
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     val counts = inspection.manifest.counts
     var confirmFullWipe by remember(inspection) { mutableStateOf(false) }
 
     val formatLabel = when {
-        inspection.isKuroBackup -> "Respaldo completo Kuro (.kurobackup)"
-        inspection.isPortableZip -> "Archivo ZIP portátil de capítulos (.zip)"
-        inspection.isZip -> "Paquete completo (.zip)"
-        else -> "Archivo de datos (.json)"
+        inspection.isKuroBackup -> s.t("Respaldo completo Kuro (.kurobackup)", "Full Kuro backup (.kurobackup)")
+        inspection.isPortableZip -> s.t("Archivo ZIP portátil de capítulos (.zip)", "Portable chapters ZIP (.zip)")
+        inspection.isZip -> s.t("Paquete completo (.zip)", "Full package (.zip)")
+        else -> s.t("Archivo de datos (.json)", "Data file (.json)")
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
-        title = { Text("Vista previa del respaldo", color = kuro.textPrimary) },
+        title = { Text(s.t("Vista previa del respaldo", "Backup preview"), color = kuro.textPrimary) },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
                 Text(
-                    text = "Formato: $formatLabel",
+                    text = s.t("Formato: $formatLabel", "Format: $formatLabel"),
                     style = MaterialTheme.typography.labelMedium,
                     color = kuro.accent
                 )
                 if (inspection.manifest.exportedAt.isNotBlank()) {
                     Text(
-                        text = "Fecha: ${inspection.manifest.exportedAt}",
+                        text = s.t("Fecha: ${inspection.manifest.exportedAt}", "Date: ${inspection.manifest.exportedAt}"),
                         fontFamily = KuroMonoFont,
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textMuted
@@ -351,15 +371,20 @@ fun RestorePreviewModal(
                         .padding(12.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Contenido detectado:", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
-                        Text("· Títulos: ${counts.mangas}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                        Text(s.t("Contenido detectado:", "Detected contents:"), style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+                        Text(s.t("· Títulos: ${counts.mangas}", "· Titles: ${counts.mangas}"), style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
                         if (!inspection.isPortableZip) {
-                            Text("· Series: ${counts.series}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-                            Text("· Colecciones: ${counts.collections}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-                            Text("· Marcadores: ${counts.bookmarks}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                            Text(s.t("· Series: ${counts.series}", "· Series: ${counts.series}"), style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                            Text(s.t("· Colecciones: ${counts.collections}", "· Collections: ${counts.collections}"), style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                            Text(s.t("· Marcadores: ${counts.bookmarks}", "· Bookmarks: ${counts.bookmarks}"), style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
                         }
                         if (counts.filesIncluded > 0) {
-                            Text("· Archivos físicos: ${counts.filesIncluded}", style = MaterialTheme.typography.bodySmall, color = kuro.success, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                s.t("· Archivos físicos: ${counts.filesIncluded}", "· Physical files: ${counts.filesIncluded}"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.success,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -380,7 +405,7 @@ fun RestorePreviewModal(
                             ) {
                                 Icon(Icons.Default.Warning, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = "Duplicados detectados (${inspection.duplicateTitles.size})",
+                                    text = s.t("Duplicados detectados (${inspection.duplicateTitles.size})", "Duplicates detected (${inspection.duplicateTitles.size})"),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = kuro.danger
@@ -389,7 +414,10 @@ fun RestorePreviewModal(
                             val sampleNames = inspection.duplicateTitles.take(4).joinToString(", ") +
                                 if (inspection.duplicateTitles.size > 4) "..." else ""
                             Text(
-                                text = "Ya existen en tu biblioteca: $sampleNames. No se sobrescribirán salvo que lo confirmes.",
+                                text = s.t(
+                                    "Ya existen en tu biblioteca: $sampleNames. No se sobrescribirán salvo que lo confirmes.",
+                                    "Already in your library: $sampleNames. They will not be overwritten unless you confirm."
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textPrimary
                             )
@@ -397,7 +425,7 @@ fun RestorePreviewModal(
                     }
                 }
 
-                Text("Elige cómo importar:", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                Text(s.t("Elige cómo importar:", "Choose how to import:"), style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
 
                 Button(
                     onClick = { onResolve(DuplicateConflictResolution.SKIP_DUPLICATES, false) },
@@ -405,7 +433,13 @@ fun RestorePreviewModal(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_skip_duplicates_button")
                 ) {
-                    Text(if (inspection.duplicateTitles.isNotEmpty()) "Añadir nuevos y omitir duplicados" else "Importar y combinar")
+                    Text(
+                        if (inspection.duplicateTitles.isNotEmpty()) {
+                            s.t("Añadir nuevos y omitir duplicados", "Add new & skip duplicates")
+                        } else {
+                            s.t("Importar y combinar", "Import & merge")
+                        }
+                    )
                 }
 
                 if (inspection.duplicateTitles.isNotEmpty()) {
@@ -414,14 +448,14 @@ fun RestorePreviewModal(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_keep_copy_button")
                     ) {
-                        Text("Importar todo (conservar duplicados como copia)", color = kuro.textPrimary)
+                        Text(s.t("Importar todo (conservar duplicados como copia)", "Import all (keep duplicates as copies)"), color = kuro.textPrimary)
                     }
                     OutlinedButton(
                         onClick = { onResolve(DuplicateConflictResolution.OVERWRITE_EXISTING, false) },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_overwrite_duplicates_button")
                     ) {
-                        Text("Actualizar / sobrescribir repetidos", color = kuro.danger)
+                        Text(s.t("Actualizar / sobrescribir repetidos", "Update / overwrite duplicates"), color = kuro.danger)
                     }
                 }
 
@@ -431,7 +465,7 @@ fun RestorePreviewModal(
                             onClick = { confirmFullWipe = true },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_overwrite_button")
                         ) {
-                            Text("Reemplazar toda la biblioteca actual...", color = kuro.danger)
+                            Text(s.t("Reemplazar toda la biblioteca actual...", "Replace entire current library..."), color = kuro.danger)
                         }
                     } else {
                         Box(
@@ -444,7 +478,10 @@ fun RestorePreviewModal(
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "Advertencia: se borrarán todos los títulos actuales antes de restaurar este respaldo.",
+                                    text = s.t(
+                                        "Advertencia: se borrarán todos los títulos actuales antes de restaurar este respaldo.",
+                                        "Warning: all current titles will be deleted before restoring this backup."
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = kuro.danger,
                                     fontWeight = FontWeight.SemiBold
@@ -455,7 +492,7 @@ fun RestorePreviewModal(
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_confirm_wipe_button")
                                 ) {
-                                    Text("Confirmar sobrescritura total")
+                                    Text(s.t("Confirmar sobrescritura total", "Confirm full overwrite"))
                                 }
                             }
                         }
@@ -466,7 +503,7 @@ fun RestorePreviewModal(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
+                Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary, maxLines = 1, softWrap = false)
             }
         }
     )
@@ -479,11 +516,12 @@ fun BackupProgressAndResultDialogs(
     onDismissSummary: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     if (progressText != null) {
         AlertDialog(
             onDismissRequest = {},
             containerColor = kuro.bgCard,
-            title = { Text("Procesando respaldo", color = kuro.textPrimary) },
+            title = { Text(s.t("Procesando respaldo", "Processing backup"), color = kuro.textPrimary) },
             text = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     CircularProgressIndicator(color = kuro.accent, modifier = Modifier.size(28.dp))
@@ -497,17 +535,17 @@ fun BackupProgressAndResultDialogs(
         AlertDialog(
             onDismissRequest = onDismissSummary,
             containerColor = kuro.bgCard,
-            title = { Text("Restauración completada", color = kuro.textPrimary) },
+            title = { Text(s.t("Restauración completada", "Restore completed"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("· Títulos restaurados: ${summary.mangasRestored}", color = kuro.textSecondary)
+                    Text(s.t("· Títulos restaurados: ${summary.mangasRestored}", "· Titles restored: ${summary.mangasRestored}"), color = kuro.textSecondary)
                     if (summary.duplicatesSkipped > 0) {
-                        Text("· Duplicados omitidos: ${summary.duplicatesSkipped}", color = kuro.accent)
+                        Text(s.t("· Duplicados omitidos: ${summary.duplicatesSkipped}", "· Duplicates skipped: ${summary.duplicatesSkipped}"), color = kuro.accent)
                     }
-                    Text("· Series restauradas: ${summary.seriesRestored}", color = kuro.textSecondary)
-                    Text("· Colecciones: ${summary.collectionsRestored}", color = kuro.textSecondary)
-                    Text("· Marcadores: ${summary.bookmarksRestored}", color = kuro.textSecondary)
-                    Text("· Archivos físicos extraídos: ${summary.filesRestored}", color = kuro.success)
+                    Text(s.t("· Series restauradas: ${summary.seriesRestored}", "· Series restored: ${summary.seriesRestored}"), color = kuro.textSecondary)
+                    Text(s.t("· Colecciones: ${summary.collectionsRestored}", "· Collections: ${summary.collectionsRestored}"), color = kuro.textSecondary)
+                    Text(s.t("· Marcadores: ${summary.bookmarksRestored}", "· Bookmarks: ${summary.bookmarksRestored}"), color = kuro.textSecondary)
+                    Text(s.t("· Archivos físicos extraídos: ${summary.filesRestored}", "· Physical files extracted: ${summary.filesRestored}"), color = kuro.success)
                 }
             },
             confirmButton = {
@@ -516,7 +554,7 @@ fun BackupProgressAndResultDialogs(
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Aceptar", maxLines = 1, softWrap = false)
+                    Text(s.t("Aceptar", "OK"), maxLines = 1, softWrap = false)
                 }
             }
         )

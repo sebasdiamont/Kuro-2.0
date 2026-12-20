@@ -65,7 +65,10 @@ import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.localizedDescription
+import com.example.ui.theme.localizedName
 import com.example.ui.theme.parseHexColor
+import com.example.ui.theme.t
 import java.util.UUID
 
 private val COLLECTION_COLOR_PALETTE = listOf(
@@ -138,7 +141,7 @@ fun CollectionsScreen(
                             .size(48.dp)
                             .testTag("collection_back_button")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver a colecciones", tint = kuro.textPrimary)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, s.t("Volver a colecciones", "Back to collections"), tint = kuro.textPrimary)
                     }
                     Box(
                         modifier = Modifier
@@ -148,8 +151,8 @@ fun CollectionsScreen(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(activeCol.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${matching.size} título(s)", fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = colColor)
+                        Text(activeCol.localizedName(s), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(s.t("${matching.size} título(s)", "${matching.size} title(s)"), fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = colColor)
                     }
                 }
                 if (!DEFAULT_COLLECTION_IDS.contains(activeCol.id)) {
@@ -161,13 +164,13 @@ fun CollectionsScreen(
                             },
                             modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.Edit, "Editar colección", tint = kuro.textSecondary)
+                            Icon(Icons.Default.Edit, s.t("Editar colección", "Edit collection"), tint = kuro.textSecondary)
                         }
                         IconButton(
                             onClick = { deleteConfirmCol = activeCol },
                             modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.Delete, "Eliminar colección", tint = kuro.danger)
+                            Icon(Icons.Default.Delete, s.t("Eliminar colección", "Delete collection"), tint = kuro.danger)
                         }
                     }
                 }
@@ -183,8 +186,8 @@ fun CollectionsScreen(
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(24.dp)) {
                     KuroEmptyStateCard(
                         icon = Icons.Default.FolderSpecial,
-                        title = "Colección vacía",
-                        subtitle = "Añade títulos a \"${activeCol.name}\" desde su menú contextual o selección múltiple."
+                        title = s.t("Colección vacía", "Empty collection"),
+                        subtitle = s.t("Añade títulos a \"${activeCol.localizedName(s)}\" desde su menú contextual o selección múltiple.", "Add titles to \"${activeCol.localizedName(s)}\" from the context menu or multi-select.")
                     )
                 }
             } else {
@@ -236,7 +239,7 @@ fun CollectionsScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(s.collectionsTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
-                    Text("${collections.size} estanterías activas", fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                    Text(s.t("${collections.size} estanterías activas", "${collections.size} active shelves"), fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
                 }
                 Button(
                     onClick = {
@@ -303,17 +306,17 @@ fun CollectionsScreen(
                                             Icon(Icons.Default.FolderSpecial, null, tint = colColor, modifier = Modifier.size(18.dp))
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(col.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(col.localizedName(s), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text("${items.size} ${if (items.size == 1) s.titleSingular else s.titlePlural}", fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = colColor)
                                         }
                                     }
                                     if (col.isPinned) {
-                                        Icon(Icons.Default.PushPin, "Fijada", tint = colColor, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.PushPin, s.t("Fijada", "Pinned"), tint = colColor, modifier = Modifier.size(16.dp))
                                     }
                                 }
-                                if (col.description.isNotBlank()) {
+                                if (col.localizedDescription(s).isNotBlank()) {
                                     Spacer(modifier = Modifier.height(6.dp))
-                                    Text(col.description, style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(col.localizedDescription(s), style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                                 if (items.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(10.dp))
@@ -347,12 +350,12 @@ fun CollectionsScreen(
         AlertDialog(
             onDismissRequest = { editingCollection = null },
             containerColor = kuro.bgCard,
-            title = { Text(if (isCreatingCollection) "Nueva Colección" else "Editar Colección", color = kuro.textPrimary) },
+            title = { Text(if (isCreatingCollection) s.t("Nueva Colección", "New Collection") else s.t("Editar Colección", "Edit Collection"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nombre") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Descripción") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
-                    Text("Color distintivo", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(s.t("Nombre", "Name")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text(s.t("Descripción", "Description")) }, maxLines = 2, modifier = Modifier.fillMaxWidth())
+                    Text(s.t("Color distintivo", "Accent color"), style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         COLLECTION_COLOR_PALETTE.forEach { hex ->
                             val c = parseHexColor(hex, kuro.accent)
@@ -377,10 +380,10 @@ fun CollectionsScreen(
                         editingCollection = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text(if (isCreatingCollection) "Crear" else "Guardar") }
+                ) { Text(if (isCreatingCollection) s.t("Crear", "Create") else s.save) }
             },
             dismissButton = {
-                TextButton(onClick = { editingCollection = null }) { Text("Cancelar", color = kuro.textSecondary) }
+                TextButton(onClick = { editingCollection = null }) { Text(s.cancel, color = kuro.textSecondary) }
             }
         )
     }
@@ -389,8 +392,8 @@ fun CollectionsScreen(
         AlertDialog(
             onDismissRequest = { deleteConfirmCol = null },
             containerColor = kuro.bgCard,
-            title = { Text("¿Eliminar colección \"${col.name}\"?", color = kuro.textPrimary) },
-            text = { Text("Los títulos no se eliminarán de tu biblioteca.", color = kuro.textSecondary) },
+            title = { Text(s.t("¿Eliminar colección \"${col.localizedName(s)}\"?", "Delete collection \"${col.localizedName(s)}\"?"), color = kuro.textPrimary) },
+            text = { Text(s.t("Los títulos no se eliminarán de tu biblioteca.", "Titles will not be deleted from your library."), color = kuro.textSecondary) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -398,10 +401,10 @@ fun CollectionsScreen(
                         deleteConfirmCol = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Eliminar") }
+                ) { Text(s.delete) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteConfirmCol = null }) { Text("Cancelar", color = kuro.textSecondary) }
+                TextButton(onClick = { deleteConfirmCol = null }) { Text(s.cancel, color = kuro.textSecondary) }
             }
         )
     }

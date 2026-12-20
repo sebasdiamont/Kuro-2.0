@@ -255,6 +255,9 @@ fun KuroLibraryApp(
     val vaultUnlocked by viewModel.vaultUnlocked.collectAsStateWithLifecycle()
     val vaultFolders by viewModel.vaultFolders.collectAsStateWithLifecycle()
     val enhancerState by viewModel.enhancerState.collectAsStateWithLifecycle()
+    val accountState by viewModel.accountState.collectAsStateWithLifecycle()
+    val accountBusy by viewModel.accountBusy.collectAsStateWithLifecycle()
+    val accountAuthError by viewModel.accountAuthError.collectAsStateWithLifecycle()
     val musicTracks by viewModel.musicTracks.collectAsStateWithLifecycle()
     val musicPlaylists by viewModel.musicPlaylists.collectAsStateWithLifecycle()
     val musicLyricsTrackIds by viewModel.musicLyricsTrackIds.collectAsStateWithLifecycle()
@@ -533,6 +536,20 @@ fun KuroLibraryApp(
                 onDownloadAiModel = viewModel::downloadAiModel,
                 onCancelAiModelDownload = viewModel::cancelAiModelDownload,
                 onDeleteAiModel = viewModel::deleteAiModel,
+                accountState = accountState,
+                accountBusy = accountBusy,
+                accountAuthError = accountAuthError,
+                onClearAccountAuthError = viewModel::clearAccountAuthError,
+                onSignInOrCreateAccount = viewModel::signInOrCreateAccount,
+                onSwitchAccount = viewModel::switchSavedAccount,
+                onSignOutAccount = viewModel::signOutAccount,
+                onDeleteAccount = viewModel::deleteActiveAccount,
+                onUpdateAccountSyncPrefs = viewModel::updateAccountSyncPrefs,
+                onSyncAccountNow = viewModel::syncAccountNow,
+                onLinkAccountSyncFolder = viewModel::linkAccountSyncFolder,
+                onUnlinkAccountSyncFolder = viewModel::unlinkAccountSyncFolder,
+                onExportAccountSnapshot = viewModel::exportAccountSnapshot,
+                onImportAccountSnapshot = viewModel::importAccountSnapshot,
                 onFinish = viewModel::completeOnboarding
             )
             return@KuroTheme
@@ -658,7 +675,11 @@ fun KuroLibraryApp(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "Pág. ${activeReader.currentPage}/${activeReader.pageCount.coerceAtLeast(1)} · Toca para reanudar",
+                                            text = if (kuroStrings.isEnglish) {
+                                                "Page ${activeReader.currentPage}/${activeReader.pageCount.coerceAtLeast(1)} · Tap to resume"
+                                            } else {
+                                                "Pág. ${activeReader.currentPage}/${activeReader.pageCount.coerceAtLeast(1)} · Toca para reanudar"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = kuro.textSecondary,
                                             maxLines = 1,
@@ -671,7 +692,7 @@ fun KuroLibraryApp(
                                             .size(48.dp)
                                             .testTag("minimized_reader_resume")
                                     ) {
-                                        Icon(Icons.Default.PlayArrow, "Reanudar lectura", tint = kuro.accent, modifier = Modifier.size(20.dp))
+                                        Icon(Icons.Default.PlayArrow, if (kuroStrings.isEnglish) "Resume reading" else "Reanudar lectura", tint = kuro.accent, modifier = Modifier.size(20.dp))
                                     }
                                     IconButton(
                                         onClick = { viewModel.closeReader(activeReader.currentPage) },
@@ -679,7 +700,7 @@ fun KuroLibraryApp(
                                             .size(48.dp)
                                             .testTag("minimized_reader_close")
                                     ) {
-                                        Icon(Icons.Default.Close, "Cerrar lector", tint = kuro.textMuted, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.Close, if (kuroStrings.isEnglish) "Close reader" else "Cerrar lector", tint = kuro.textMuted, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -1262,7 +1283,21 @@ fun KuroLibraryApp(
                                                     storageOptimizeDetail = uiState.storageOptimizeDetail,
                                                     isCleaningResidualStorage = uiState.isCleaningResidualStorage,
                                                     onOptimizeMangasStorage = viewModel::optimizeMultipleMangasStorage,
-                                                    onCleanResidualStorage = viewModel::cleanResidualStorage
+                                                    onCleanResidualStorage = viewModel::cleanResidualStorage,
+                                                    accountState = accountState,
+                                                    accountBusy = accountBusy,
+                                                    accountAuthError = accountAuthError,
+                                                    onClearAccountAuthError = viewModel::clearAccountAuthError,
+                                                    onSignInOrCreateAccount = viewModel::signInOrCreateAccount,
+                                                    onSwitchAccount = viewModel::switchSavedAccount,
+                                                    onSignOutAccount = viewModel::signOutAccount,
+                                                    onDeleteAccount = viewModel::deleteActiveAccount,
+                                                    onUpdateAccountSyncPrefs = viewModel::updateAccountSyncPrefs,
+                                                    onSyncAccountNow = viewModel::syncAccountNow,
+                                                    onLinkAccountSyncFolder = viewModel::linkAccountSyncFolder,
+                                                    onUnlinkAccountSyncFolder = viewModel::unlinkAccountSyncFolder,
+                                                    onExportAccountSnapshot = viewModel::exportAccountSnapshot,
+                                                    onImportAccountSnapshot = viewModel::importAccountSnapshot
                                                 )
                                             }
                                         }
@@ -1473,7 +1508,7 @@ fun KuroLibraryApp(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = uiState.webCreateTitle.ifBlank { "Creando .cbz" },
+                                text = uiState.webCreateTitle.ifBlank { if (kuroStrings.isEnglish) "Creating .cbz" else "Creando .cbz" },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = kuro.textPrimary,
@@ -1481,7 +1516,11 @@ fun KuroLibraryApp(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (total > 0) "Empaquetando .cbz ($done/$total págs.) · $pct%" else "Empaquetando .cbz…",
+                                text = if (total > 0) {
+                                    if (kuroStrings.isEnglish) "Packaging .cbz ($done/$total pages) · $pct%" else "Empaquetando .cbz ($done/$total págs.) · $pct%"
+                                } else {
+                                    if (kuroStrings.isEnglish) "Packaging .cbz…" else "Empaquetando .cbz…"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = kuro.accent
                             )
@@ -1493,7 +1532,7 @@ fun KuroLibraryApp(
                             },
                             modifier = Modifier.testTag("cbz_progress_close_cancel")
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Cancelar y cerrar", tint = kuro.danger)
+                            Icon(Icons.Default.Close, contentDescription = if (kuroStrings.isEnglish) "Cancel and close" else "Cancelar y cerrar", tint = kuro.danger)
                         }
                     }
                 },
@@ -1520,7 +1559,11 @@ fun KuroLibraryApp(
                             )
                         }
                         Text(
-                            text = "Puedes dejar la creación en segundo plano o cancelarla.",
+                            text = if (kuroStrings.isEnglish) {
+                                "You can leave packaging running in the background or cancel it."
+                            } else {
+                                "Puedes dejar la creación en segundo plano o cancelarla."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = kuro.textSecondary
                         )
@@ -1533,7 +1576,7 @@ fun KuroLibraryApp(
                             .heightIn(min = 44.dp)
                             .testTag("cbz_progress_background_btn")
                     ) {
-                        Text("Segundo plano", color = kuro.accent, fontWeight = FontWeight.Bold)
+                        Text(if (kuroStrings.isEnglish) "Background" else "Segundo plano", color = kuro.accent, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
@@ -1546,7 +1589,7 @@ fun KuroLibraryApp(
                             .heightIn(min = 44.dp)
                             .testTag("cbz_progress_cancel_btn")
                     ) {
-                        Text("Cancelar", color = kuro.danger, fontWeight = FontWeight.Bold)
+                        Text(if (kuroStrings.isEnglish) "Cancel" else "Cancelar", color = kuro.danger, fontWeight = FontWeight.Bold)
                     }
                 }
             )
@@ -2074,6 +2117,7 @@ fun KuroLibraryApp(
 @Composable
 private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
     val kuro = LocalKuroColors.current
+    val en = LocalKuroStrings.current.isEnglish
     val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
     val videoDownloaderState by viewModel.videoDownloaderState.collectAsStateWithLifecycle()
     val externalWebDownloadState by viewModel.externalWebDownloadState.collectAsStateWithLifecycle()
@@ -2098,11 +2142,15 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
         val pct = if (total > 0) ((done * 100) / total).coerceIn(0, 100) else 0
         val bannerText = if (isPrep) {
             val prepTitle = uiState.interactivePrepareTitle.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
-            val prepStatus = uiState.interactivePrepareStatusText.orEmpty().ifBlank { "Preparando imágenes…" }
+            val prepStatus = uiState.interactivePrepareStatusText.orEmpty().ifBlank { if (en) "Preparing images…" else "Preparando imágenes…" }
             "$prepTitle$prepStatus"
         } else {
             val buildTitle = uiState.webCreateTitle.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
-            if (total > 0) "${buildTitle}Empaquetando .cbz ($done/$total págs.) · $pct%" else "${buildTitle}Empaquetando .cbz…"
+            if (total > 0) {
+                if (en) "${buildTitle}Packaging .cbz ($done/$total pages) · $pct%" else "${buildTitle}Empaquetando .cbz ($done/$total págs.) · $pct%"
+            } else {
+                if (en) "${buildTitle}Packaging .cbz…" else "${buildTitle}Empaquetando .cbz…"
+            }
         }
         Surface(
             color = kuro.bgCard,
@@ -2159,7 +2207,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                     onClick = viewModel::cancelWebMangaCreation,
                     modifier = Modifier.size(48.dp)
                 ) {
-                    Icon(Icons.Default.Close, "Cancelar empaquetado", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Close, if (en) "Cancel packaging" else "Cancelar empaquetado", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -2191,9 +2239,12 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                     Text(
                         text = videoDownloaderState.pageTitle.ifBlank {
                             when {
-                                videoDownloaderState.isDownloading && videoDownloaderState.musicBatchTotalCount > 0 -> "Descargando música"
-                                videoDownloaderState.isDownloading -> "Descargando vídeo"
-                                else -> "Analizando enlace"
+                                videoDownloaderState.isDownloading && videoDownloaderState.musicBatchTotalCount > 0 ->
+                                    if (en) "Downloading music" else "Descargando música"
+                                videoDownloaderState.isDownloading ->
+                                    if (en) "Downloading video" else "Descargando vídeo"
+                                else ->
+                                    if (en) "Analyzing link" else "Analizando enlace"
                             }
                         },
                         style = MaterialTheme.typography.labelLarge,
@@ -2204,7 +2255,11 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                     )
                     val ytdlpPct = videoDownloaderState.ytdlpPercent?.takeIf { it > 0f }
                     val pctText = if (videoDownloaderState.isDownloading && videoDownloaderState.musicBatchTotalCount > 0) {
-                        val base = "${videoDownloaderState.musicBatchCompletedCount}/${videoDownloaderState.musicBatchTotalCount} canciones"
+                        val base = if (en) {
+                            "${videoDownloaderState.musicBatchCompletedCount}/${videoDownloaderState.musicBatchTotalCount} tracks"
+                        } else {
+                            "${videoDownloaderState.musicBatchCompletedCount}/${videoDownloaderState.musicBatchTotalCount} canciones"
+                        }
                         if (videoDownloaderState.musicBatchCurrentTitle.isNotBlank()) {
                             "$base · ${videoDownloaderState.musicBatchCurrentTitle}"
                         } else {
@@ -2220,7 +2275,9 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                         "$pct% · ${KuroDownloadWorker.formatSpeedBytesPerSec(videoDownloaderState.speedBytesPerSec)}"
                     } else {
                         videoDownloaderState.downloadStatusText.ifBlank {
-                            videoDownloaderState.resolveStatusText.ifBlank { "En segundo plano · Toca para abrir" }
+                            videoDownloaderState.resolveStatusText.ifBlank {
+                                if (en) "In background · Tap to open" else "En segundo plano · Toca para abrir"
+                            }
                         }
                     }
                     Text(
@@ -2238,7 +2295,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                     },
                     modifier = Modifier.size(48.dp)
                 ) {
-                    Icon(Icons.Default.Close, "Cancelar vídeo", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Close, if (en) "Cancel video" else "Cancelar vídeo", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -2267,7 +2324,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = externalWebDownloadState.filename.ifBlank { "Descargando de la web" },
+                        text = externalWebDownloadState.filename.ifBlank { if (en) "Downloading from web" else "Descargando de la web" },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = kuro.textPrimary,
@@ -2280,7 +2337,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                     } else if (externalWebDownloadState.downloadedBytes > 0L) {
                         "${VideoDownloadForegroundService.formatBytesShort(externalWebDownloadState.downloadedBytes)} · ${KuroDownloadWorker.formatSpeedBytesPerSec(externalWebDownloadState.speedBytesPerSec)}"
                     } else {
-                        externalWebDownloadState.statusText.ifBlank { "En segundo plano" }
+                        externalWebDownloadState.statusText.ifBlank { if (en) "In background" else "En segundo plano" }
                     }
                     Text(
                         text = pctText,
@@ -2294,7 +2351,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                     onClick = viewModel::cancelExternalWebBackgroundDownload,
                     modifier = Modifier.size(48.dp)
                 ) {
-                    Icon(Icons.Default.Close, "Cancelar descarga web", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Close, if (en) "Cancel web download" else "Cancelar descarga web", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -2324,7 +2381,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Novela automática",
+                        text = if (en) "Auto Novel" else "Novela automática",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = kuro.textPrimary,
@@ -2332,7 +2389,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = autoNovelState.statusText.ifBlank { "En segundo plano · Toca para abrir" },
+                        text = autoNovelState.statusText.ifBlank { if (en) "In background · Tap to open" else "En segundo plano · Toca para abrir" },
                         style = MaterialTheme.typography.labelSmall,
                         color = kuro.textSecondary,
                         maxLines = 1,
@@ -2343,7 +2400,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                     onClick = viewModel::cancelAutoNovelPipeline,
                     modifier = Modifier.size(48.dp)
                 ) {
-                    Icon(Icons.Default.Close, "Cancelar novela", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Close, if (en) "Cancel novel" else "Cancelar novela", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
                 }
             }
         }

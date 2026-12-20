@@ -74,6 +74,8 @@ import com.example.data.model.PrivateVaultItemMeta
 import com.example.ui.modals.TtsVoicePickerDialog
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.t
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -93,6 +95,7 @@ fun SettingsVaultManagerCard(
     onShowMessage: (String) -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     val scope = rememberCoroutineScope()
 
     var showUnlockDialog by remember { mutableStateOf(false) }
@@ -116,8 +119,8 @@ fun SettingsVaultManagerCard(
             scope.launch {
                 val (ok, fail) = onExportDecryptedVault(treeUri, targets)
                 onShowMessage(
-                    if (fail == 0) "$ok archivo(s) privados exportados descifrados."
-                    else "$ok exportado(s), $fail con error."
+                    if (fail == 0) s.t("$ok archivo(s) privados exportados descifrados.", "$ok private file(s) exported decrypted.")
+                    else s.t("$ok exportado(s), $fail con error.", "$ok exported, $fail failed.")
                 )
                 showExportVaultDialog = false
                 selectedVaultExportIds.clear()
@@ -135,25 +138,39 @@ fun SettingsVaultManagerCard(
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.Lock, null, tint = kuro.accentSecondary, modifier = Modifier.size(18.dp))
-                Text("Biblioteca Privada Cifrada (AES-256)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                Text(
+                    s.t("Biblioteca Privada Cifrada (AES-256)", "Encrypted Private Library (AES-256)"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.textPrimary
+                )
             }
             Spacer(modifier = Modifier.height(8.dp))
             val vaultSizeLabel = String.format("%.1f MB", vaultDiskBytes / (1024f * 1024f))
             Text(
                 text = when {
-                    !vaultConfigured -> "Aún no se ha configurado contraseña maestra en la sección Privado. No existe ninguna contraseña predeterminada."
-                    vaultUnlocked -> "Bóveda desbloqueada (${vaultItems.size} elementos · $vaultSizeLabel). Al salir de la app se vuelve a bloquear automáticamente."
-                    else -> "Bóveda bloqueada ($vaultDiskCount archivo(s) cifrado(s) · $vaultSizeLabel). Requiere contraseña para gestionar, cambiar clave, eliminar o exportar."
+                    !vaultConfigured -> s.t(
+                        "Aún no se ha configurado contraseña maestra en la sección Privado. No existe ninguna contraseña predeterminada.",
+                        "No master password has been set in the Private section yet. There is no default password."
+                    )
+                    vaultUnlocked -> s.t(
+                        "Bóveda desbloqueada (${vaultItems.size} elementos · $vaultSizeLabel). Al salir de la app se vuelve a bloquear automáticamente.",
+                        "Vault unlocked (${vaultItems.size} items · $vaultSizeLabel). It automatically locks again when leaving the app."
+                    )
+                    else -> s.t(
+                        "Bóveda bloqueada ($vaultDiskCount archivo(s) cifrado(s) · $vaultSizeLabel). Requiere contraseña para gestionar, cambiar clave, eliminar o exportar.",
+                        "Vault locked ($vaultDiskCount encrypted file(s) · $vaultSizeLabel). Password required to manage, change key, delete, or export."
+                    )
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = kuro.textSecondary
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            Text("Tiempo de autobloqueo por inactividad", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+            Text(s.t("Tiempo de autobloqueo por inactividad", "Inactivity auto-lock timeout"), style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
             Spacer(modifier = Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                listOf(0 to "Solo al salir", 60 to "1 min", 300 to "5 min", 900 to "15 min").forEach { (secs, label) ->
+                listOf(0 to s.t("Solo al salir", "On exit only"), 60 to "1 min", 300 to "5 min", 900 to "15 min").forEach { (secs, label) ->
                     FilterChip(
                         selected = settings.privateVaultAutoLockSeconds == secs,
                         onClick = { onUpdateSettings { it.copy(privateVaultAutoLockSeconds = secs) } },
@@ -185,7 +202,7 @@ fun SettingsVaultManagerCard(
                         ) {
                             Icon(Icons.Default.LockOpen, null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Desbloquear para gestionar", maxLines = 1, softWrap = false)
+                            Text(s.t("Desbloquear para gestionar", "Unlock to manage"), maxLines = 1, softWrap = false)
                         }
                     } else {
                         OutlinedButton(
@@ -197,7 +214,7 @@ fun SettingsVaultManagerCard(
                         ) {
                             Icon(Icons.Default.Lock, null, tint = kuro.textPrimary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Bloquear ahora", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                            Text(s.t("Bloquear ahora", "Lock now"), color = kuro.textPrimary, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = {
@@ -214,7 +231,7 @@ fun SettingsVaultManagerCard(
                         ) {
                             Icon(Icons.Default.Key, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Cambiar clave", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                            Text(s.t("Cambiar clave", "Change key"), color = kuro.textPrimary, maxLines = 1, softWrap = false)
                         }
                         Button(
                             enabled = vaultItems.isNotEmpty(),
@@ -230,7 +247,7 @@ fun SettingsVaultManagerCard(
                         ) {
                             Icon(Icons.Default.FileDownload, null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Exportar descifrado", maxLines = 1, softWrap = false)
+                            Text(s.t("Exportar descifrado", "Export decrypted"), maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -242,18 +259,21 @@ fun SettingsVaultManagerCard(
         AlertDialog(
             onDismissRequest = { showUnlockDialog = false },
             containerColor = kuro.bgCard,
-            title = { Text("Desbloquear Biblioteca Privada", color = kuro.textPrimary) },
+            title = { Text(s.t("Desbloquear Biblioteca Privada", "Unlock Private Library"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Introduce tu contraseña maestra actual para acceder a la gestión y exportación del contenido privado.",
+                        s.t(
+                            "Introduce tu contraseña maestra actual para acceder a la gestión y exportación del contenido privado.",
+                            "Enter your current master password to manage and export private content."
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textSecondary
                     )
                     OutlinedTextField(
                         value = unlockInput,
                         onValueChange = { unlockInput = it; unlockError = null },
-                        label = { Text("Contraseña maestra") },
+                        label = { Text(s.t("Contraseña maestra", "Master password")) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -275,16 +295,16 @@ fun SettingsVaultManagerCard(
                                 unlockInput = ""
                                 showUnlockDialog = false
                             } else {
-                                unlockError = "Contraseña incorrecta"
+                                unlockError = s.t("Contraseña incorrecta", "Incorrect password")
                             }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Desbloquear") }
+                ) { Text(s.t("Desbloquear", "Unlock")) }
             },
             dismissButton = {
                 TextButton(onClick = { showUnlockDialog = false }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary)
                 }
             }
         )
@@ -294,18 +314,21 @@ fun SettingsVaultManagerCard(
         AlertDialog(
             onDismissRequest = { showChangePwDialog = false },
             containerColor = kuro.bgCard,
-            title = { Text("Cambiar contraseña maestra", color = kuro.textPrimary) },
+            title = { Text(s.t("Cambiar contraseña maestra", "Change master password"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Se reenvolverá la clave maestra con PBKDF2-SHA256 sin tener que volver a cifrar los archivos uno por uno.",
+                        s.t(
+                            "Se reenvolverá la clave maestra con PBKDF2-SHA256 sin tener que volver a cifrar los archivos uno por uno.",
+                            "The master key will be re-wrapped with PBKDF2-SHA256 without having to re-encrypt files one by one."
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textSecondary
                     )
                     OutlinedTextField(
                         value = curPw,
                         onValueChange = { curPw = it; changePwError = null },
-                        label = { Text("Contraseña actual") },
+                        label = { Text(s.t("Contraseña actual", "Current password")) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
@@ -313,7 +336,7 @@ fun SettingsVaultManagerCard(
                     OutlinedTextField(
                         value = newPw,
                         onValueChange = { newPw = it; changePwError = null },
-                        label = { Text("Nueva contraseña (mín. 4)") },
+                        label = { Text(s.t("Nueva contraseña (mín. 4)", "New password (min. 4)")) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
@@ -321,7 +344,7 @@ fun SettingsVaultManagerCard(
                     OutlinedTextField(
                         value = confirmPw,
                         onValueChange = { confirmPw = it; changePwError = null },
-                        label = { Text("Confirmar nueva contraseña") },
+                        label = { Text(s.t("Confirmar nueva contraseña", "Confirm new password")) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
@@ -345,18 +368,18 @@ fun SettingsVaultManagerCard(
                             if (res.isSuccess) {
                                 curPw = ""; newPw = ""; confirmPw = ""
                                 showChangePwDialog = false
-                                onShowMessage("Contraseña privada actualizada correctamente")
+                                onShowMessage(s.t("Contraseña privada actualizada correctamente", "Private password updated successfully"))
                             } else {
-                                changePwError = res.exceptionOrNull()?.message ?: "No se pudo cambiar la contraseña"
+                                changePwError = res.exceptionOrNull()?.message ?: s.t("No se pudo cambiar la contraseña", "Could not change password")
                             }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Guardar clave") }
+                ) { Text(s.t("Guardar clave", "Save key")) }
             },
             dismissButton = {
                 TextButton(onClick = { showChangePwDialog = false }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary)
                 }
             }
         )
@@ -366,11 +389,14 @@ fun SettingsVaultManagerCard(
         AlertDialog(
             onDismissRequest = { showExportVaultDialog = false },
             containerColor = kuro.bgCard,
-            title = { Text("Exportar elementos privados descifrados", color = kuro.textPrimary) },
+            title = { Text(s.t("Exportar elementos privados descifrados", "Export decrypted private items"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Los archivos seleccionados se descifrarán únicamente en la carpeta externa de destino que autorices.",
+                        s.t(
+                            "Los archivos seleccionados se descifrarán únicamente en la carpeta externa de destino que autorices.",
+                            "Selected files will be decrypted only into the destination folder you authorize."
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textSecondary
                     )
@@ -378,9 +404,9 @@ fun SettingsVaultManagerCard(
                         TextButton(onClick = {
                             selectedVaultExportIds.clear()
                             selectedVaultExportIds.addAll(vaultItems.map { it.id })
-                        }) { Text("Todos", color = kuro.accent) }
+                        }) { Text(s.t("Todos", "All"), color = kuro.accent) }
                         TextButton(onClick = { selectedVaultExportIds.clear() }) {
-                            Text("Ninguno", color = kuro.textSecondary)
+                            Text(s.t("Ninguno", "None"), color = kuro.textSecondary)
                         }
                     }
                     Column(
@@ -426,11 +452,11 @@ fun SettingsVaultManagerCard(
                     enabled = selectedVaultExportIds.isNotEmpty(),
                     onClick = { exportVaultTreeLauncher.launch(null) },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Elegir carpeta (${selectedVaultExportIds.size})") }
+                ) { Text(s.t("Elegir carpeta (${selectedVaultExportIds.size})", "Choose folder (${selectedVaultExportIds.size})")) }
             },
             dismissButton = {
                 TextButton(onClick = { showExportVaultDialog = false }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary)
                 }
             }
         )
@@ -446,6 +472,7 @@ fun SettingsTtsAudiobookCard(
     onShowMessage: (String) -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     val context = LocalContext.current
 
     Surface(
@@ -458,11 +485,11 @@ fun SettingsTtsAudiobookCard(
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.RecordVoiceOver, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                Text("Audiolibro y Voz (TTS)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                Text(s.t("Audiolibro y Voz (TTS)", "Audiobook & Voice (TTS)"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
             }
             Spacer(modifier = Modifier.height(8.dp))
             if (controller == null) {
-                Text("Controlador TTS no inicializado.", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                Text(s.t("Controlador TTS no inicializado.", "TTS controller not initialized."), style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
                 return@Column
             }
             val ttsState by controller.state.collectAsStateWithLifecycle()
@@ -476,9 +503,15 @@ fun SettingsTtsAudiobookCard(
 
             Text(
                 text = if (ttsState.isReady) {
-                    "Motores: ${ttsState.availableEngines.size} · Voces en español: $spanishVoicesCount · Totales: ${ttsState.availableVoices.size}"
+                    s.t(
+                        "Motores: ${ttsState.availableEngines.size} · Voces en español: $spanishVoicesCount · Totales: ${ttsState.availableVoices.size}",
+                        "Engines: ${ttsState.availableEngines.size} · Spanish voices: $spanishVoicesCount · Total: ${ttsState.availableVoices.size}"
+                    )
                 } else {
-                    ttsState.statusMessage ?: "Motor TTS inicializándose o no disponible en el dispositivo."
+                    ttsState.statusMessage ?: s.t(
+                        "Motor TTS inicializándose o no disponible en el dispositivo.",
+                        "TTS engine initializing or unavailable on this device."
+                    )
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = kuro.textSecondary
@@ -490,7 +523,7 @@ fun SettingsTtsAudiobookCard(
 
             if (ttsState.availableEngines.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("Motor TTS", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+                Text(s.t("Motor TTS", "TTS Engine"), style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     ttsState.availableEngines.forEach { eng ->
@@ -514,12 +547,16 @@ fun SettingsTtsAudiobookCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        if (spanishVoicesCount > 0) "Voces en español y destacadas" else "Voces disponibles",
+                        if (spanishVoicesCount > 0) {
+                            s.t("Voces en español y destacadas", "Spanish & featured voices")
+                        } else {
+                            s.t("Voces disponibles", "Available voices")
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = kuro.textPrimary
                     )
                     TextButton(onClick = { showAllVoicesDialog = true }) {
-                        Text("Ver todas (${ttsState.availableVoices.size})", color = kuro.accent)
+                        Text(s.t("Ver todas (${ttsState.availableVoices.size})", "View all (${ttsState.availableVoices.size})"), color = kuro.accent)
                     }
                 }
                 val highlightedVoices = remember(ttsState.availableVoices, ttsState.selectedVoiceName) {
@@ -531,8 +568,8 @@ fun SettingsTtsAudiobookCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     highlightedVoices.forEach { voice ->
                         val offlineTag = when {
-                            !voice.isInstalled -> "Descarga"
-                            voice.isNetworkRequired -> "Red"
+                            !voice.isInstalled -> s.t("Descarga", "Download")
+                            voice.isNetworkRequired -> s.t("Red", "Network")
                             else -> "Offline"
                         }
                         val regionLabel = if (voice.isSpanish()) voice.spanishRegionLabel() else voice.localeTag
@@ -557,7 +594,7 @@ fun SettingsTtsAudiobookCard(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            Text("Velocidad: ${String.format("%.2fx", rateDraft)}", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+            Text("${s.t("Velocidad", "Speed")}: ${String.format("%.2fx", rateDraft)}", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
             Slider(
                 value = rateDraft,
                 onValueChange = {
@@ -570,7 +607,7 @@ fun SettingsTtsAudiobookCard(
                 valueRange = 0.5f..2.2f
             )
 
-            Text("Tono: ${String.format("%.2fx", pitchDraft)}", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+            Text("${s.t("Tono", "Pitch")}: ${String.format("%.2fx", pitchDraft)}", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
             Slider(
                 value = pitchDraft,
                 onValueChange = {
@@ -597,7 +634,7 @@ fun SettingsTtsAudiobookCard(
                 ) {
                     Icon(Icons.Default.VolumeUp, null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Probar voz", maxLines = 1, softWrap = false)
+                    Text(s.t("Probar voz", "Test voice"), maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = { controller.refreshVoices() },
@@ -606,31 +643,31 @@ fun SettingsTtsAudiobookCard(
                 ) {
                     Icon(Icons.Default.Refresh, null, tint = kuro.textPrimary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Refrescar", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                    Text(s.t("Refrescar", "Refresh"), color = kuro.textPrimary, maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = {
                         runCatching { context.startActivity(controller.openInstallTtsDataIntent()) }
-                            .onFailure { onShowMessage("No se pudo abrir el instalador de voces de Android") }
+                            .onFailure { onShowMessage(s.t("No se pudo abrir el instalador de voces de Android", "Could not open Android voice installer")) }
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.Download, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Voces offline", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                    Text(s.t("Voces offline", "Offline voices"), color = kuro.textPrimary, maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = {
                         runCatching { context.startActivity(controller.openSystemTtsSettingsIntent()) }
-                            .onFailure { onShowMessage("Ajustes TTS no disponibles en este dispositivo") }
+                            .onFailure { onShowMessage(s.t("Ajustes TTS no disponibles en este dispositivo", "TTS settings not available on this device")) }
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.Settings, null, tint = kuro.textPrimary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Ajustes TTS", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                    Text(s.t("Ajustes TTS", "TTS Settings"), color = kuro.textPrimary, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -644,15 +681,25 @@ fun IncompleteExportWarningDialog(
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
         icon = { Icon(Icons.Default.Warning, null, tint = kuro.warning) },
-        title = { Text("Obra(s) con descarga incompleta", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                s.t("Obra(s) con descarga incompleta", "Work(s) with incomplete downloads"),
+                color = kuro.textPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Las siguientes obras seleccionadas tienen capítulos o imágenes faltantes. Si las exportas ahora, la copia externa estará incompleta:",
+                    s.t(
+                        "Las siguientes obras seleccionadas tienen capítulos o imágenes faltantes. Si las exportas ahora, la copia externa estará incompleta:",
+                        "The following selected works are missing chapters or images. If you export them now, the external copy will be incomplete:"
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = kuro.textSecondary
                 )
@@ -674,12 +721,12 @@ fun IncompleteExportWarningDialog(
                 onClick = onConfirmAnyway,
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.warning)
             ) {
-                Text("Exportar de todos modos")
+                Text(s.t("Exportar de todos modos", "Export anyway"))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancelar", color = kuro.textSecondary)
+                Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary)
             }
         }
     )

@@ -166,6 +166,10 @@ import com.example.ui.modals.MusicCoverThumbnail
 import com.example.ui.modals.formatMusicTime
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.kuroTr
+import com.example.ui.theme.localizedLabel
+import com.example.ui.theme.t
 import java.io.File
 import java.util.Locale
 import kotlin.math.ceil
@@ -272,6 +276,7 @@ fun MusicScreen(
     onLoadYtmLibraryIfNeeded: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val s = LocalKuroStrings.current
     val kuro = LocalKuroColors.current
     val bc = rememberKuroMusicColors(isDark = kuro.isDark)
 
@@ -502,7 +507,7 @@ fun MusicScreen(
                                         id = "stream_${res.id}",
                                         title = res.title,
                                         artist = res.artist.ifBlank { "YouTube Music" },
-                                        album = res.album.ifBlank { "Sencillos" },
+                                        album = res.album.ifBlank { s.t("Sencillos", "Singles") },
                                         durationMs = res.durationSec * 1000L,
                                         thumbnailUrl = res.thumbnailUrl,
                                         sourceUrl = res.sourceUrl,
@@ -516,7 +521,7 @@ fun MusicScreen(
                                                 id = "stream_${r.id}",
                                                 title = r.title,
                                                 artist = r.artist.ifBlank { "YouTube Music" },
-                                                album = r.album.ifBlank { "Sencillos" },
+                                                album = r.album.ifBlank { s.t("Sencillos", "Singles") },
                                                 durationMs = r.durationSec * 1000L,
                                                 thumbnailUrl = r.thumbnailUrl,
                                                 sourceUrl = r.sourceUrl,
@@ -693,9 +698,9 @@ fun MusicScreen(
     // New Playlist Dialog
     if (showCreatePlaylistDialog) {
         CreateOrRenamePlaylistDialog(
-            title = "Nueva playlist",
+            title = s.t("Nueva playlist", "New playlist"),
             initialName = "",
-            confirmLabel = "Crear",
+            confirmLabel = s.createWord,
             onConfirm = { name ->
                 onCreatePlaylist(name, emptyList())
                 showCreatePlaylistDialog = false
@@ -707,9 +712,9 @@ fun MusicScreen(
     // Rename Playlist Dialog
     playlistRenameTarget?.let { pl ->
         CreateOrRenamePlaylistDialog(
-            title = "Renombrar playlist",
+            title = s.t("Renombrar playlist", "Rename playlist"),
             initialName = pl.name,
-            confirmLabel = "Guardar",
+            confirmLabel = s.saveWord,
             onConfirm = { name ->
                 onRenamePlaylist(pl.id, name)
                 playlistRenameTarget = null
@@ -818,7 +823,7 @@ private fun KuroMusicPageHeader(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.CloudDownload,
-                        contentDescription = "Cola de descargas",
+                        contentDescription = kuroTr("Cola de descargas", "Download queue"),
                         tint = if (activeDownloadsCount > 0) KuroMusicAccentRed else colors.onBackground,
                         modifier = Modifier.size(18.dp)
                     )
@@ -863,6 +868,7 @@ private fun KuroMusicHomeTab(
     onAccountClick: () -> Unit = {},
     onOpenUrlDownloader: () -> Unit = {}
 ) {
+    val s = LocalKuroStrings.current
     val offlineShowcase = remember(localTracks) {
         localTracks.sortedByDescending { maxOf(it.lastPlayedAt, it.addedAt) }.take(9)
     }
@@ -873,7 +879,7 @@ private fun KuroMusicHomeTab(
     ) {
         item {
             KuroMusicPageHeader(
-                title = "Escuchar",
+                title = s.t("Escuchar", "Listen Now"),
                 colors = colors,
                 activeDownloadsCount = activeDownloadsCount,
                 onOpenDownloads = onOpenDownloads,
@@ -886,7 +892,7 @@ private fun KuroMusicHomeTab(
                             onClick = onOpenUrlDownloader,
                             modifier = Modifier.size(34.dp).testTag("music_home_download_btn")
                         ) {
-                            Icon(Icons.Rounded.Download, "Descargar multimedia", tint = colors.accent, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Download, s.t("Descargar multimedia", "Download media"), tint = colors.accent, modifier = Modifier.size(20.dp))
                         }
                         IconButton(
                             onClick = onAccountClick,
@@ -895,7 +901,7 @@ private fun KuroMusicHomeTab(
                             if (ytmSession.isSignedIn && ytmSession.avatarUrl.isNotBlank()) {
                                 AsyncImage(
                                     model = ytmSession.avatarUrl,
-                                    contentDescription = ytmSession.accountName.ifBlank { "Cuenta YT Music" },
+                                    contentDescription = ytmSession.accountName.ifBlank { s.t("Cuenta YT Music", "YT Music account") },
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .size(26.dp)
@@ -905,14 +911,14 @@ private fun KuroMusicHomeTab(
                             } else {
                                 Icon(
                                     imageVector = Icons.Rounded.AccountCircle,
-                                    contentDescription = if (ytmSession.isSignedIn) "Cuenta YT Music" else "Iniciar sesión YT Music",
+                                    contentDescription = if (ytmSession.isSignedIn) s.t("Cuenta YT Music", "YT Music account") else s.t("Iniciar sesión YT Music", "Sign in to YT Music"),
                                     tint = if (ytmSession.isSignedIn) KuroMusicAccentRed else colors.onSurfaceVariant,
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
                         }
                         IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Rounded.Refresh, "Actualizar", tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Refresh, s.t("Actualizar", "Refresh"), tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -960,7 +966,7 @@ private fun KuroMusicHomeTab(
                 ) {
                     CircularProgressIndicator(color = KuroMusicAccentRed, modifier = Modifier.size(32.dp))
                     Spacer(Modifier.height(10.dp))
-                    Text("Cargando inicio Kuro Music…", fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    Text(s.t("Cargando inicio Kuro Music…", "Loading Kuro Music home…"), fontSize = 13.sp, color = colors.onSurfaceVariant)
                 }
             }
         } else if (!error.isNullOrBlank() && homeFeed.shelves.isEmpty()) {
@@ -981,7 +987,7 @@ private fun KuroMusicHomeTab(
                         Button(
                             onClick = onRefresh,
                             colors = ButtonDefaults.buttonColors(containerColor = KuroMusicAccentRed)
-                        ) { Text("Reintentar") }
+                        ) { Text(s.retryWord) }
                     }
                 }
             }
@@ -1015,13 +1021,13 @@ private fun KuroMusicHomeTab(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Descargar por enlace",
+                            text = s.t("Descargar por enlace", "Download from link"),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = colors.onBackground
                         )
                         Text(
-                            text = "Pega enlaces de música, playlists o vídeos (YouTube, Spotify, TikTok…)",
+                            text = s.t("Pega enlaces de música, playlists o vídeos (YouTube, Spotify, TikTok…)", "Paste links for music, playlists, or videos (YouTube, Spotify, TikTok…)"),
                             fontSize = 12.sp,
                             color = colors.onSurfaceVariant,
                             maxLines = 2,
@@ -1035,7 +1041,7 @@ private fun KuroMusicHomeTab(
                             .padding(horizontal = 11.dp, vertical = 7.dp)
                     ) {
                         Text(
-                            text = "Pegar URL",
+                            text = s.t("Pegar URL", "Paste URL"),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimary
@@ -1049,7 +1055,7 @@ private fun KuroMusicHomeTab(
         if (offlineShowcase.isNotEmpty()) {
             item {
                 Text(
-                    text = "Tu música offline",
+                    text = s.t("Tu música offline", "Your offline music"),
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     color = colors.onBackground,
@@ -1132,7 +1138,7 @@ private fun KuroMusicHomeTab(
                             CircularProgressIndicator(color = KuroMusicAccentRed, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
                         }
-                        Text("Cargar más mezclas", color = colors.onBackground)
+                        Text(s.t("Cargar más mezclas", "Load more mixes"), color = colors.onBackground)
                     }
                 }
             }
@@ -1221,16 +1227,16 @@ private fun KuroMusicQuickPicksShelf(
                                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                     if (item.isSong) {
                                         DropdownMenuItem(
-                                            text = { Text("Reproducir siguiente") },
+                                            text = { Text(kuroTr("Reproducir siguiente", "Play next")) },
                                             onClick = { menuOpen = false; onAddNext(item) }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text("Añadir a la cola") },
+                                            text = { Text(kuroTr("Añadir a la cola", "Add to queue")) },
                                             onClick = { menuOpen = false; onAddEnd(item) }
                                         )
                                     }
                                     DropdownMenuItem(
-                                        text = { Text("Descargar offline") },
+                                        text = { Text(kuroTr("Descargar offline", "Download offline")) },
                                         leadingIcon = { Icon(Icons.Rounded.Download, null) },
                                         onClick = { menuOpen = false; onDownloadItem(item) }
                                     )
@@ -1325,6 +1331,7 @@ private fun KuroMusicExploreTab(
     onSelectMood: (KuroMusicMoodGenre) -> Unit
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val s = LocalKuroStrings.current
         val columns = if (maxWidth >= 600.dp) 3 else 2
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -1332,13 +1339,13 @@ private fun KuroMusicExploreTab(
         ) {
             item {
                 KuroMusicPageHeader(
-                    title = "Explorar",
+                    title = s.t("Explorar", "Explore"),
                     colors = colors,
                     activeDownloadsCount = activeDownloadsCount,
                     onOpenDownloads = onOpenDownloads,
                     extraAction = {
                         IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Rounded.Refresh, "Actualizar", tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.Refresh, s.t("Actualizar", "Refresh"), tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
                         }
                     }
                 )
@@ -1354,7 +1361,7 @@ private fun KuroMusicExploreTab(
                     ) {
                         CircularProgressIndicator(color = KuroMusicAccentRed, modifier = Modifier.size(32.dp))
                         Spacer(Modifier.height(10.dp))
-                        Text("Cargando géneros y ambientes…", fontSize = 13.sp, color = colors.onSurfaceVariant)
+                        Text(s.t("Cargando géneros y ambientes…", "Loading genres & moods…"), fontSize = 13.sp, color = colors.onSurfaceVariant)
                     }
                 }
             } else if (!error.isNullOrBlank() && sections.isEmpty()) {
@@ -1370,7 +1377,7 @@ private fun KuroMusicExploreTab(
                         Button(
                             onClick = onRefresh,
                             colors = ButtonDefaults.buttonColors(containerColor = KuroMusicAccentRed)
-                        ) { Text("Reintentar") }
+                        ) { Text(s.retryWord) }
                     }
                 }
             }
@@ -1506,7 +1513,7 @@ private fun KuroMusicMoodDetailOverlay(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Atrás", tint = KuroMusicAccentRed)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, kuroTr("Atrás", "Back"), tint = KuroMusicAccentRed)
                 }
                 Text(
                     text = mood.title,
@@ -1569,6 +1576,7 @@ private fun KuroMusicSearchTab(
     onAddNext: (MusicSearchResult) -> Unit,
     onAddEnd: (MusicSearchResult) -> Unit
 ) {
+    val s = LocalKuroStrings.current
     val filters = KuroMusicSearchFilter.entries
     Column(
         modifier = Modifier
@@ -1576,7 +1584,7 @@ private fun KuroMusicSearchTab(
             .padding(bottom = 0.dp)
     ) {
         KuroMusicPageHeader(
-            title = "Buscar",
+            title = s.t("Buscar", "Search"),
             colors = colors,
             activeDownloadsCount = activeDownloadsCount,
             onOpenDownloads = onOpenDownloads
@@ -1597,7 +1605,7 @@ private fun KuroMusicSearchTab(
             Box(modifier = Modifier.weight(1f)) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "Artistas, canciones, letras o enlace YouTube…",
+                        text = s.t("Artistas, canciones, letras o enlace YouTube…", "Artists, songs, lyrics, or YouTube link…"),
                         color = colors.onSurfaceVariant,
                         fontSize = 14.sp,
                         maxLines = 1,
@@ -1617,7 +1625,7 @@ private fun KuroMusicSearchTab(
             }
             if (query.isNotEmpty()) {
                 IconButton(onClick = onClear, modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Rounded.Close, "Limpiar", tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Close, s.clearLabel, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -1626,7 +1634,7 @@ private fun KuroMusicSearchTab(
 
         // Kuro Music PillSegmentedControl for Search Filters
         KuroMusicPillSegmentedControl(
-            options = filters.map { it.labelEs },
+            options = filters.map { it.localizedLabel(s) },
             selectedIndex = filters.indexOf(selectedFilter).coerceAtLeast(0),
             onSelect = { idx -> onSelectFilter(filters[idx]) },
             colors = colors,
@@ -1660,9 +1668,9 @@ private fun KuroMusicSearchTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Búsquedas recientes", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = colors.onBackground)
+                            Text(s.t("Búsquedas recientes", "Recent searches"), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = colors.onBackground)
                             TextButton(onClick = onClearHistory) {
-                                Text("Limpiar", color = KuroMusicAccentRed, fontSize = 13.sp)
+                                Text(s.clearLabel, color = KuroMusicAccentRed, fontSize = 13.sp)
                             }
                         }
                     }
@@ -1691,7 +1699,7 @@ private fun KuroMusicSearchTab(
                         ) {
                             Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant.copy(alpha = 0.45f), modifier = Modifier.size(46.dp))
                             Spacer(Modifier.height(8.dp))
-                            Text("Busca música para reproducir o descargar", color = colors.onSurfaceVariant, fontSize = 14.sp)
+                            Text(s.t("Busca música para reproducir o descargar", "Search music to stream or download"), color = colors.onSurfaceVariant, fontSize = 14.sp)
                         }
                     }
                 }
@@ -1716,7 +1724,7 @@ private fun KuroMusicSearchTab(
                 // Top Result Card (Kuro Music style)
                 if (topResult != null) {
                     item {
-                        Text("Mejor resultado", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = colors.onBackground)
+                        Text(s.t("Mejor resultado", "Top result"), fontWeight = FontWeight.Bold, fontSize = 17.sp, color = colors.onBackground)
                         Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier
@@ -1823,10 +1831,10 @@ private fun KuroMusicSearchTab(
                                 text = buildString {
                                     append(
                                         when (item.type) {
-                                            MusicSearchResultType.ALBUM -> "Álbum"
+                                            MusicSearchResultType.ALBUM -> s.t("Álbum", "Album")
                                             MusicSearchResultType.PLAYLIST -> "Playlist"
-                                            MusicSearchResultType.ARTIST -> "Artista"
-                                            MusicSearchResultType.TRACK -> "Canción"
+                                            MusicSearchResultType.ARTIST -> s.t("Artista", "Artist")
+                                            MusicSearchResultType.TRACK -> s.t("Canción", "Song")
                                         }
                                     )
                                     if (item.artist.isNotBlank()) append(" · ${item.artist}")
@@ -1842,7 +1850,7 @@ private fun KuroMusicSearchTab(
                         if (alreadyDownloaded) {
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "Descargada",
+                                contentDescription = s.t("Descargada", "Downloaded"),
                                 tint = KuroMusicAccentRed,
                                 modifier = Modifier.padding(horizontal = 6.dp).size(20.dp)
                             )
@@ -1857,7 +1865,7 @@ private fun KuroMusicSearchTab(
                                 onClick = { onDownloadResult(item) },
                                 modifier = Modifier.size(34.dp)
                             ) {
-                                Icon(Icons.Rounded.Download, "Descargar", tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Rounded.Download, s.t("Descargar", "Download"), tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp))
                             }
                         }
 
@@ -1868,15 +1876,15 @@ private fun KuroMusicSearchTab(
                                 }
                                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                     DropdownMenuItem(
-                                        text = { Text("Reproducir siguiente") },
+                                        text = { Text(s.t("Reproducir siguiente", "Play next")) },
                                         onClick = { menuOpen = false; onAddNext(item) }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Añadir a la cola") },
+                                        text = { Text(s.t("Añadir a la cola", "Add to queue")) },
                                         onClick = { menuOpen = false; onAddEnd(item) }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Descargar offline") },
+                                        text = { Text(s.t("Descargar offline", "Download offline")) },
                                         onClick = { menuOpen = false; onDownloadResult(item) }
                                     )
                                 }
@@ -1934,6 +1942,7 @@ private fun KuroMusicLibraryTab(
     onRefreshYtmLibrary: () -> Unit = {},
     onOpenBrowseItem: (String, String) -> Unit = { _, _ -> }
 ) {
+    val s = LocalKuroStrings.current
     val context = LocalContext.current
     val favTracks = remember(tracks) { tracks.filter { it.isFavorite } }
     val audioPicker = rememberLauncherForActivityResult(
@@ -1952,7 +1961,7 @@ private fun KuroMusicLibraryTab(
             val plTracks = remember(pl.trackIds, trackMap) { pl.trackIds.mapNotNull { trackMap[it] } }
             LibraryTrackCollectionScreen(
                 title = pl.name,
-                subtitle = "${plTracks.size} pistas",
+                subtitle = s.t("${plTracks.size} pistas", "${plTracks.size} tracks"),
                 tracks = plTracks,
                 lyricsTrackIds = lyricsTrackIds,
                 colors = colors,
@@ -1964,15 +1973,15 @@ private fun KuroMusicLibraryTab(
                 onToggleFavorite = onToggleFavorite,
                 onEditTrack = onEditTrack,
                 onDeleteTrack = { trId -> onRemoveTrackFromPlaylist(pl.id, trId) },
-                deleteLabel = "Quitar de playlist",
+                deleteLabel = s.t("Quitar de playlist", "Remove from playlist"),
                 onAddToPlaylist = onAddToPlaylistRequest,
                 onOpenLyrics = onOpenLyrics,
                 headerExtraAction = {
                     IconButton(onClick = { onRenamePlaylistRequest(pl) }) {
-                        Icon(Icons.Rounded.Edit, "Renombrar", tint = KuroMusicAccentRed)
+                        Icon(Icons.Rounded.Edit, s.t("Renombrar", "Rename"), tint = KuroMusicAccentRed)
                     }
                     IconButton(onClick = { onDeletePlaylist(pl.id); onSelectPlaylistId(null) }) {
-                        Icon(Icons.Rounded.Delete, "Eliminar playlist", tint = KuroMusicAccentRed)
+                        Icon(Icons.Rounded.Delete, s.t("Eliminar playlist", "Delete playlist"), tint = KuroMusicAccentRed)
                     }
                 }
             )
@@ -1987,7 +1996,7 @@ private fun KuroMusicLibraryTab(
         }
         LibraryTrackCollectionScreen(
             title = artistName,
-            subtitle = "${artistTracks.size} canciones en el dispositivo",
+            subtitle = s.t("${artistTracks.size} canciones en el dispositivo", "${artistTracks.size} songs on device"),
             tracks = artistTracks,
             lyricsTrackIds = lyricsTrackIds,
             colors = colors,
@@ -1999,7 +2008,7 @@ private fun KuroMusicLibraryTab(
             onToggleFavorite = onToggleFavorite,
             onEditTrack = onEditTrack,
             onDeleteTrack = onDeleteTrack,
-            deleteLabel = "Eliminar del dispositivo",
+            deleteLabel = s.t("Eliminar del dispositivo", "Delete from device"),
             onAddToPlaylist = onAddToPlaylistRequest,
             onOpenLyrics = onOpenLyrics
         )
@@ -2016,7 +2025,7 @@ private fun KuroMusicLibraryTab(
         }
         LibraryTrackCollectionScreen(
             title = albTitle,
-            subtitle = "$albArtist · ${albumTracks.size} pistas",
+            subtitle = s.t("$albArtist · ${albumTracks.size} pistas", "$albArtist · ${albumTracks.size} tracks"),
             tracks = albumTracks,
             lyricsTrackIds = lyricsTrackIds,
             colors = colors,
@@ -2028,7 +2037,7 @@ private fun KuroMusicLibraryTab(
             onToggleFavorite = onToggleFavorite,
             onEditTrack = onEditTrack,
             onDeleteTrack = onDeleteTrack,
-            deleteLabel = "Eliminar del dispositivo",
+            deleteLabel = s.t("Eliminar del dispositivo", "Delete from device"),
             onAddToPlaylist = onAddToPlaylistRequest,
             onOpenLyrics = onOpenLyrics
         )
@@ -2038,8 +2047,8 @@ private fun KuroMusicLibraryTab(
     when (drillDown) {
         LibraryDrillDown.SONGS -> {
             LibraryTrackCollectionScreen(
-                title = "Descargas offline",
-                subtitle = "${tracks.size} canciones · ${Formatter.formatShortFileSize(context, totalMusicBytes)}",
+                title = s.t("Descargas offline", "Offline downloads"),
+                subtitle = s.t("${tracks.size} canciones · ${Formatter.formatShortFileSize(context, totalMusicBytes)}", "${tracks.size} songs · ${Formatter.formatShortFileSize(context, totalMusicBytes)}"),
                 tracks = tracks,
                 lyricsTrackIds = lyricsTrackIds,
                 colors = colors,
@@ -2051,7 +2060,7 @@ private fun KuroMusicLibraryTab(
                 onToggleFavorite = onToggleFavorite,
                 onEditTrack = onEditTrack,
                 onDeleteTrack = onDeleteTrack,
-                deleteLabel = "Eliminar del dispositivo",
+                deleteLabel = s.t("Eliminar del dispositivo", "Delete from device"),
                 onAddToPlaylist = onAddToPlaylistRequest,
                 onOpenLyrics = onOpenLyrics
             )
@@ -2060,8 +2069,8 @@ private fun KuroMusicLibraryTab(
 
         LibraryDrillDown.FAVORITES -> {
             LibraryTrackCollectionScreen(
-                title = "Favoritas",
-                subtitle = "${favTracks.size} canciones marcadas",
+                title = s.t("Favoritas", "Favorites"),
+                subtitle = s.t("${favTracks.size} canciones marcadas", "${favTracks.size} starred songs"),
                 tracks = favTracks,
                 lyricsTrackIds = lyricsTrackIds,
                 colors = colors,
@@ -2073,7 +2082,7 @@ private fun KuroMusicLibraryTab(
                 onToggleFavorite = onToggleFavorite,
                 onEditTrack = onEditTrack,
                 onDeleteTrack = onDeleteTrack,
-                deleteLabel = "Eliminar del dispositivo",
+                deleteLabel = s.t("Eliminar del dispositivo", "Delete from device"),
                 onAddToPlaylist = onAddToPlaylistRequest,
                 onOpenLyrics = onOpenLyrics
             )
@@ -2082,7 +2091,7 @@ private fun KuroMusicLibraryTab(
 
         LibraryDrillDown.ARTISTS -> {
             Column(modifier = Modifier.fillMaxSize()) {
-                LibrarySubHeader("Artistas", colors, onBack = { onChangeDrillDown(LibraryDrillDown.ROOT) })
+                LibrarySubHeader(s.t("Artistas", "Artists"), colors, onBack = { onChangeDrillDown(LibraryDrillDown.ROOT) })
                 LazyColumn(contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = bottomPad)) {
                     items(artists) { art ->
                         Row(
@@ -2096,7 +2105,7 @@ private fun KuroMusicLibraryTab(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(art.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = colors.onBackground)
-                                Text("${art.trackCount} canciones · ${art.albumCount} álbumes", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                                Text(s.t("${art.trackCount} canciones · ${art.albumCount} álbumes", "${art.trackCount} songs · ${art.albumCount} albums"), fontSize = 12.sp, color = colors.onSurfaceVariant)
                             }
                             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = colors.onSurfaceVariant)
                         }
@@ -2109,7 +2118,7 @@ private fun KuroMusicLibraryTab(
 
         LibraryDrillDown.ALBUMS -> {
             Column(modifier = Modifier.fillMaxSize()) {
-                LibrarySubHeader("Álbumes", colors, onBack = { onChangeDrillDown(LibraryDrillDown.ROOT) })
+                LibrarySubHeader(s.t("Álbumes", "Albums"), colors, onBack = { onChangeDrillDown(LibraryDrillDown.ROOT) })
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = bottomPad),
@@ -2144,7 +2153,7 @@ private fun KuroMusicLibraryTab(
                     onBack = { onChangeDrillDown(LibraryDrillDown.ROOT) },
                     extraAction = {
                         IconButton(onClick = onCreatePlaylistRequest) {
-                            Icon(Icons.Rounded.Add, "Crear", tint = KuroMusicAccentRed)
+                            Icon(Icons.Rounded.Add, s.createWord, tint = KuroMusicAccentRed)
                         }
                     }
                 )
@@ -2163,7 +2172,7 @@ private fun KuroMusicLibraryTab(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(pl.name, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = colors.onBackground)
-                                Text("${pl.trackIds.size} canciones", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                                Text(s.t("${pl.trackIds.size} canciones", "${pl.trackIds.size} songs"), fontSize = 12.sp, color = colors.onSurfaceVariant)
                             }
                             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = colors.onSurfaceVariant)
                         }
@@ -2187,13 +2196,13 @@ private fun KuroMusicLibraryTab(
     ) {
         item {
             KuroMusicPageHeader(
-                title = "Biblioteca",
+                title = s.libraryWord,
                 colors = colors,
                 activeDownloadsCount = activeDownloadsCount,
                 onOpenDownloads = onOpenDownloads,
                 extraAction = {
                     IconButton(onClick = onCreatePlaylistRequest, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.Add, "Nueva playlist", tint = KuroMusicAccentRed, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Rounded.Add, s.t("Nueva playlist", "New playlist"), tint = KuroMusicAccentRed, modifier = Modifier.size(22.dp))
                     }
                 }
             )
@@ -2238,14 +2247,14 @@ private fun KuroMusicLibraryTab(
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = if (totalPlays > 0) "$totalPlays reproducciones registradas" else "Tu resumen musical offline",
+                            text = if (totalPlays > 0) s.t("$totalPlays reproducciones registradas", "$totalPlays plays recorded") else s.t("Tu resumen musical offline", "Your offline music recap"),
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "${tracks.size} canciones · ${Formatter.formatShortFileSize(context, totalMusicBytes)}",
+                            text = s.t("${tracks.size} canciones · ${Formatter.formatShortFileSize(context, totalMusicBytes)}", "${tracks.size} songs · ${Formatter.formatShortFileSize(context, totalMusicBytes)}"),
                             fontSize = 12.sp,
                             color = Color.White.copy(alpha = 0.78f)
                         )
@@ -2294,13 +2303,13 @@ private fun KuroMusicLibraryTab(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Conectar YouTube Music",
+                                text = s.t("Conectar YouTube Music", "Connect YouTube Music"),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.onBackground
                             )
                             Text(
-                                text = "Sincroniza tus Me Gusta, playlists, álbumes e historial",
+                                text = s.t("Sincroniza tus Me Gusta, playlists, álbumes e historial", "Sync your likes, playlists, albums, and history"),
                                 fontSize = 12.sp,
                                 color = colors.onSurfaceVariant,
                                 maxLines = 2
@@ -2313,7 +2322,7 @@ private fun KuroMusicLibraryTab(
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
                             Text(
-                                text = "Entrar",
+                                text = s.t("Entrar", "Sign in"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
@@ -2350,14 +2359,14 @@ private fun KuroMusicLibraryTab(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = ytmSession.accountName.ifBlank { "Cuenta YouTube Music" },
+                                    text = ytmSession.accountName.ifBlank { s.t("Cuenta YouTube Music", "YouTube Music Account") },
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = colors.onBackground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val sub = ytmSession.accountHandle.ifBlank { ytmSession.accountEmail }.ifBlank { "Sesión activa en YouTube Music" }
+                                val sub = ytmSession.accountHandle.ifBlank { ytmSession.accountEmail }.ifBlank { s.t("Sesión activa en YouTube Music", "Signed in to YouTube Music") }
                                 Text(
                                     text = sub,
                                     fontSize = 12.sp,
@@ -2370,7 +2379,7 @@ private fun KuroMusicLibraryTab(
                                 if (ytmLibrary.isLoading) {
                                     CircularProgressIndicator(color = KuroMusicAccentRed, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                                 } else {
-                                    Icon(Icons.Rounded.Sync, "Sincronizar", tint = KuroMusicAccentRed, modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Rounded.Sync, s.t("Sincronizar", "Sync"), tint = KuroMusicAccentRed, modifier = Modifier.size(20.dp))
                                 }
                             }
                         }
@@ -2381,7 +2390,7 @@ private fun KuroMusicLibraryTab(
                                 .clickable {
                                     onOpenBrowseItem(
                                         ytmLibrary.likedPlaylistBrowseId.ifBlank { "VLLM" },
-                                        "Tus Me Gusta"
+                                        s.t("Tus Me Gusta", "Your Likes")
                                     )
                                 }
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
@@ -2389,7 +2398,7 @@ private fun KuroMusicLibraryTab(
                         ) {
                             Icon(Icons.Rounded.Favorite, null, tint = KuroMusicAccentRed, modifier = Modifier.size(19.dp))
                             Spacer(Modifier.width(12.dp))
-                            Text("Tus Me Gusta (YT Music)", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.onBackground, modifier = Modifier.weight(1f))
+                            Text(s.t("Tus Me Gusta (YT Music)", "Liked Songs (YT Music)"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.onBackground, modifier = Modifier.weight(1f))
                             if (ytmLibrary.likedSongsCountHint.isNotBlank()) {
                                 Text(ytmLibrary.likedSongsCountHint, fontSize = 12.sp, color = colors.onSurfaceVariant)
                                 Spacer(Modifier.width(4.dp))
@@ -2400,15 +2409,15 @@ private fun KuroMusicLibraryTab(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onOpenBrowseItem("FEmusic_history", "Historial YT Music") }
+                                .clickable { onOpenBrowseItem("FEmusic_history", s.t("Historial YT Music", "YT Music History")) }
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.Rounded.History, null, tint = KuroMusicAccentRed, modifier = Modifier.size(19.dp))
                             Spacer(Modifier.width(12.dp))
-                            Text("Historial de YouTube Music", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.onBackground, modifier = Modifier.weight(1f))
+                            Text(s.t("Historial de YouTube Music", "YouTube Music History"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.onBackground, modifier = Modifier.weight(1f))
                             if (ytmLibrary.historyTracks.isNotEmpty()) {
-                                Text("${ytmLibrary.historyTracks.size} pistas", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                                Text(s.t("${ytmLibrary.historyTracks.size} pistas", "${ytmLibrary.historyTracks.size} tracks"), fontSize = 12.sp, color = colors.onSurfaceVariant)
                                 Spacer(Modifier.width(4.dp))
                             }
                             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
@@ -2429,13 +2438,13 @@ private fun KuroMusicLibraryTab(
 
         // Apple Music / Kuro Music Link Rows
         val links = listOf(
-            Triple("Descargas", "${tracks.size} pistas offline", Icons.Rounded.Download) to { onChangeDrillDown(LibraryDrillDown.SONGS) },
-            Triple("Favoritas", "${favTracks.size} canciones", Icons.Rounded.Favorite) to { onChangeDrillDown(LibraryDrillDown.FAVORITES) },
-            Triple("Playlists", "${playlists.size} listas", Icons.Rounded.PlaylistPlay) to { onChangeDrillDown(LibraryDrillDown.PLAYLISTS) },
-            Triple("Artistas", "${artists.size} artistas", Icons.Rounded.Person) to { onChangeDrillDown(LibraryDrillDown.ARTISTS) },
-            Triple("Álbumes", "${albums.size} álbumes", Icons.Rounded.Album) to { onChangeDrillDown(LibraryDrillDown.ALBUMS) },
-            Triple("Importar música local", "MP3, M4A, FLAC, OGG", Icons.Rounded.Add) to { audioPicker.launch(arrayOf("audio/*")) },
-            Triple("Gestor de descargas", if (activeDownloadsCount > 0) "$activeDownloadsCount en progreso" else "Ver cola", Icons.Rounded.CloudDownload) to onOpenDownloads
+            Triple(s.t("Descargas", "Downloads"), s.t("${tracks.size} pistas offline", "${tracks.size} offline tracks"), Icons.Rounded.Download) to { onChangeDrillDown(LibraryDrillDown.SONGS) },
+            Triple(s.t("Favoritas", "Favorites"), s.t("${favTracks.size} canciones", "${favTracks.size} songs"), Icons.Rounded.Favorite) to { onChangeDrillDown(LibraryDrillDown.FAVORITES) },
+            Triple("Playlists", s.t("${playlists.size} listas", "${playlists.size} lists"), Icons.Rounded.PlaylistPlay) to { onChangeDrillDown(LibraryDrillDown.PLAYLISTS) },
+            Triple(s.t("Artistas", "Artists"), s.t("${artists.size} artistas", "${artists.size} artists"), Icons.Rounded.Person) to { onChangeDrillDown(LibraryDrillDown.ARTISTS) },
+            Triple(s.t("Álbumes", "Albums"), s.t("${albums.size} álbumes", "${albums.size} albums"), Icons.Rounded.Album) to { onChangeDrillDown(LibraryDrillDown.ALBUMS) },
+            Triple(s.t("Importar música local", "Import local music"), "MP3, M4A, FLAC, OGG", Icons.Rounded.Add) to { audioPicker.launch(arrayOf("audio/*")) },
+            Triple(s.t("Gestor de descargas", "Download manager"), if (activeDownloadsCount > 0) s.t("$activeDownloadsCount en progreso", "$activeDownloadsCount in progress") else s.t("Ver cola", "View queue"), Icons.Rounded.CloudDownload) to onOpenDownloads
         )
 
         items(links) { (meta, onClick) ->
@@ -2492,7 +2501,7 @@ private fun KuroMusicLibraryTab(
                             Icon(Icons.Rounded.Add, null, tint = KuroMusicAccentRed, modifier = Modifier.size(36.dp))
                         }
                         Spacer(Modifier.height(6.dp))
-                        Text("Nueva playlist", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = KuroMusicAccentRed)
+                        Text(s.t("Nueva playlist", "New playlist"), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = KuroMusicAccentRed)
                     }
                 }
                 items(playlists) { pl ->
@@ -2506,7 +2515,7 @@ private fun KuroMusicLibraryTab(
                         MusicCoverThumbnail(cover, Modifier.size(136.dp), cornerRadius = 12.dp)
                         Spacer(Modifier.height(6.dp))
                         Text(pl.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${pl.trackIds.size} pistas", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                        Text(s.t("${pl.trackIds.size} pistas", "${pl.trackIds.size} tracks"), fontSize = 12.sp, color = colors.onSurfaceVariant)
                     }
                 }
             }
@@ -2518,8 +2527,8 @@ private fun KuroMusicLibraryTab(
                 Spacer(Modifier.height(16.dp))
                 KuroMusicCarouselShelf(
                     shelf = KuroMusicHomeShelf(
-                        title = "Playlists de YouTube Music",
-                        subtitle = "TU BIBLIOTECA EN LA NUBE",
+                        title = s.t("Playlists de YouTube Music", "YouTube Music Playlists"),
+                        subtitle = s.t("TU BIBLIOTECA EN LA NUBE", "YOUR CLOUD LIBRARY"),
                         items = ytmLibrary.playlists
                     ),
                     colors = colors,
@@ -2536,7 +2545,7 @@ private fun KuroMusicLibraryTab(
                 Spacer(Modifier.height(16.dp))
                 KuroMusicCarouselShelf(
                     shelf = KuroMusicHomeShelf(
-                        title = "Álbumes guardados en YT Music",
+                        title = s.t("Álbumes guardados en YT Music", "Saved Albums on YT Music"),
                         items = ytmLibrary.albums
                     ),
                     colors = colors,
@@ -2553,7 +2562,7 @@ private fun KuroMusicLibraryTab(
                 Spacer(Modifier.height(16.dp))
                 KuroMusicCarouselShelf(
                     shelf = KuroMusicHomeShelf(
-                        title = "Artistas seguidos en YT Music",
+                        title = s.t("Artistas seguidos en YT Music", "Followed Artists on YT Music"),
                         items = ytmLibrary.artists
                     ),
                     colors = colors,
@@ -2575,9 +2584,9 @@ private fun KuroMusicLibraryTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Añadidas recientemente", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = colors.onBackground)
+                    Text(s.t("Añadidas recientemente", "Recently added"), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = colors.onBackground)
                     TextButton(onClick = { onPlayTracks(tracks, 0, true) }) {
-                        Text("Aleatorio", color = KuroMusicAccentRed, fontWeight = FontWeight.SemiBold)
+                        Text(s.t("Aleatorio", "Shuffle"), color = KuroMusicAccentRed, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -2630,7 +2639,7 @@ private fun LibrarySubHeader(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Volver", tint = KuroMusicAccentRed)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, kuroTr("Volver", "Back"), tint = KuroMusicAccentRed)
             }
             Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = colors.onBackground)
         }
@@ -2658,6 +2667,7 @@ private fun LibraryTrackCollectionScreen(
     onOpenLyrics: (MusicTrack) -> Unit,
     headerExtraAction: (@Composable () -> Unit)? = null
 ) {
+    val s = LocalKuroStrings.current
     Column(modifier = Modifier.fillMaxSize()) {
         LibrarySubHeader(title, colors, onBack, headerExtraAction)
         Text(
@@ -2680,7 +2690,7 @@ private fun LibraryTrackCollectionScreen(
                 ) {
                     Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Reproducir", fontWeight = FontWeight.SemiBold)
+                    Text(s.t("Reproducir", "Play"), fontWeight = FontWeight.SemiBold)
                 }
                 Button(
                     onClick = { onPlay(0, true) },
@@ -2690,7 +2700,7 @@ private fun LibraryTrackCollectionScreen(
                 ) {
                     Icon(Icons.Rounded.Shuffle, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Aleatorio", fontWeight = FontWeight.SemiBold)
+                    Text(s.t("Aleatorio", "Shuffle"), fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -2739,11 +2749,11 @@ private fun LibraryTrackCollectionScreen(
                             Icon(Icons.Rounded.MoreVert, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(text = { Text("Reproducir siguiente") }, onClick = { menuOpen = false; onAddNext(track) })
-                            DropdownMenuItem(text = { Text("Añadir a la cola") }, onClick = { menuOpen = false; onAddEnd(track) })
-                            DropdownMenuItem(text = { Text("Añadir a playlist") }, onClick = { menuOpen = false; onAddToPlaylist(track) })
-                            DropdownMenuItem(text = { Text("Ver / editar letra") }, onClick = { menuOpen = false; onOpenLyrics(track) })
-                            DropdownMenuItem(text = { Text("Editar metadatos") }, onClick = { menuOpen = false; onEditTrack(track) })
+                            DropdownMenuItem(text = { Text(s.t("Reproducir siguiente", "Play next")) }, onClick = { menuOpen = false; onAddNext(track) })
+                            DropdownMenuItem(text = { Text(s.t("Añadir a la cola", "Add to queue")) }, onClick = { menuOpen = false; onAddEnd(track) })
+                            DropdownMenuItem(text = { Text(s.t("Añadir a playlist", "Add to playlist")) }, onClick = { menuOpen = false; onAddToPlaylist(track) })
+                            DropdownMenuItem(text = { Text(s.t("Ver / editar letra", "View / edit lyrics")) }, onClick = { menuOpen = false; onOpenLyrics(track) })
+                            DropdownMenuItem(text = { Text(s.t("Editar metadatos", "Edit metadata")) }, onClick = { menuOpen = false; onEditTrack(track) })
                             DropdownMenuItem(text = { Text(deleteLabel, color = KuroMusicAccentRed) }, onClick = { menuOpen = false; onDeleteTrack(track.id) })
                         }
                     }
@@ -2776,6 +2786,7 @@ private fun KuroMusicDetailOverlay(
     onAddEnd: (MusicTrack) -> Unit,
     onOpenBrowseItem: (String, String) -> Unit
 ) {
+    val s = LocalKuroStrings.current
     val palette = rememberKuroMusicDetailPalette(
         coverPath = null,
         thumbnailUrl = detail?.thumbnailUrl,
@@ -2802,7 +2813,7 @@ private fun KuroMusicDetailOverlay(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Atrás", tint = KuroMusicAccentRed)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, s.backWord, tint = KuroMusicAccentRed)
                 }
             }
         }
@@ -2825,7 +2836,7 @@ private fun KuroMusicDetailOverlay(
                     Text(error, color = colors.onBackground)
                     Spacer(Modifier.height(10.dp))
                     Button(onClick = onBack, colors = ButtonDefaults.buttonColors(containerColor = KuroMusicAccentRed)) {
-                        Text("Volver")
+                        Text(s.backWord)
                     }
                 }
             }
@@ -2909,7 +2920,7 @@ private fun KuroMusicDetailOverlay(
                             ) {
                                 Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Reproducir", fontWeight = FontWeight.SemiBold)
+                                Text(s.t("Reproducir", "Play"), fontWeight = FontWeight.SemiBold)
                             }
                             Button(
                                 onClick = { onShuffleAll(asTracks) },
@@ -2922,7 +2933,7 @@ private fun KuroMusicDetailOverlay(
                             ) {
                                 Icon(Icons.Rounded.Shuffle, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Aleatorio", fontWeight = FontWeight.SemiBold)
+                                Text(s.t("Aleatorio", "Shuffle"), fontWeight = FontWeight.SemiBold)
                             }
                         }
 
@@ -2935,7 +2946,7 @@ private fun KuroMusicDetailOverlay(
                         ) {
                             Icon(Icons.Rounded.CloudDownload, null, tint = KuroMusicAccentRed, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Descargar todo offline (${detail.tracks.size})", color = KuroMusicAccentRed, fontWeight = FontWeight.SemiBold)
+                            Text(s.t("Descargar todo offline (${detail.tracks.size})", "Download all offline (${detail.tracks.size})"), color = KuroMusicAccentRed, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     Spacer(Modifier.height(14.dp))
@@ -3020,8 +3031,8 @@ private fun KuroMusicDetailOverlay(
                             Icon(Icons.Rounded.MoreHoriz, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
                         DropdownMenu(expanded = m, onDismissRequest = { m = false }) {
-                            DropdownMenuItem(text = { Text("Reproducir siguiente") }, onClick = { m = false; onAddNext(trackObj) })
-                            DropdownMenuItem(text = { Text("Añadir a la cola") }, onClick = { m = false; onAddEnd(trackObj) })
+                            DropdownMenuItem(text = { Text(s.t("Reproducir siguiente", "Play next")) }, onClick = { m = false; onAddNext(trackObj) })
+                            DropdownMenuItem(text = { Text(s.t("Añadir a la cola", "Add to queue")) }, onClick = { m = false; onAddEnd(trackObj) })
                         }
                     }
                 }
@@ -3063,6 +3074,7 @@ private fun DownloadQueueDialog(
     onClearFinished: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = LocalKuroStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -3071,7 +3083,7 @@ private fun DownloadQueueDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Cola de descargas", fontWeight = FontWeight.Bold)
+                Text(s.t("Cola de descargas", "Download queue"), fontWeight = FontWeight.Bold)
                 if (downloadQueue.any {
                         it.status == MusicDownloadStatus.COMPLETED ||
                             it.status == MusicDownloadStatus.FAILED ||
@@ -3079,14 +3091,14 @@ private fun DownloadQueueDialog(
                     }
                 ) {
                     TextButton(onClick = onClearFinished) {
-                        Text("Limpiar", color = KuroMusicAccentRed, fontSize = 12.sp)
+                        Text(s.clearLabel, color = KuroMusicAccentRed, fontSize = 12.sp)
                     }
                 }
             }
         },
         text = {
             if (downloadQueue.isEmpty()) {
-                Text("No hay descargas activas o recientes.", color = colors.onSurfaceVariant)
+                Text(s.t("No hay descargas activas o recientes.", "No active or recent downloads."), color = colors.onSurfaceVariant)
             } else {
                 LazyColumn(
                     modifier = Modifier.heightIn(max = 360.dp),
@@ -3115,12 +3127,12 @@ private fun DownloadQueueDialog(
                                     when (task.status) {
                                         MusicDownloadStatus.QUEUED, MusicDownloadStatus.DOWNLOADING -> {
                                             IconButton(onClick = { onCancel(task.id) }, modifier = Modifier.size(28.dp)) {
-                                                Icon(Icons.Rounded.Close, "Cancelar", modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Rounded.Close, s.cancelWord, modifier = Modifier.size(16.dp))
                                             }
                                         }
                                         MusicDownloadStatus.FAILED, MusicDownloadStatus.CANCELLED -> {
                                             IconButton(onClick = { onRetry(task.id) }, modifier = Modifier.size(28.dp)) {
-                                                Icon(Icons.Rounded.Refresh, "Reintentar", tint = KuroMusicAccentRed, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Rounded.Refresh, s.retryWord, tint = KuroMusicAccentRed, modifier = Modifier.size(16.dp))
                                             }
                                         }
                                         MusicDownloadStatus.COMPLETED -> {
@@ -3151,7 +3163,7 @@ private fun DownloadQueueDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cerrar", color = KuroMusicAccentRed) }
+            TextButton(onClick = onDismiss) { Text(s.closeWord, color = KuroMusicAccentRed) }
         }
     )
 }
@@ -3162,26 +3174,27 @@ private fun EditTrackDialog(
     onSave: (String, String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = LocalKuroStrings.current
     var title by remember(track.id) { mutableStateOf(track.title) }
     var artist by remember(track.id) { mutableStateOf(track.artist) }
     var album by remember(track.id) { mutableStateOf(track.album) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Editar información") },
+        title = { Text(s.t("Editar información", "Edit information")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Título") }, singleLine = true)
-                OutlinedTextField(value = artist, onValueChange = { artist = it }, label = { Text("Artista") }, singleLine = true)
-                OutlinedTextField(value = album, onValueChange = { album = it }, label = { Text("Álbum") }, singleLine = true)
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(s.t("Título", "Title")) }, singleLine = true)
+                OutlinedTextField(value = artist, onValueChange = { artist = it }, label = { Text(s.t("Artista", "Artist")) }, singleLine = true)
+                OutlinedTextField(value = album, onValueChange = { album = it }, label = { Text(s.t("Álbum", "Album")) }, singleLine = true)
             }
         },
         confirmButton = {
             Button(
                 onClick = { onSave(title, artist, album) },
                 colors = ButtonDefaults.buttonColors(containerColor = KuroMusicAccentRed)
-            ) { Text("Guardar") }
+            ) { Text(s.saveWord) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(s.cancelWord) } }
     )
 }
 
@@ -3193,6 +3206,7 @@ private fun CreateOrRenamePlaylistDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = LocalKuroStrings.current
     var name by remember(initialName) { mutableStateOf(initialName) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -3201,7 +3215,7 @@ private fun CreateOrRenamePlaylistDialog(
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                placeholder = { Text("Nombre de la playlist") },
+                placeholder = { Text(s.t("Nombre de la playlist", "Playlist name")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -3213,7 +3227,7 @@ private fun CreateOrRenamePlaylistDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = KuroMusicAccentRed)
             ) { Text(confirmLabel) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(s.cancelWord) } }
     )
 }
 
@@ -3225,10 +3239,11 @@ private fun LibraryAddToPlaylistDialog(
     onCreateAndAdd: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = LocalKuroStrings.current
     var newName by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Añadir a playlist", fontWeight = FontWeight.Bold) },
+        title = { Text(s.t("Añadir a playlist", "Add to playlist"), fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(track.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -3236,7 +3251,7 @@ private fun LibraryAddToPlaylistDialog(
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
-                        placeholder = { Text("Nueva playlist…") },
+                        placeholder = { Text(s.t("Nueva playlist…", "New playlist…")) },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -3259,13 +3274,13 @@ private fun LibraryAddToPlaylistDialog(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(pl.name, fontWeight = FontWeight.SemiBold)
-                            Text("${pl.trackIds.size} pistas", style = MaterialTheme.typography.labelSmall)
+                            Text(s.t("${pl.trackIds.size} pistas", "${pl.trackIds.size} tracks"), style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar", color = KuroMusicAccentRed) } }
+        confirmButton = { TextButton(onClick = onDismiss) { Text(s.closeWord, color = KuroMusicAccentRed) } }
     )
 }
 
@@ -3284,6 +3299,7 @@ private fun KuroMusicVideosTab(
     onRenameVideo: (String, String) -> Unit,
     onExportVideoToDevice: (VideoItem) -> Unit
 ) {
+    val s = LocalKuroStrings.current
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<VideoItem?>(null) }
@@ -3310,7 +3326,7 @@ private fun KuroMusicVideosTab(
     ) {
         item {
             KuroMusicPageHeader(
-                title = "Vídeos",
+                title = s.t("Vídeos", "Videos"),
                 colors = colors,
                 activeDownloadsCount = activeDownloadsCount,
                 onOpenDownloads = onOpenDownloads,
@@ -3330,7 +3346,7 @@ private fun KuroMusicVideosTab(
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
                             Text(
-                                text = "Importar",
+                                text = s.t("Importar", "Import"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.onBackground
@@ -3345,7 +3361,7 @@ private fun KuroMusicVideosTab(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Buscar vídeos...", color = colors.onSurfaceVariant) },
+                placeholder = { Text(s.t("Buscar vídeos...", "Search videos..."), color = colors.onSurfaceVariant) },
                 leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
                 singleLine = true,
                 modifier = Modifier
@@ -3384,13 +3400,16 @@ private fun KuroMusicVideosTab(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Descargar vídeo por enlace",
+                                text = s.t("Descargar vídeo por enlace", "Download video from link"),
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.onBackground
                             )
                             Text(
-                                text = "YouTube, TikTok, Instagram, X o web directa (${videos.size} guardados · ${videoFolders.size} carpetas)",
+                                text = s.t(
+                                    "YouTube, TikTok, Instagram, X o web directa (${videos.size} guardados · ${videoFolders.size} carpetas)",
+                                    "YouTube, TikTok, Instagram, X, or direct web (${videos.size} saved · ${videoFolders.size} folders)"
+                                ),
                                 fontSize = 12.sp,
                                 color = colors.onSurfaceVariant,
                                 maxLines = 2,
@@ -3415,7 +3434,7 @@ private fun KuroMusicVideosTab(
                         ) {
                             Icon(Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Descargar por URL", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            Text(s.t("Descargar por URL", "Download from URL"), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = { importLauncher.launch(arrayOf("video/*")) },
@@ -3443,7 +3462,7 @@ private fun KuroMusicVideosTab(
                         Icon(Icons.Rounded.VideoLibrary, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(48.dp))
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = if (searchQuery.isBlank()) "Aún no hay vídeos en tu lista" else "Sin resultados para \"$searchQuery\"",
+                            text = if (searchQuery.isBlank()) s.t("Aún no hay vídeos en tu lista", "No videos in your list yet") else s.t("Sin resultados para \"$searchQuery\"", "No results for \"$searchQuery\""),
                             color = colors.onSurfaceVariant,
                             fontSize = 14.sp
                         )
@@ -3501,7 +3520,7 @@ private fun KuroMusicVideosTab(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(Modifier.height(2.dp))
-                            val durLabel = if (vid.durationMs > 0L) formatMusicTime(vid.durationMs) else "Vídeo"
+                            val durLabel = if (vid.durationMs > 0L) formatMusicTime(vid.durationMs) else s.t("Vídeo", "Video")
                             Text(
                                 text = "${Formatter.formatFileSize(context, vid.fileSize)} • $durLabel",
                                 color = colors.onSurfaceVariant,
@@ -3510,15 +3529,15 @@ private fun KuroMusicVideosTab(
                         }
                         Box {
                             IconButton(onClick = { menuOpen = true }) {
-                                Icon(Icons.Rounded.MoreHoriz, "Opciones", tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Rounded.MoreHoriz, s.t("Opciones", "Options"), tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp))
                             }
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                 DropdownMenuItem(
-                                    text = { Text("Reproducir") },
+                                    text = { Text(s.t("Reproducir", "Play")) },
                                     onClick = { menuOpen = false; onPlayVideo(vid) }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Renombrar") },
+                                    text = { Text(s.t("Renombrar", "Rename")) },
                                     onClick = {
                                         menuOpen = false
                                         renameTarget = vid
@@ -3526,11 +3545,11 @@ private fun KuroMusicVideosTab(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Guardar en dispositivo") },
+                                    text = { Text(s.t("Guardar en dispositivo", "Save to device")) },
                                     onClick = { menuOpen = false; onExportVideoToDevice(vid) }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Eliminar", color = colors.accent) },
+                                    text = { Text(s.deleteWord, color = colors.accent) },
                                     onClick = { menuOpen = false; onDeleteVideos(setOf(vid.id)) }
                                 )
                             }
@@ -3544,12 +3563,12 @@ private fun KuroMusicVideosTab(
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            title = { Text("Renombrar vídeo", fontWeight = FontWeight.Bold) },
+            title = { Text(s.t("Renombrar vídeo", "Rename video"), fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
                     value = renameText,
                     onValueChange = { renameText = it },
-                    label = { Text("Título") },
+                    label = { Text(s.t("Título", "Title")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -3563,11 +3582,11 @@ private fun KuroMusicVideosTab(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
                 ) {
-                    Text("Guardar")
+                    Text(s.saveWord)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text("Cancelar") }
+                TextButton(onClick = { renameTarget = null }) { Text(s.cancelWord) }
             }
         )
     }
@@ -3589,6 +3608,7 @@ private fun YtmAccountOverviewDialog(
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = LocalKuroStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
@@ -3637,13 +3657,16 @@ private fun YtmAccountOverviewDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Tu sesión está cifrada localmente en este dispositivo para cargar tus Me Gusta, playlists, álbumes e historial en Kuro Music.",
+                    text = s.t(
+                        "Tu sesión está cifrada localmente en este dispositivo para cargar tus Me Gusta, playlists, álbumes e historial en Kuro Music.",
+                        "Your session is encrypted locally on this device to load your likes, playlists, albums, and history in Kuro Music."
+                    ),
                     fontSize = 13.sp,
                     color = colors.onSurfaceVariant
                 )
                 if (channels.size > 1) {
                     Text(
-                        text = "Canales disponibles",
+                        text = s.t("Canales disponibles", "Available channels"),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onBackground
@@ -3655,7 +3678,7 @@ private fun YtmAccountOverviewDialog(
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Text(
-                                text = if (ch.isSelected) "${ch.name} (Activo)" else ch.name,
+                                text = if (ch.isSelected) s.t("${ch.name} (Activo)", "${ch.name} (Active)") else ch.name,
                                 color = if (ch.isSelected) KuroMusicAccentRed else colors.onBackground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -3671,7 +3694,7 @@ private fun YtmAccountOverviewDialog(
                 ) {
                     Icon(Icons.Rounded.Sync, null, tint = KuroMusicAccentRed, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Sincronizar biblioteca ahora", color = colors.onBackground)
+                    Text(s.t("Sincronizar biblioteca ahora", "Sync library now"), color = colors.onBackground)
                 }
                 OutlinedButton(
                     onClick = onSwitchAccount,
@@ -3680,7 +3703,7 @@ private fun YtmAccountOverviewDialog(
                 ) {
                     Icon(Icons.Rounded.Person, null, tint = colors.onBackground, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Cambiar de cuenta", color = colors.onBackground)
+                    Text(s.t("Cambiar de cuenta", "Switch account"), color = colors.onBackground)
                 }
             }
         },
@@ -3691,12 +3714,12 @@ private fun YtmAccountOverviewDialog(
             ) {
                 Icon(Icons.Rounded.Logout, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Cerrar sesión")
+                Text(s.t("Cerrar sesión", "Sign out"))
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cerrar", color = colors.onSurfaceVariant)
+                Text(s.closeWord, color = colors.onSurfaceVariant)
             }
         }
     )
@@ -3709,9 +3732,10 @@ private fun YtmSignInWebViewDialog(
     onSessionCaptured: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = LocalKuroStrings.current
     val context = LocalContext.current
     var isLoading by remember { mutableStateOf(true) }
-    var statusText by remember { mutableStateOf("Inicia sesión con tu cuenta de Google…") }
+    var statusText by remember { mutableStateOf(s.t("Inicia sesión con tu cuenta de Google…", "Sign in with your Google account…")) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var captured by remember { mutableStateOf(false) }
 
@@ -3771,7 +3795,10 @@ private fun YtmSignInWebViewDialog(
             captured = true
             onSessionCaptured(merged)
         } else if (forceFeedback) {
-            statusText = "Aún no se detecta la sesión completa. Termina el acceso en Google y vuelve a pulsar «Listo»."
+            statusText = s.t(
+                "Aún no se detecta la sesión completa. Termina el acceso en Google y vuelve a pulsar «Listo».",
+                "Full session not detected yet. Finish Google sign-in and tap 'Done' again."
+            )
         }
     }
 
@@ -3805,11 +3832,11 @@ private fun YtmSignInWebViewDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, "Cerrar", tint = colors.onBackground)
+                        Icon(Icons.Rounded.Close, s.closeWord, tint = colors.onBackground)
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Iniciar sesión en YouTube Music",
+                            text = s.t("Iniciar sesión en YouTube Music", "Sign in to YouTube Music"),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = colors.onBackground,
@@ -3825,7 +3852,7 @@ private fun YtmSignInWebViewDialog(
                         )
                     }
                     TextButton(onClick = { collectAndCheckYtmCookies(forceFeedback = true) }) {
-                        Text("Listo", color = KuroMusicAccentRed, fontWeight = FontWeight.Bold)
+                        Text(s.t("Listo", "Done"), color = KuroMusicAccentRed, fontWeight = FontWeight.Bold)
                     }
                 }
                 if (isLoading) {
@@ -3870,17 +3897,18 @@ private fun YtmSignInWebViewDialog(
                                     val u = url.orEmpty()
                                     val host = runCatching { android.net.Uri.parse(u).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
                                     if (host == "music.youtube.com" || host.endsWith(".music.youtube.com")) {
-                                        statusText = "Verificando sesión de YouTube Music…"
+                                        statusText = s.t("Verificando sesión de YouTube Music…", "Verifying YouTube Music session…")
                                         collectAndCheckYtmCookies(forceFeedback = false)
                                     } else if (host.contains("youtube.com")) {
                                         collectAndCheckYtmCookies(forceFeedback = false)
                                     } else {
-                                        statusText = "Completa tu inicio de sesión con Google"
+                                        statusText = s.t("Completa tu inicio de sesión con Google", "Complete your Google sign-in")
                                     }
                                 }
                             }
                             webViewRef = this
-                            loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl=es")
+                            val hlParam = if (s.isEnglish) "en" else "es"
+                            loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl=$hlParam")
                         }
                     },
                     modifier = Modifier

@@ -28,6 +28,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.ai.*
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.localizedBadge
+import com.example.ui.theme.localizedDescription
+import com.example.ui.theme.localizedLabel
+import com.example.ui.theme.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -38,6 +43,7 @@ import kotlin.random.Random
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiImageGeneratorScreen(context: Context) {
+    val s = LocalKuroStrings.current
     val scope = rememberCoroutineScope()
     var models by remember { mutableStateOf(AiImageGeneratorCatalog.MODELS) }
     var selectedModel by remember { mutableStateOf(models.first()) }
@@ -92,16 +98,22 @@ fun AiImageGeneratorScreen(context: Context) {
         4096
     ) }
 
-    val styles = listOf("Anime & Manga", "Fotografía Realista", "Arte Conceptual", "Fantasía Oscura", "Cine de Ciencia Ficción", "Pintura al Óleo")
+    val styles = remember(s.isEnglish) {
+        if (s.isEnglish) {
+            listOf("Anime & Manga", "Realistic Photo", "Concept Art", "Dark Fantasy", "Sci-Fi Cinema", "Oil Painting")
+        } else {
+            listOf("Anime & Manga", "Fotografía Realista", "Arte Conceptual", "Fantasía Oscura", "Cine de Ciencia Ficción", "Pintura al Óleo")
+        }
+    }
 
     fun startGeneration() {
         if (prompt.isBlank()) {
-            Toast.makeText(context, "Introduce un prompt descriptivo", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, s.t("Introduce un prompt descriptivo", "Enter a descriptive prompt"), Toast.LENGTH_SHORT).show()
             return
         }
         isGenerating = true
         progressVal = 0f
-        progressStatus = "Iniciando pipeline local..."
+        progressStatus = s.t("Iniciando pipeline local...", "Starting local pipeline...")
 
         activeJob = scope.launch {
             val result = AiImageGeneratorEngine.generateImage(
@@ -124,10 +136,10 @@ fun AiImageGeneratorScreen(context: Context) {
             result.onSuccess { item ->
                 historyItems = listOf(item) + historyItems
                 activeDetailItem = item
-                Toast.makeText(context, "¡Imagen generada con éxito!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, s.t("¡Imagen generada con éxito!", "Image generated successfully!"), Toast.LENGTH_SHORT).show()
             }.onFailure { err ->
-                if (err.message?.contains("cancelada") == true) {
-                    Toast.makeText(context, "Generación cancelada", Toast.LENGTH_SHORT).show()
+                if (err.message?.contains("cancelada", ignoreCase = true) == true || err.message?.contains("cancelled", ignoreCase = true) == true) {
+                    Toast.makeText(context, s.t("Generación cancelada", "Generation cancelled"), Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(context, "Error: ${err.localizedMessage}", Toast.LENGTH_LONG).show()
                 }
@@ -140,8 +152,8 @@ fun AiImageGeneratorScreen(context: Context) {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Generador IA Local", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text("Inferencia 100% offline en dispositivo", color = Color.LightGray, fontSize = 11.sp)
+                        Text(s.t("Generador IA Local", "Local AI Generator"), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text(s.t("Inferencia 100% offline en dispositivo", "100% offline on-device inference"), color = Color.LightGray, fontSize = 11.sp)
                     }
                 },
                 actions = {
@@ -153,7 +165,7 @@ fun AiImageGeneratorScreen(context: Context) {
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Importar Modelo", color = Color.White, fontSize = 12.sp)
+                        Text(s.t("Importar Modelo", "Import Model"), color = Color.White, fontSize = 12.sp)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF120C1F))
@@ -179,7 +191,7 @@ fun AiImageGeneratorScreen(context: Context) {
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Modelo Seleccionado", color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(s.t("Modelo Seleccionado", "Selected Model"), color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             Surface(
                                 color = when (assessment.grade) {
                                     AiDeviceCompatibilityGrade.EXCELENTE -> Color(0xFF059669)
@@ -189,7 +201,7 @@ fun AiImageGeneratorScreen(context: Context) {
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
-                                    text = "Rendimiento: ${assessment.grade.labelEs}",
+                                    text = "${s.t("Rendimiento", "Performance")}: ${assessment.grade.localizedLabel(s)}",
                                     color = Color.White,
                                     fontSize = 10.sp,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -198,7 +210,7 @@ fun AiImageGeneratorScreen(context: Context) {
                         }
 
                         Text(selectedModel.displayName, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text(selectedModel.description, color = Color.Gray, fontSize = 12.sp)
+                        Text(selectedModel.localizedDescription(s), color = Color.Gray, fontSize = 12.sp)
 
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(models) { m ->
@@ -216,7 +228,7 @@ fun AiImageGeneratorScreen(context: Context) {
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
                                         Text(m.displayName, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                        Text(m.shortBadge, color = Color.LightGray, fontSize = 11.sp)
+                                        Text(m.localizedBadge(s), color = Color.LightGray, fontSize = 11.sp)
                                     }
                                 }
                             }
@@ -234,7 +246,7 @@ fun AiImageGeneratorScreen(context: Context) {
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Prompt Principal", color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(s.t("Prompt Principal", "Main Prompt"), color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         OutlinedTextField(
                             value = prompt,
                             onValueChange = { prompt = it },
@@ -248,7 +260,7 @@ fun AiImageGeneratorScreen(context: Context) {
                             shape = RoundedCornerShape(12.dp)
                         )
 
-                        Text("Prompt Negativo", color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(s.t("Prompt Negativo", "Negative Prompt"), color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         OutlinedTextField(
                             value = negativePrompt,
                             onValueChange = { negativePrompt = it },
@@ -274,7 +286,7 @@ fun AiImageGeneratorScreen(context: Context) {
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Estilo Artístico", color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(s.t("Estilo Artístico", "Artistic Style"), color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(styles) { style ->
                                 val isSelected = style == selectedStyle
@@ -294,7 +306,7 @@ fun AiImageGeneratorScreen(context: Context) {
 
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Column(Modifier.weight(1f)) {
-                                Text("Resolución", color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(s.t("Resolución", "Resolution"), color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
                                     listOf(512 to 512, 512 to 768, 768 to 768, 1024 to 1024).forEach { (w, h) ->
                                         val isSel = width == w && height == h
@@ -313,8 +325,8 @@ fun AiImageGeneratorScreen(context: Context) {
 
                         Column {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Pasos de inferencia: $steps", color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                Text("Semilla: $seed", color = Color.Gray, fontSize = 12.sp)
+                                Text(s.t("Pasos de inferencia: $steps", "Inference steps: $steps"), color = Color(0xFFC084FC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(s.t("Semilla: $seed", "Seed: $seed"), color = Color.Gray, fontSize = 12.sp)
                             }
                             Slider(
                                 value = steps.toFloat(),
@@ -350,7 +362,7 @@ fun AiImageGeneratorScreen(context: Context) {
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
-                                Text("Cancelar Generación", color = Color.White)
+                                Text(s.t("Cancelar Generación", "Cancel Generation"), color = Color.White)
                             }
                         }
                     }
@@ -363,14 +375,14 @@ fun AiImageGeneratorScreen(context: Context) {
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
                         Spacer(Modifier.width(8.dp))
-                        Text("Generar Imagen Localmente", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(s.t("Generar Imagen Localmente", "Generate Image Locally"), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
             if (historyItems.isNotEmpty()) {
                 item {
-                    Text("Galería e Historial de Generaciones", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
+                    Text(s.t("Galería e Historial de Generaciones", "Generation Gallery & History"), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
                 }
                 items(historyItems) { item ->
                     Card(
@@ -395,7 +407,7 @@ fun AiImageGeneratorScreen(context: Context) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(item.modelName, color = Color(0xFFA78BFA), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 Text(item.prompt, color = Color.White, fontSize = 13.sp, maxLines = 2)
-                                Text("${item.width}×${item.height} · Estilo: ${item.style} · Pasos: ${item.steps}", color = Color.Gray, fontSize = 11.sp)
+                                Text(s.t("${item.width}×${item.height} · Estilo: ${item.style} · Pasos: ${item.steps}", "${item.width}×${item.height} · Style: ${item.style} · Steps: ${item.steps}"), color = Color.Gray, fontSize = 11.sp)
                             }
                         }
                     }
@@ -409,10 +421,10 @@ fun AiImageGeneratorScreen(context: Context) {
         AlertDialog(
             onDismissRequest = { showImportModal = false },
             containerColor = Color(0xFF161026),
-            title = { Text("Importar Modelo Personalizado", color = Color.White) },
+            title = { Text(s.t("Importar Modelo Personalizado", "Import Custom Model"), color = Color.White) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Introduce URL directa de descarga (Hugging Face / Civitai o archivo .safetensors / .onnx / .gguf / .tflite):", color = Color.Gray, fontSize = 12.sp)
+                    Text(s.t("Introduce URL directa de descarga (Hugging Face / Civitai o archivo .safetensors / .onnx / .gguf / .tflite):", "Enter a direct download URL (Hugging Face / Civitai or .safetensors / .onnx / .gguf / .tflite file):"), color = Color.Gray, fontSize = 12.sp)
                     OutlinedTextField(
                         value = customUrlInput,
                         onValueChange = { customUrlInput = it },
@@ -431,37 +443,37 @@ fun AiImageGeneratorScreen(context: Context) {
                 Button(
                     onClick = {
                         if (customUrlInput.isBlank()) {
-                            Toast.makeText(context, "Introduce una URL válida", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, s.t("Introduce una URL válida", "Enter a valid URL"), Toast.LENGTH_SHORT).show()
                             return@Button
                         }
                         val customSpec = GenerativeAiModelSpec(
                             id = "custom_${System.currentTimeMillis()}",
-                            displayName = "Modelo Personalizado (${customUrlInput.substringAfterLast('/').take(20)})",
+                            displayName = s.t("Modelo Personalizado (${customUrlInput.substringAfterLast('/').take(20)})", "Custom Model (${customUrlInput.substringAfterLast('/').take(20)})"),
                             family = "Custom Safetensors/ONNX",
-                            author = "Importado usuario",
+                            author = s.t("Importado usuario", "User imported"),
                             shortBadge = "Personalizado",
-                            specialty = "Mixto",
+                            specialty = s.t("Mixto", "Mixed"),
                             downloadUrl = customUrlInput,
                             repoUrl = customUrlInput,
                             fileName = customUrlInput.substringAfterLast('/'),
                             expectedBytes = 2_000_000_000L,
                             minRamMb = 4096,
-                            description = "Modelo importado por el usuario desde URL directa."
+                            description = s.t("Modelo importado por el usuario desde URL directa.", "User-imported model from direct URL.")
                         )
                         models = models + customSpec
                         selectedModel = customSpec
                         showImportModal = false
                         customUrlInput = ""
-                        Toast.makeText(context, "¡Modelo importado y seleccionado con éxito!", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, s.t("¡Modelo importado y seleccionado con éxito!", "Model imported and selected!"), Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))
                 ) {
-                    Text("Importar y Validar", color = Color.White)
+                    Text(s.t("Importar y Validar", "Import & Validate"), color = Color.White)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showImportModal = false }) {
-                    Text("Cancelar", color = Color.Gray)
+                    Text(s.cancelWord, color = Color.Gray)
                 }
             }
         )
@@ -489,7 +501,7 @@ fun AiImageGeneratorScreen(context: Context) {
                         }
                     }
                     Text("Prompt: ${item.prompt}", color = Color.White, fontSize = 12.sp)
-                    Text("Estilo: ${item.style} | Semilla: ${item.seed} | Pasos: ${item.steps}", color = Color.Gray, fontSize = 11.sp)
+                    Text(s.t("Estilo: ${item.style} | Semilla: ${item.seed} | Pasos: ${item.steps}", "Style: ${item.style} | Seed: ${item.seed} | Steps: ${item.steps}"), color = Color.Gray, fontSize = 11.sp)
                 }
             },
             confirmButton = {
@@ -499,16 +511,16 @@ fun AiImageGeneratorScreen(context: Context) {
                         negativePrompt = item.negativePrompt
                         selectedStyle = item.style
                         activeDetailItem = null
-                        Toast.makeText(context, "Parámetros cargados en el generador", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, s.t("Parámetros cargados en el generador", "Parameters loaded into generator"), Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7C3AED))
                 ) {
-                    Text("Volver a Generar con estos Parámetros", color = Color.White)
+                    Text(s.t("Volver a Generar con estos Parámetros", "Re-generate with these Parameters"), color = Color.White)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { activeDetailItem = null }) {
-                    Text("Cerrar", color = Color.Gray)
+                    Text(s.closeWord, color = Color.Gray)
                 }
             }
         )

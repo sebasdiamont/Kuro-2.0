@@ -77,10 +77,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.net.Uri
+import androidx.compose.material.icons.filled.AccountCircle
+import com.example.data.account.AccountSyncPreferences
+import com.example.data.account.AccountTransparencySummary
 import com.example.data.ai.LocalAiModelSpec
 import com.example.data.ai.LocalAiModelState
 import com.example.ui.component.AiModelDownloadList
 import com.example.ui.component.AiRamBudgetSelector
+import com.example.ui.components.KuroAccountModalDialog
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -110,6 +115,20 @@ fun OnboardingScreen(
     onDownloadAiModel: (LocalAiModelSpec) -> Unit = {},
     onCancelAiModelDownload: () -> Unit = {},
     onDeleteAiModel: (LocalAiModelSpec) -> Unit = {},
+    accountState: AccountTransparencySummary = AccountTransparencySummary(),
+    accountBusy: Boolean = false,
+    accountAuthError: String? = null,
+    onClearAccountAuthError: () -> Unit = {},
+    onSignInOrCreateAccount: (String, String, String, Boolean, AccountSyncPreferences) -> Unit = { _, _, _, _, _ -> },
+    onSwitchAccount: (String, String) -> Unit = { _, _ -> },
+    onSignOutAccount: () -> Unit = {},
+    onDeleteAccount: () -> Unit = {},
+    onUpdateAccountSyncPrefs: (AccountSyncPreferences) -> Unit = {},
+    onSyncAccountNow: () -> Unit = {},
+    onLinkAccountSyncFolder: (Uri) -> Unit = {},
+    onUnlinkAccountSyncFolder: () -> Unit = {},
+    onExportAccountSnapshot: (Uri) -> Unit = {},
+    onImportAccountSnapshot: (Uri, String, String) -> Unit = { _, _, _ -> },
     onFinish: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -117,6 +136,7 @@ fun OnboardingScreen(
     val s = LocalKuroStrings.current
     val scope = rememberCoroutineScope()
     var showLangMenu by remember { mutableStateOf(false) }
+    var showAccountDialog by remember { mutableStateOf(false) }
     var aiSlideTab by remember { mutableIntStateOf(0) }
     val resolvedCode = resolveLanguageCode(currentLanguagePref)
 
@@ -683,7 +703,89 @@ fun OnboardingScreen(
                         }
 
                         if (index == 0) {
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Surface(
+                                color = kuro.bgCard,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        if (accountState.isSignedIn) kuro.success.copy(alpha = 0.5f) else kuro.border,
+                                        RoundedCornerShape(18.dp)
+                                    )
+                                    .testTag("onboarding_optional_signin_card")
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(14.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (accountState.isSignedIn) kuro.success.copy(alpha = 0.16f) else kuro.accentSubtle)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.AccountCircle,
+                                                contentDescription = null,
+                                                tint = if (accountState.isSignedIn) kuro.success else kuro.accent,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (accountState.isSignedIn) {
+                                                    if (s.isEnglish) "Signed in: ${accountState.activeEmail}" else "Sesión activa: ${accountState.activeEmail}"
+                                                } else {
+                                                    if (s.isEnglish) "Works 100% without signing in" else "Funciona sin iniciar sesión"
+                                                },
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = kuro.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (s.isEnglish) {
+                                                    "Optional: sign in with email to keep basic reading progress, bookmarks & preferences — you choose every category saved."
+                                                } else {
+                                                    "Opcional: puedes iniciar sesión con tu correo para guardar tu progreso de lectura, marcadores y preferencias eligiendo exactamente qué se guarda."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = kuro.textSecondary
+                                            )
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showAccountDialog = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 44.dp)
+                                            .testTag("onboarding_open_signin_button")
+                                    ) {
+                                        Text(
+                                            text = if (accountState.isSignedIn) {
+                                                if (s.isEnglish) "Manage saved progress & email" else "Gestionar cuenta y qué guardar"
+                                            } else {
+                                                if (s.isEnglish) "Optional email sign-in" else "Iniciar sesión o crear cuenta (opcional)"
+                                            },
+                                            color = kuro.accent,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(14.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -804,5 +906,25 @@ fun OnboardingScreen(
                 }
             }
         }
+    }
+
+    if (showAccountDialog) {
+        KuroAccountModalDialog(
+            accountState = accountState,
+            isBusy = accountBusy,
+            authError = accountAuthError,
+            onClearError = onClearAccountAuthError,
+            onSignInOrCreate = onSignInOrCreateAccount,
+            onSwitchAccount = onSwitchAccount,
+            onSignOut = onSignOutAccount,
+            onDeleteAccount = onDeleteAccount,
+            onUpdateSyncPrefs = onUpdateAccountSyncPrefs,
+            onSyncNow = onSyncAccountNow,
+            onLinkSyncFolder = onLinkAccountSyncFolder,
+            onUnlinkSyncFolder = onUnlinkAccountSyncFolder,
+            onExportAccountFile = onExportAccountSnapshot,
+            onImportAccountFile = onImportAccountSnapshot,
+            onDismiss = { showAccountDialog = false }
+        )
     }
 }

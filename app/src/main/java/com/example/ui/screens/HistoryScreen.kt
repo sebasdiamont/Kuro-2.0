@@ -52,8 +52,10 @@ import com.example.ui.components.KuroSectionHeader
 import com.example.ui.components.KuroStatMetricTile
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
+import com.example.ui.theme.KuroStrings
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.t
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -104,7 +106,7 @@ fun HistoryScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     KuroSectionHeader(
                         title = s.historyTitle,
-                        subtitle = "${historyItems.size} registro(s) con actividad"
+                        subtitle = s.t("${historyItems.size} registro(s) con actividad", "${historyItems.size} active record(s)")
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -147,7 +149,10 @@ fun HistoryScreen(
                     KuroEmptyStateCard(
                         icon = Icons.Default.History,
                         title = s.noHistoryYet,
-                        subtitle = "Las obras que abras o avances aparecerán ordenadas aquí automáticamente."
+                        subtitle = s.t(
+                            "Las obras que abras o avances aparecerán ordenadas aquí automáticamente.",
+                            "Works you open or read will appear sorted here automatically."
+                        )
                     )
                 }
             } else {
@@ -178,7 +183,7 @@ fun HistoryScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
-                                    text = formatRelativeDate(manga.lastReadDate),
+                                    text = formatRelativeDate(manga.lastReadDate, s),
                                     fontFamily = KuroMonoFont,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = kuro.accent,
@@ -193,7 +198,7 @@ fun HistoryScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Pág. ${manga.currentPage}/${manga.pageCount} · ${manga.progressPercent}%",
+                                    text = "${s.t("Pág.", "Page")} ${manga.currentPage}/${manga.pageCount} · ${manga.progressPercent}%",
                                     fontFamily = KuroMonoFont,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = kuro.textMuted
@@ -210,10 +215,10 @@ fun HistoryScreen(
                                 )
                             }
                             IconButton(onClick = { resetTarget = manga }, modifier = Modifier.size(48.dp)) {
-                                Icon(Icons.Default.RestartAlt, "Reiniciar progreso", tint = kuro.textMuted)
+                                Icon(Icons.Default.RestartAlt, s.t("Reiniciar progreso", "Reset progress"), tint = kuro.textMuted)
                             }
                             IconButton(onClick = { onRead(manga) }, modifier = Modifier.size(48.dp)) {
-                                Icon(Icons.Default.PlayArrow, "Continuar lectura", tint = kuro.accent)
+                                Icon(Icons.Default.PlayArrow, s.t("Continuar lectura", "Continue reading"), tint = kuro.accent)
                             }
                         }
                     }
@@ -226,8 +231,13 @@ fun HistoryScreen(
         AlertDialog(
             onDismissRequest = { resetTarget = null },
             containerColor = kuro.bgCard,
-            title = { Text("Reiniciar progreso", color = kuro.textPrimary) },
-            text = { Text("¿Volver a la página 1 en \"${m.title}\"?", color = kuro.textSecondary) },
+            title = { Text(s.t("Reiniciar progreso", "Reset progress"), color = kuro.textPrimary) },
+            text = {
+                Text(
+                    s.t("¿Volver a la página 1 en \"${m.title}\"?", "Go back to page 1 in \"${m.title}\"?"),
+                    color = kuro.textSecondary
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
@@ -235,23 +245,23 @@ fun HistoryScreen(
                         resetTarget = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Reiniciar") }
+                ) { Text(s.t("Reiniciar", "Reset")) }
             },
             dismissButton = {
-                TextButton(onClick = { resetTarget = null }) { Text("Cancelar", color = kuro.textSecondary) }
+                TextButton(onClick = { resetTarget = null }) { Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary) }
             }
         )
     }
 }
 
-private fun formatRelativeDate(timestamp: Long): String {
-    if (timestamp <= 0L) return "Sin fecha"
+private fun formatRelativeDate(timestamp: Long, s: KuroStrings): String {
+    if (timestamp <= 0L) return s.t("Sin fecha", "No date")
     val diffMs = System.currentTimeMillis() - timestamp
     val days = TimeUnit.MILLISECONDS.toDays(diffMs)
     return when {
-        days <= 0L -> "Hoy"
-        days == 1L -> "Ayer"
-        days < 7L -> "Hace $days días"
-        else -> SimpleDateFormat("dd MMM yyyy", Locale("es", "ES")).format(Date(timestamp))
+        days <= 0L -> s.t("Hoy", "Today")
+        days == 1L -> s.t("Ayer", "Yesterday")
+        days < 7L -> s.t("Hace $days días", "$days days ago")
+        else -> SimpleDateFormat("dd MMM yyyy", if (s.isEnglish) Locale.ENGLISH else Locale("es", "ES")).format(Date(timestamp))
     }
 }

@@ -120,10 +120,14 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Tune
+import com.example.data.account.AccountSyncPreferences
+import com.example.data.account.AccountTransparencySummary
+import com.example.ui.components.KuroAccountManagerContent
 import com.example.ui.reader.LocalProseModelsSection
 import com.example.ui.reader.OfflineLanguageModelsSection
 import com.example.ui.reader.ProviderModuleTarget
@@ -183,7 +187,10 @@ import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.localizedDesc
 import com.example.ui.theme.localizedLabel
+import com.example.ui.theme.localizedName
+import com.example.ui.theme.localizedShortLabel
 import com.example.ui.theme.parseHexColor
+import com.example.ui.theme.t
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -196,93 +203,140 @@ import java.util.Locale
 private val ACCENT_SWATCHES = listOf("#8B5CF6", "#EC4899", "#3B82F6", "#10B981", "#F59E0B", "#E11D48")
 
 private enum class SettingsCategory(
-    val shortLabel: String,
-    val title: String,
-    val subtitle: String,
+    val shortLabelEs: String,
+    val shortLabelEn: String,
+    val titleEs: String,
+    val titleEn: String,
+    val subtitleEs: String,
+    val subtitleEn: String,
     val keywords: String,
     val group: Int,
     val icon: ImageVector
 ) {
+    CUENTA(
+        shortLabelEs = "Cuenta",
+        shortLabelEn = "Account",
+        titleEs = "Cuenta por correo y progreso",
+        titleEn = "Email account & progress sync",
+        subtitleEs = "Inicia sesión opcionalmente y elige qué guardar",
+        subtitleEn = "Optional sign-in & transparent sync controls",
+        keywords = "cuenta sesion correo email login signin progreso guardar sincronizar drive kuroacct",
+        group = 0,
+        icon = Icons.Default.AccountCircle
+    ),
     APARIENCIA(
-        shortLabel = "Apariencia",
-        title = "Apariencia e idioma",
-        subtitle = "Tema oscuro o claro, colores y lengua de la app",
-        keywords = "tema oscuro claro amoled color paleta acento idioma español english",
+        shortLabelEs = "Apariencia",
+        shortLabelEn = "Appearance",
+        titleEs = "Apariencia e idioma",
+        titleEn = "Appearance & language",
+        subtitleEs = "Tema oscuro o claro, colores y lengua de la app",
+        subtitleEn = "Dark/light theme, accent colors & app language",
+        keywords = "tema oscuro claro amoled color paleta acento idioma español english language theme",
         group = 0,
         icon = Icons.Default.Palette
     ),
     LECTURA(
-        shortLabel = "Lectura",
-        title = "Lectura y voz",
-        subtitle = "Cómo pasar páginas, tamaño de letra y audio",
-        keywords = "lector pagina direccion escala fuente epub novela pdf tts voz audiolibro",
+        shortLabelEs = "Lectura",
+        shortLabelEn = "Reading",
+        titleEs = "Lectura y voz",
+        titleEn = "Reading & audiobooks",
+        subtitleEs = "Cómo pasar páginas, tamaño de letra y audio",
+        subtitleEn = "Page navigation, typography & TTS voice",
+        keywords = "lector pagina direccion escala fuente epub novela pdf tts voz audiolibro reader font",
         group = 0,
         icon = Icons.Default.MenuBook
     ),
     BIBLIOTECA(
-        shortLabel = "Biblioteca",
-        title = "Biblioteca y series",
-        subtitle = "Cómo guardar archivos y ordenar tus colecciones",
-        keywords = "importar libros mangas series colecciones docx epub estanteria historial",
+        shortLabelEs = "Biblioteca",
+        shortLabelEn = "Library",
+        titleEs = "Biblioteca y series",
+        titleEn = "Library & series",
+        subtitleEs = "Cómo guardar archivos y ordenar tus colecciones",
+        subtitleEn = "Import behavior, shelves & collections",
+        keywords = "importar libros mangas series colecciones docx epub estanteria historial library",
         group = 0,
         icon = Icons.AutoMirrored.Filled.LibraryBooks
     ),
     NAVEGADOR(
-        shortLabel = "Navegador",
-        title = "Navegador web",
-        subtitle = "Buscador, página inicial y cookies",
-        keywords = "web navegador buscador google inicio sesion cookies pagina captura",
+        shortLabelEs = "Navegador",
+        shortLabelEn = "Browser",
+        titleEs = "Navegador web",
+        titleEn = "Web browser",
+        subtitleEs = "Buscador, página inicial y cookies",
+        subtitleEn = "Search engine, homepage & web cookies",
+        keywords = "web navegador buscador google inicio sesion cookies pagina captura browser",
         group = 1,
         icon = Icons.Default.Public
     ),
     DESCARGAS(
-        shortLabel = "Descargas",
-        title = "Descargas",
-        subtitle = "Cola en segundo plano y ahorro de espacio",
-        keywords = "descargas cola video manga compresion ahorrar espacio optimizar",
+        shortLabelEs = "Descargas",
+        shortLabelEn = "Downloads",
+        titleEs = "Descargas",
+        titleEn = "Downloads",
+        subtitleEs = "Cola en segundo plano y ahorro de espacio",
+        subtitleEn = "Background queue & smart compression",
+        keywords = "descargas cola video manga compresion ahorrar espacio optimizar downloads",
         group = 1,
         icon = Icons.Default.CloudDownload
     ),
     TRADUCCION(
-        shortLabel = "Traducción",
-        title = "Traducción",
-        subtitle = "Idioma y motor para traducir libros y mangas",
-        keywords = "traducir traduccion idioma motor offline api libros manga documentos",
+        shortLabelEs = "Traducción",
+        shortLabelEn = "Translation",
+        titleEs = "Traducción",
+        titleEn = "Translation",
+        subtitleEs = "Idioma y motor para traducir libros y mangas",
+        subtitleEn = "Target language & engines for books & manga",
+        keywords = "traducir traduccion idioma motor offline api libros manga documentos translate",
         group = 2,
         icon = Icons.Default.Translate
     ),
     INTELIGENCIA_ARTIFICIAL(
-        shortLabel = "IA",
-        title = "Mejora con IA",
-        subtitle = "Modelos para mejorar calidad de imágenes",
-        keywords = "ia inteligencia artificial onnx ram memoria modelo hd super resolucion",
+        shortLabelEs = "IA",
+        shortLabelEn = "AI",
+        titleEs = "Mejora con IA",
+        titleEn = "AI Enhancement",
+        subtitleEs = "Modelos para mejorar calidad de imágenes",
+        subtitleEn = "RAM budget & local ONNX upscaling models",
+        keywords = "ia inteligencia artificial onnx ram memoria modelo hd super resolucion ai",
         group = 2,
         icon = Icons.Default.AutoAwesome
     ),
     PRIVACIDAD(
-        shortLabel = "Privacidad",
-        title = "Privacidad y seguridad",
-        subtitle = "Bloquear anuncios y proteger tu bóveda con clave",
-        keywords = "privacidad anuncios adguard dns ventanas emergentes boveda clave pin contraseña",
+        shortLabelEs = "Privacidad",
+        shortLabelEn = "Privacy",
+        titleEs = "Privacidad y seguridad",
+        titleEn = "Privacy & security",
+        subtitleEs = "Bloquear anuncios y proteger tu bóveda con clave",
+        subtitleEn = "Ad blocking & AES-256 vault password",
+        keywords = "privacidad anuncios adguard dns ventanas emergentes boveda clave pin contraseña vault",
         group = 3,
         icon = Icons.Default.Shield
     ),
     ALMACENAMIENTO(
-        shortLabel = "Almacenamiento",
-        title = "Espacio y copias",
-        subtitle = "Ver cuánto ocupa todo, limpiar y respaldar",
-        keywords = "espacio almacenamiento limpiar basura copia seguridad respaldo backup zip json exportar restaurar",
+        shortLabelEs = "Almacenamiento",
+        shortLabelEn = "Storage",
+        titleEs = "Espacio y copias",
+        titleEn = "Storage & backups",
+        subtitleEs = "Ver cuánto ocupa todo, limpiar y respaldar",
+        subtitleEn = "Disk usage, cleanup, exports & backups",
+        keywords = "espacio almacenamiento limpiar basura copia seguridad respaldo backup zip json exportar restaurar storage",
         group = 3,
         icon = Icons.Default.Storage
     ),
     SISTEMA(
-        shortLabel = "Sistema",
-        title = "Acerca de y sistema",
-        subtitle = "Versión, diagnóstico, tutorial y restablecer",
-        keywords = "sistema version diagnostico logs errores tutorial inicio restablecer borrar todo",
+        shortLabelEs = "Sistema",
+        shortLabelEn = "System",
+        titleEs = "Acerca de y sistema",
+        titleEn = "About & system",
+        subtitleEs = "Versión, diagnóstico, tutorial y restablecer",
+        subtitleEn = "App version, diagnostics, onboarding & reset",
+        keywords = "sistema version diagnostico logs errores tutorial inicio restablecer borrar todo about",
         group = 3,
         icon = Icons.Default.Memory
-    )
+    );
+
+    fun localizedTitle(isEnglish: Boolean): String = if (isEnglish) titleEn else titleEs
+    fun localizedSubtitle(isEnglish: Boolean): String = if (isEnglish) subtitleEn else subtitleEs
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -335,6 +389,20 @@ fun SettingsScreen(
     isCleaningResidualStorage: Boolean = false,
     onOptimizeMangasStorage: (Set<String>, MangaCompressionPreset) -> Unit = { _, _ -> },
     onCleanResidualStorage: () -> Unit = {},
+    accountState: AccountTransparencySummary = AccountTransparencySummary(),
+    accountBusy: Boolean = false,
+    accountAuthError: String? = null,
+    onClearAccountAuthError: () -> Unit = {},
+    onSignInOrCreateAccount: (String, String, String, Boolean, AccountSyncPreferences) -> Unit = { _, _, _, _, _ -> },
+    onSwitchAccount: (String, String) -> Unit = { _, _ -> },
+    onSignOutAccount: () -> Unit = {},
+    onDeleteAccount: () -> Unit = {},
+    onUpdateAccountSyncPrefs: (AccountSyncPreferences) -> Unit = {},
+    onSyncAccountNow: () -> Unit = {},
+    onLinkAccountSyncFolder: (Uri) -> Unit = {},
+    onUnlinkAccountSyncFolder: () -> Unit = {},
+    onExportAccountSnapshot: (Uri) -> Unit = {},
+    onImportAccountSnapshot: (Uri, String, String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -423,18 +491,28 @@ fun SettingsScreen(
                     categories
                 } else {
                     categories.filter { cat ->
-                        cat.title.lowercase(Locale.ROOT).contains(query) ||
-                            cat.shortLabel.lowercase(Locale.ROOT).contains(query) ||
-                            cat.subtitle.lowercase(Locale.ROOT).contains(query) ||
+                        cat.localizedTitle(s.isEnglish).lowercase(Locale.ROOT).contains(query) ||
+                            cat.titleEs.lowercase(Locale.ROOT).contains(query) ||
+                            cat.titleEn.lowercase(Locale.ROOT).contains(query) ||
+                            cat.localizedSubtitle(s.isEnglish).lowercase(Locale.ROOT).contains(query) ||
                             cat.keywords.contains(query)
                     }
                 }
-                val groupTitles = listOf(
-                    "Personalizar",
-                    "Web y descargas",
-                    "Funciones inteligentes",
-                    "Seguridad y sistema"
-                )
+                val groupTitles = if (s.isEnglish) {
+                    listOf(
+                        "Account & customization",
+                        "Web & downloads",
+                        "Smart tools",
+                        "Security & system"
+                    )
+                } else {
+                    listOf(
+                        "Cuenta y personalización",
+                        "Web y descargas",
+                        "Funciones inteligentes",
+                        "Seguridad y sistema"
+                    )
+                }
                 val quickThemeNext = when (settings.theme) {
                     AppThemeMode.AMOLED -> AppThemeMode.DARK
                     AppThemeMode.DARK -> AppThemeMode.LIGHT
@@ -489,13 +567,103 @@ fun SettingsScreen(
                                 trailingIcon = {
                                     if (settingsSearchQuery.isNotEmpty()) {
                                         IconButton(onClick = { settingsSearchQuery = "" }) {
-                                            Icon(Icons.Default.Close, contentDescription = "Limpiar", tint = kuro.textMuted, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Default.Close, contentDescription = s.clearLabel, tint = kuro.textMuted, modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 },
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
+                        }
+
+                        if (query.isBlank()) {
+                            item {
+                                Surface(
+                                    color = kuro.bgCard,
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            1.dp,
+                                            if (accountState.isSignedIn) kuro.success.copy(alpha = 0.5f) else kuro.accent.copy(alpha = 0.45f),
+                                            RoundedCornerShape(20.dp)
+                                        )
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .clickable { activeCategoryIndex = categories.indexOf(SettingsCategory.CUENTA) }
+                                        .testTag("settings_account_card")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.padding(14.dp)
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(if (accountState.isSignedIn) kuro.success.copy(alpha = 0.16f) else kuro.accentSubtle)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.AccountCircle,
+                                                contentDescription = null,
+                                                tint = if (accountState.isSignedIn) kuro.success else kuro.accent,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (accountState.isSignedIn) {
+                                                    accountState.activeDisplayName.ifBlank { accountState.activeEmail.orEmpty() }
+                                                } else {
+                                                    s.t("Iniciar sesión por correo (Opcional)", "Email Sign-In (Optional)")
+                                                },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = kuro.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (accountState.isSignedIn) {
+                                                    val folderTag = if (accountState.syncFolderLabel != null) {
+                                                        " · ${accountState.syncFolderLabel}"
+                                                    } else ""
+                                                    "${accountState.activeEmail}$folderTag"
+                                                } else {
+                                                    s.t(
+                                                        "Sin servidor de pago · Elige qué progreso, series y ajustes guardar",
+                                                        "Zero paid servers · Choose exactly what progress & settings to save"
+                                                    )
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = kuro.textSecondary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (accountState.isSignedIn) kuro.bgElevated else kuro.accent)
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = if (accountState.isSignedIn) {
+                                                    s.t("Gestionar", "Manage")
+                                                } else {
+                                                    s.t("Entrar", "Sign in")
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (accountState.isSignedIn) kuro.accent else Color.White,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         if (query.isBlank()) {
@@ -540,7 +708,7 @@ fun SettingsScreen(
                                                     color = kuro.textPrimary
                                                 )
                                                 Text(
-                                                    text = if (settings.useCustomColors) "Personalizado" else settings.theme.label,
+                                                    text = if (settings.useCustomColors) s.t("Personalizado", "Custom") else settings.theme.localizedLabel(s),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = kuro.textSecondary
                                                 )
@@ -667,7 +835,10 @@ fun SettingsScreen(
                             item {
                                 if (filteredCategories.isEmpty()) {
                                     Text(
-                                        text = "No encontramos ningún ajuste para \"$settingsSearchQuery\".",
+                                        text = s.t(
+                                            "No encontramos ningún ajuste para \"$settingsSearchQuery\".",
+                                            "No settings match \"$settingsSearchQuery\"."
+                                        ),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = kuro.textMuted,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp)
@@ -678,8 +849,8 @@ fun SettingsScreen(
                                             val originalIdx = categories.indexOf(cat)
                                             SettingsHubRow(
                                                 icon = cat.icon,
-                                                title = cat.title,
-                                                subtitle = cat.subtitle,
+                                                title = cat.localizedTitle(s.isEnglish),
+                                                subtitle = cat.localizedSubtitle(s.isEnglish),
                                                 onClick = { activeCategoryIndex = originalIdx },
                                                 testTag = "settings_subtab_$originalIdx"
                                             )
@@ -713,8 +884,8 @@ fun SettingsScreen(
                                                 val originalIdx = categories.indexOf(cat)
                                                 SettingsHubRow(
                                                     icon = cat.icon,
-                                                    title = cat.title,
-                                                    subtitle = cat.subtitle,
+                                                    title = cat.localizedTitle(s.isEnglish),
+                                                    subtitle = cat.localizedSubtitle(s.isEnglish),
                                                     onClick = { activeCategoryIndex = originalIdx },
                                                     testTag = "settings_subtab_$originalIdx"
                                                 )
@@ -754,7 +925,7 @@ fun SettingsScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "Volver a Ajustes",
+                                        contentDescription = s.t("Volver a Ajustes", "Back to Settings"),
                                         tint = kuro.textPrimary
                                     )
                                 }
@@ -769,7 +940,7 @@ fun SettingsScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = category.title,
+                                        text = category.localizedTitle(s.isEnglish),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = kuro.textPrimary,
@@ -777,7 +948,7 @@ fun SettingsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = category.subtitle,
+                                        text = category.localizedSubtitle(s.isEnglish),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = kuro.textSecondary,
                                         maxLines = 1,
@@ -803,9 +974,30 @@ fun SettingsScreen(
                                 .fillMaxSize()
                         ) {
                             when (category) {
+                        SettingsCategory.CUENTA -> {
+                            item {
+                                KuroAccountManagerContent(
+                                    accountState = accountState,
+                                    isBusy = accountBusy,
+                                    authError = accountAuthError,
+                                    onClearError = onClearAccountAuthError,
+                                    onSignInOrCreate = onSignInOrCreateAccount,
+                                    onSwitchAccount = onSwitchAccount,
+                                    onSignOut = onSignOutAccount,
+                                    onDeleteAccount = onDeleteAccount,
+                                    onUpdateSyncPrefs = onUpdateAccountSyncPrefs,
+                                    onSyncNow = onSyncAccountNow,
+                                    onLinkSyncFolder = onLinkAccountSyncFolder,
+                                    onUnlinkSyncFolder = onUnlinkAccountSyncFolder,
+                                    onExportAccountFile = onExportAccountSnapshot,
+                                    onImportAccountFile = onImportAccountSnapshot
+                                )
+                            }
+                        }
+
                         SettingsCategory.APARIENCIA -> {
                             item {
-                                SettingsSectionCard(title = "Tema visual base", icon = Icons.Default.Palette) {
+                                SettingsSectionCard(title = s.t("Tema visual base", "Base visual theme"), icon = Icons.Default.Palette) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         AppThemeMode.entries.forEach { mode ->
                                             val sel = !settings.useCustomColors && settings.theme == mode
@@ -834,7 +1026,7 @@ fun SettingsScreen(
                                     }
 
                                     Spacer(modifier = Modifier.height(14.dp))
-                                    Text("Color de acento", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                                    Text(s.t("Color de acento", "Accent color"), style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         ACCENT_SWATCHES.forEach { hex ->
@@ -854,12 +1046,12 @@ fun SettingsScreen(
                             }
 
                             item {
-                                SettingsSectionCard(title = "Paletas personalizadas (8 colores)", icon = Icons.Default.Palette) {
-                                    SettingToggleRow("Activar paleta personalizada", settings.useCustomColors) { enabled ->
+                                SettingsSectionCard(title = s.t("Paletas personalizadas (8 colores)", "Custom palettes (8 colors)"), icon = Icons.Default.Palette) {
+                                    SettingToggleRow(s.t("Activar paleta personalizada", "Enable custom palette"), settings.useCustomColors) { enabled ->
                                         onUpdateSettings { it.copy(useCustomColors = enabled) }
                                     }
                                     Spacer(modifier = Modifier.height(8.dp))
-                                    Text("Preajustes rápidos", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                                    Text(s.t("Preajustes rápidos", "Quick presets"), style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                                         PRESET_PALETTES.forEach { preset ->
@@ -887,7 +1079,7 @@ fun SettingsScreen(
                                                 ) {
                                                     Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(pColor))
                                                     Text(
-                                                        text = preset.name,
+                                                        text = preset.localizedName(s),
                                                         style = MaterialTheme.typography.labelMedium,
                                                         color = parseHexColor(preset.colors.textPrimary, kuro.textPrimary)
                                                     )
@@ -899,28 +1091,28 @@ fun SettingsScreen(
                                     if (settings.useCustomColors) {
                                         Spacer(modifier = Modifier.height(12.dp))
                                         val c = settings.customThemeColors
-                                        HexColorField("Primario / Acento", c.primary) { v ->
+                                        HexColorField(s.t("Primario / Acento", "Primary / Accent"), c.primary) { v ->
                                             onUpdateSettings { it.copy(customThemeColors = it.customThemeColors.copy(primary = v), accentColor = v) }
                                         }
-                                        HexColorField("Acento secundario", c.secondary) { v ->
+                                        HexColorField(s.t("Acento secundario", "Secondary accent"), c.secondary) { v ->
                                             onUpdateSettings { it.copy(customThemeColors = it.customThemeColors.copy(secondary = v)) }
                                         }
-                                        HexColorField("Fondo base", c.background) { v ->
+                                        HexColorField(s.t("Fondo base", "Base background"), c.background) { v ->
                                             onUpdateSettings { it.copy(customThemeColors = it.customThemeColors.copy(background = v)) }
                                         }
-                                        HexColorField("Tarjetas", c.cards) { v ->
+                                        HexColorField(s.t("Tarjetas", "Cards"), c.cards) { v ->
                                             onUpdateSettings { it.copy(customThemeColors = it.customThemeColors.copy(cards = v)) }
                                         }
-                                        HexColorField("Elementos elevados", c.elevated) { v ->
+                                        HexColorField(s.t("Elementos elevados", "Elevated surfaces"), c.elevated) { v ->
                                             onUpdateSettings { it.copy(customThemeColors = it.customThemeColors.copy(elevated = v)) }
                                         }
-                                        HexColorField("Texto principal", c.textPrimary) { v ->
+                                        HexColorField(s.t("Texto principal", "Primary text"), c.textPrimary) { v ->
                                             onUpdateSettings { it.copy(customThemeColors = it.customThemeColors.copy(textPrimary = v)) }
                                         }
-                                        HexColorField("Texto secundario", c.textSecondary) { v ->
+                                        HexColorField(s.t("Texto secundario", "Secondary text"), c.textSecondary) { v ->
                                             onUpdateSettings { it.copy(customThemeColors = it.customThemeColors.copy(textSecondary = v)) }
                                         }
-                                        HexColorField("Bordes", c.borders) { v ->
+                                        HexColorField(s.t("Bordes", "Borders"), c.borders) { v ->
                                             onUpdateSettings { it.copy(customThemeColors = it.customThemeColors.copy(borders = v)) }
                                         }
                                     }
@@ -965,8 +1157,8 @@ fun SettingsScreen(
 
                         SettingsCategory.LECTURA -> {
                             item {
-                                SettingsSectionCard(title = "Preferencias del lector", icon = Icons.Default.MenuBook) {
-                                    Text("Dirección de lectura predeterminada", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                                SettingsSectionCard(title = s.t("Preferencias del lector", "Reader preferences"), icon = Icons.Default.MenuBook) {
+                                    Text(s.t("Dirección de lectura predeterminada", "Default reading direction"), style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                                     Spacer(modifier = Modifier.height(6.dp))
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         ReadingDirection.entries.forEach { dir ->
@@ -994,7 +1186,7 @@ fun SettingsScreen(
                                     }
 
                                     Spacer(modifier = Modifier.height(12.dp))
-                                    Text("Ajuste de escala inicial", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                                    Text(s.t("Ajuste de escala inicial", "Default scale mode"), style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                                     Spacer(modifier = Modifier.height(6.dp))
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         ScaleMode.entries.forEach { sc ->
@@ -1017,7 +1209,7 @@ fun SettingsScreen(
                                     }
 
                                     Spacer(modifier = Modifier.height(12.dp))
-                                    Text("Sensibilidad de deslizamiento", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                                    Text(s.t("Sensibilidad de deslizamiento", "Swipe sensitivity"), style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                                     Spacer(modifier = Modifier.height(6.dp))
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         SwipeSensitivity.entries.forEach { sw ->
@@ -1045,28 +1237,31 @@ fun SettingsScreen(
                                     }
 
                                     Spacer(modifier = Modifier.height(12.dp))
-                                    SettingToggleRow("Auto-guardar progreso de lectura", settings.autoSaveProgress) { v ->
+                                    SettingToggleRow(s.t("Auto-guardar progreso de lectura", "Auto-save reading progress"), settings.autoSaveProgress) { v ->
                                         onUpdateSettings { it.copy(autoSaveProgress = v) }
                                     }
-                                    SettingToggleRow("Mantener pantalla encendida al leer", settings.keepScreenAwake) { v ->
+                                    SettingToggleRow(s.t("Mantener pantalla encendida al leer", "Keep screen awake while reading"), settings.keepScreenAwake) { v ->
                                         onUpdateSettings { it.copy(keepScreenAwake = v) }
                                     }
-                                    SettingToggleRow("Zoom con doble toque", settings.readerSettings.doubleTapZoom) { v ->
+                                    SettingToggleRow(s.t("Zoom con doble toque", "Double-tap to zoom"), settings.readerSettings.doubleTapZoom) { v ->
                                         onUpdateSettings { it.copy(readerSettings = it.readerSettings.copy(doubleTapZoom = v)) }
                                     }
-                                    SettingToggleRow("Mostrar contador de páginas", settings.readerSettings.showPageCounter) { v ->
+                                    SettingToggleRow(s.t("Mostrar contador de páginas", "Show page counter"), settings.readerSettings.showPageCounter) { v ->
                                         onUpdateSettings { it.copy(readerSettings = it.readerSettings.copy(showPageCounter = v)) }
                                     }
-                                    SettingToggleRow("Ocultar barra automáticamente", settings.readerSettings.autoHideControls) { v ->
+                                    SettingToggleRow(s.t("Ocultar barra automáticamente", "Auto-hide controls"), settings.readerSettings.autoHideControls) { v ->
                                         onUpdateSettings { it.copy(readerSettings = it.readerSettings.copy(autoHideControls = v)) }
                                     }
                                 }
                             }
 
                             item {
-                                SettingsSectionCard(title = "Fuentes tipográficas (EPUB / Novelas)", icon = Icons.Default.TextFields) {
+                                SettingsSectionCard(title = s.t("Fuentes tipográficas (EPUB / Novelas)", "Typography fonts (EPUB / Novels)"), icon = Icons.Default.TextFields) {
                                     Text(
-                                        text = "La fuente que elijas aquí o dentro del lector permanecerá guardada al cerrar y volver a abrir la aplicación.",
+                                        text = s.t(
+                                            "La fuente que elijas aquí o dentro del lector permanecerá guardada al cerrar y volver a abrir la aplicación.",
+                                            "The font you select here or inside the reader stays saved across app restarts."
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
@@ -1079,7 +1274,7 @@ fun SettingsScreen(
                                             "Georgia, serif" to "Serif",
                                             "sans-serif" to "Sans",
                                             "monospace" to "Mono",
-                                            "'Palatino Linotype', serif" to "Clásica"
+                                            "'Palatino Linotype', serif" to s.t("Clásica", "Classic")
                                         )
                                         builtInFonts.forEach { (css, label) ->
                                             val sel = settings.readerSettings.epubCustomFontPath == null &&
@@ -1140,7 +1335,7 @@ fun SettingsScreen(
                                     ) {
                                         Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Importar fuente (.ttf / .otf)", color = kuro.textPrimary)
+                                        Text(s.t("Importar fuente (.ttf / .otf)", "Import font (.ttf / .otf)"), color = kuro.textPrimary)
                                     }
                                 }
                             }
@@ -1157,11 +1352,11 @@ fun SettingsScreen(
 
                         SettingsCategory.BIBLIOTECA -> {
                             item {
-                                SettingsSectionCard(title = "Importación y organización", icon = Icons.AutoMirrored.Filled.LibraryBooks) {
-                                    Text("Estrategia predeterminada al importar", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+                                SettingsSectionCard(title = s.t("Importación y organización", "Import & organization"), icon = Icons.AutoMirrored.Filled.LibraryBooks) {
+                                    Text(s.t("Estrategia predeterminada al importar", "Default import strategy"), style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        listOf("copy" to "Copia interna", "reference" to "Solo referencia").forEach { (key, title) ->
+                                        listOf("copy" to s.internalCopyFull, "reference" to s.t("Solo referencia", "Reference only")).forEach { (key, title) ->
                                             val sel = settings.defaultImportStrategy == key
                                             Box(
                                                 contentAlignment = Alignment.Center,
@@ -1180,7 +1375,7 @@ fun SettingsScreen(
                                     }
                                     Spacer(modifier = Modifier.height(10.dp))
                                     SettingToggleRow(
-                                        label = "Limpiar DOCX intermedio tras convertir a EPUB",
+                                        label = s.t("Limpiar DOCX intermedio tras convertir a EPUB", "Clean temporary DOCX after converting to EPUB"),
                                         checked = settings.cleanIntermediateDocxAfterEpub
                                     ) { v ->
                                         onUpdateSettings { it.copy(cleanIntermediateDocxAfterEpub = v) }
@@ -1190,8 +1385,8 @@ fun SettingsScreen(
 
                             item {
                                 KuroSectionHeader(
-                                    title = "Secciones de tu biblioteca",
-                                    subtitle = "Acceso directo a tus estanterías y vistas organizativas"
+                                    title = s.t("Secciones de tu biblioteca", "Library sections"),
+                                    subtitle = s.t("Acceso directo a tus estanterías y vistas organizativas", "Quick shortcuts to your shelves and reading views")
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1199,7 +1394,7 @@ fun SettingsScreen(
                                         KuroActionTile(
                                             icon = Icons.Default.CollectionsBookmark,
                                             title = s.tabSeries,
-                                            subtitle = "Sagas y orden de tomos",
+                                            subtitle = s.t("Sagas y orden de tomos", "Series & volume order"),
                                             accent = kuro.accent,
                                             onClick = { onNavigateTab(NavTab.SERIES) },
                                             modifier = Modifier.weight(1f)
@@ -1207,7 +1402,7 @@ fun SettingsScreen(
                                         KuroActionTile(
                                             icon = Icons.Default.FolderSpecial,
                                             title = s.tabCollections,
-                                            subtitle = "Carpetas y categorías",
+                                            subtitle = s.t("Carpetas y categorías", "Folders & categories"),
                                             accent = kuro.accentSecondary,
                                             onClick = { onNavigateTab(NavTab.COLLECTIONS) },
                                             modifier = Modifier.weight(1f)
@@ -1217,7 +1412,7 @@ fun SettingsScreen(
                                         KuroActionTile(
                                             icon = Icons.Default.Lock,
                                             title = s.tabPrivate,
-                                            subtitle = if (vaultUnlocked) "Bóveda abierta" else "Bóveda AES-256",
+                                            subtitle = if (vaultUnlocked) s.t("Bóveda abierta", "Vault unlocked") else s.t("Bóveda AES-256", "AES-256 Vault"),
                                             accent = kuro.infoAccent,
                                             onClick = { onNavigateTab(NavTab.PRIVATE) },
                                             modifier = Modifier.weight(1f)
@@ -1225,7 +1420,7 @@ fun SettingsScreen(
                                         KuroActionTile(
                                             icon = Icons.Default.History,
                                             title = s.tabHistory,
-                                            subtitle = "Actividad de lectura",
+                                            subtitle = s.t("Actividad de lectura", "Reading activity"),
                                             accent = kuro.success,
                                             onClick = { onNavigateTab(NavTab.HISTORY) },
                                             modifier = Modifier.weight(1f)
@@ -1237,8 +1432,8 @@ fun SettingsScreen(
 
                         SettingsCategory.NAVEGADOR -> {
                             item {
-                                SettingsSectionCard(title = "Buscador y página de inicio", icon = Icons.Default.Public) {
-                                    Text("Buscador predeterminado de la barra superior", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+                                SettingsSectionCard(title = s.t("Buscador y página de inicio", "Search engine & homepage"), icon = Icons.Default.Public) {
+                                    Text(s.t("Buscador predeterminado de la barra superior", "Default top bar search engine"), style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
                                     Spacer(modifier = Modifier.height(6.dp))
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1274,10 +1469,10 @@ fun SettingsScreen(
                                     }
 
                                     Spacer(modifier = Modifier.height(14.dp))
-                                    Text("Pantalla de inicio del navegador", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+                                    Text(s.t("Pantalla de inicio del navegador", "Browser start screen"), style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        listOf("portal" to "Portal Kuro", "custom" to "URL personalizada").forEach { (mode, label) ->
+                                        listOf("portal" to s.t("Portal Kuro", "Kuro Portal"), "custom" to s.t("URL personalizada", "Custom URL")).forEach { (mode, label) ->
                                             val sel = settings.webHomepageMode == mode
                                             Box(
                                                 contentAlignment = Alignment.Center,
@@ -1311,7 +1506,7 @@ fun SettingsScreen(
                                             OutlinedTextField(
                                                 value = homepageUrlDraft,
                                                 onValueChange = { homepageUrlDraft = it },
-                                                label = { Text("URL de inicio") },
+                                                label = { Text(s.t("URL de inicio", "Homepage URL")) },
                                                 singleLine = true,
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -1320,13 +1515,13 @@ fun SettingsScreen(
                                                 onClick = {
                                                     val clean = homepageUrlDraft.trim()
                                                     onUpdateSettings { it.copy(webHomepageUrl = clean) }
-                                                    onShowMessage("Página de inicio guardada")
+                                                    onShowMessage(s.t("Página de inicio guardada", "Homepage saved"))
                                                 },
                                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                                 shape = RoundedCornerShape(12.dp),
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             ) {
-                                                Text("Guardar")
+                                                Text(s.t("Guardar", "Save"))
                                             }
                                         }
                                     }
@@ -1334,17 +1529,17 @@ fun SettingsScreen(
                             }
 
                             item {
-                                SettingsSectionCard(title = "Portal, captura y datos web", icon = Icons.Default.Build) {
-                                    SettingToggleRow("Mostrar iconos en marcadores", settings.webShowFavicons) { v ->
+                                SettingsSectionCard(title = s.t("Portal, captura y datos web", "Portal, capture & web data"), icon = Icons.Default.Build) {
+                                    SettingToggleRow(s.t("Mostrar iconos en marcadores", "Show bookmark icons"), settings.webShowFavicons) { v ->
                                         onUpdateSettings { it.copy(webShowFavicons = v) }
                                     }
-                                    SettingToggleRow("Distribución compacta de marcadores", settings.webCompactBookmarks) { v ->
+                                    SettingToggleRow(s.t("Distribución compacta de marcadores", "Compact bookmark layout"), settings.webCompactBookmarks) { v ->
                                         onUpdateSettings { it.copy(webCompactBookmarks = v) }
                                     }
-                                    SettingToggleRow("Mostrar accesos rápidos en inicio web", settings.webShowQuickAccess) { v ->
+                                    SettingToggleRow(s.t("Mostrar accesos rápidos en inicio web", "Show quick portals on start page"), settings.webShowQuickAccess) { v ->
                                         onUpdateSettings { it.copy(webShowQuickAccess = v) }
                                     }
-                                    SettingToggleRow("Auto-scroll al capturar páginas web", settings.webCaptureAutoScrollEnabled) { v ->
+                                    SettingToggleRow(s.t("Auto-scroll al capturar páginas web", "Auto-scroll during web capture"), settings.webCaptureAutoScrollEnabled) { v ->
                                         onUpdateSettings { it.copy(webCaptureAutoScrollEnabled = v) }
                                     }
                                     Spacer(modifier = Modifier.height(10.dp))
@@ -1352,7 +1547,7 @@ fun SettingsScreen(
                                         OutlinedButton(
                                             onClick = {
                                                 onClearWebCookies()
-                                                onShowMessage("Cookies y caché de sesión limpiadas")
+                                                onShowMessage(s.t("Cookies y caché de sesión limpiadas", "Cookies & session cache cleared"))
                                             },
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier
@@ -1361,7 +1556,7 @@ fun SettingsScreen(
                                         ) {
                                             Icon(Icons.Default.CleaningServices, null, tint = kuro.warning, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Limpiar cookies", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                            Text(s.t("Limpiar cookies", "Clear cookies"), color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                         }
                                         Button(
                                             onClick = { onNavigateTab(NavTab.WEB) },
@@ -1373,7 +1568,7 @@ fun SettingsScreen(
                                         ) {
                                             Icon(Icons.Default.Public, null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Abrir Web", maxLines = 1, softWrap = false)
+                                            Text(s.t("Abrir Web", "Open Web"), maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -1382,16 +1577,16 @@ fun SettingsScreen(
 
                         SettingsCategory.DESCARGAS -> {
                             item {
-                                SettingsSectionCard(title = "Cola de descargas y procesos", icon = Icons.Default.CloudDownload) {
+                                SettingsSectionCard(title = s.t("Cola de descargas y procesos", "Download queue & workers"), icon = Icons.Default.CloudDownload) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                         KuroStatMetricTile(
-                                            label = "Procesos activos",
+                                            label = s.t("Procesos activos", "Active tasks"),
                                             value = "$activeBackgroundTasksCount",
                                             accent = if (activeBackgroundTasksCount > 0) kuro.accent else kuro.textSecondary,
                                             modifier = Modifier.weight(1f)
                                         )
                                         KuroStatMetricTile(
-                                            label = "Extractores web",
+                                            label = s.t("Extractores web", "Web workers"),
                                             value = "${settings.offscreenWebViewConcurrency.coerceIn(2, 6)}x",
                                             accent = kuro.infoAccent,
                                             modifier = Modifier.weight(1f)
@@ -1451,23 +1646,26 @@ fun SettingsScreen(
                                     ) {
                                         Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Abrir gestor de descargas")
+                                        Text(s.t("Abrir gestor de descargas", "Open download manager"))
                                     }
                                 }
                             }
 
                             item {
                                 val currentPreset = MangaCompressionPreset.fromId(settings.mangaOptimizationPreset)
-                                SettingsSectionCard(title = "Compresión inteligente al descargar", icon = Icons.Default.Compress) {
+                                SettingsSectionCard(title = s.t("Compresión inteligente al descargar", "Smart compression on download"), icon = Icons.Default.Compress) {
                                     SettingToggleRow(
-                                        label = "Optimizar automáticamente mangas nuevos (sin pérdida visual)",
+                                        label = s.t("Optimizar automáticamente mangas nuevos (sin pérdida visual)", "Auto-optimize new manga (visually lossless)"),
                                         checked = settings.autoOptimizeMangaStorage
                                     ) { enabled ->
                                         onUpdateSettings { it.copy(autoOptimizeMangaStorage = enabled) }
                                     }
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
-                                        text = "Convierte páginas pesadas a WebP en su resolución 100% original (ahorra entre 60% y 85% de espacio) y limpia carpetas temporales tras empaquetar.",
+                                        text = s.t(
+                                            "Convierte páginas pesadas a WebP en su resolución 100% original (ahorra entre 60% y 85% de espacio) y limpia carpetas temporales tras empaquetar.",
+                                            "Converts heavy pages to WebP at 100% original resolution (saves 60%–85% space) and cleans temporary folders after packaging."
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
@@ -1482,13 +1680,13 @@ fun SettingsScreen(
                                                 onClick = {
                                                     onUpdateSettings { it.copy(mangaOptimizationPreset = preset.id) }
                                                 },
-                                                label = { Text(preset.shortLabelEs, maxLines = 1, softWrap = false) }
+                                                label = { Text(preset.localizedShortLabel(s), maxLines = 1, softWrap = false) }
                                             )
                                         }
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = currentPreset.descriptionEs,
+                                        text = currentPreset.localizedDesc(s),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textMuted
                                     )
@@ -1534,11 +1732,14 @@ fun SettingsScreen(
 
                             item {
                                 SettingsSectionCard(
-                                    title = "Modelos locales ONNX (Super-Resolución)",
+                                    title = s.t("Modelos locales ONNX (Super-Resolución)", "Local ONNX Models (Super-Resolution)"),
                                     icon = Icons.Default.AutoAwesome
                                 ) {
                                     Text(
-                                        text = "Descarga o administra los modelos neuronales sin conexión que mejoran la nitidez de mangas e ilustraciones dentro del dispositivo.",
+                                        text = s.t(
+                                            "Descarga o administra los modelos neuronales sin conexión que mejoran la nitidez de mangas e ilustraciones dentro del dispositivo.",
+                                            "Download or manage offline neural models that sharpen manga and artwork directly on your device."
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
@@ -1607,8 +1808,12 @@ fun SettingsScreen(
                             item {
                                 KuroActionTile(
                                     icon = Icons.Default.Lock,
-                                    title = "Ir al Baúl Privado",
-                                    subtitle = if (vaultUnlocked) "Bóveda abierta (${vaultItems.size} elementos)" else "Abrir pantalla protegida",
+                                    title = s.t("Ir al Baúl Privado", "Open Private Vault"),
+                                    subtitle = if (vaultUnlocked) {
+                                        s.t("Bóveda abierta (${vaultItems.size} elementos)", "Vault unlocked (${vaultItems.size} items)")
+                                    } else {
+                                        s.t("Abrir pantalla protegida", "Open protected vault screen")
+                                    },
                                     accent = kuro.accentSecondary,
                                     onClick = { onNavigateTab(NavTab.PRIVATE) }
                                 )
@@ -1617,7 +1822,7 @@ fun SettingsScreen(
 
                         SettingsCategory.ALMACENAMIENTO -> {
                             item {
-                                SettingsSectionCard(title = "Espacio del dispositivo y Kuro Library", icon = Icons.Default.Storage) {
+                                SettingsSectionCard(title = s.t("Espacio del dispositivo y Kuro Library", "Device & Kuro Library storage"), icon = Icons.Default.Storage) {
                                     val totalAccountedKuro = storageStats.internalBytes +
                                         storageStats.videosInternalBytes +
                                         storageStats.musicBytes +
@@ -1630,7 +1835,10 @@ fun SettingsScreen(
                                     val otherInternalBytes = (realAppUsed - totalAccountedKuro).coerceAtLeast(0L)
 
                                     Text(
-                                        text = "Disponible: ${MangaStorageOptimizer.formatBytesReadable(storageStats.availableBytes)} · Ocupado real por la app: ${MangaStorageOptimizer.formatBytesReadable(realAppUsed)}",
+                                        text = s.t(
+                                            "Disponible: ${MangaStorageOptimizer.formatBytesReadable(storageStats.availableBytes)} · Ocupado real por la app: ${MangaStorageOptimizer.formatBytesReadable(realAppUsed)}",
+                                            "Free: ${MangaStorageOptimizer.formatBytesReadable(storageStats.availableBytes)} · App disk footprint: ${MangaStorageOptimizer.formatBytesReadable(realAppUsed)}"
+                                        ),
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
@@ -1638,13 +1846,13 @@ fun SettingsScreen(
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                         KuroStatMetricTile(
-                                            label = "Biblioteca (${storageStats.internalCount})",
+                                            label = s.t("Biblioteca (${storageStats.internalCount})", "Library (${storageStats.internalCount})"),
                                             value = MangaStorageOptimizer.formatBytesReadable(storageStats.internalBytes),
                                             accent = kuro.accent,
                                             modifier = Modifier.weight(1f)
                                         )
                                         KuroStatMetricTile(
-                                            label = "Referencias (${storageStats.referenceCount})",
+                                            label = s.t("Referencias (${storageStats.referenceCount})", "References (${storageStats.referenceCount})"),
                                             value = MangaStorageOptimizer.formatBytesReadable(storageStats.referenceBytes),
                                             accent = kuro.success,
                                             modifier = Modifier.weight(1f)
@@ -1653,13 +1861,13 @@ fun SettingsScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                         KuroStatMetricTile(
-                                            label = "Vídeos (${storageStats.videosInternalCount})",
+                                            label = s.t("Vídeos (${storageStats.videosInternalCount})", "Videos (${storageStats.videosInternalCount})"),
                                             value = MangaStorageOptimizer.formatBytesReadable(storageStats.videosInternalBytes),
                                             accent = kuro.infoAccent,
                                             modifier = Modifier.weight(1f)
                                         )
                                         KuroStatMetricTile(
-                                            label = "Música (${storageStats.musicCount})",
+                                            label = s.t("Música (${storageStats.musicCount})", "Music (${storageStats.musicCount})"),
                                             value = MangaStorageOptimizer.formatBytesReadable(storageStats.musicBytes),
                                             accent = kuro.accentSecondary,
                                             modifier = Modifier.weight(1f)
@@ -1668,13 +1876,13 @@ fun SettingsScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                         KuroStatMetricTile(
-                                            label = "Modelos IA (${storageStats.aiModelsCount})",
+                                            label = s.t("Modelos IA (${storageStats.aiModelsCount})", "AI Models (${storageStats.aiModelsCount})"),
                                             value = MangaStorageOptimizer.formatBytesReadable(storageStats.aiModelsBytes),
                                             accent = kuro.warning,
                                             modifier = Modifier.weight(1f)
                                         )
                                         KuroStatMetricTile(
-                                            label = "Chats, Portadas y Caché Trad.",
+                                            label = s.t("Chats, Portadas y Caché Trad.", "Chats, Covers & Trans. Cache"),
                                             value = MangaStorageOptimizer.formatBytesReadable(storageStats.aiWorkspaceBytes + storageStats.libraryMetaBytes),
                                             accent = kuro.textSecondary,
                                             modifier = Modifier.weight(1f)
@@ -1683,7 +1891,10 @@ fun SettingsScreen(
                                     if (otherInternalBytes > 2L * 1024L * 1024L) {
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Text(
-                                            text = "Otros datos internos (BD, ML Kit, datos Web): ${MangaStorageOptimizer.formatBytesReadable(otherInternalBytes)}",
+                                            text = s.t(
+                                                "Otros datos internos (BD, ML Kit, datos Web): ${MangaStorageOptimizer.formatBytesReadable(otherInternalBytes)}",
+                                                "Other internal data (DB, ML Kit, WebView data): ${MangaStorageOptimizer.formatBytesReadable(otherInternalBytes)}"
+                                            ),
                                             fontFamily = KuroMonoFont,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = kuro.textMuted
@@ -1707,16 +1918,19 @@ fun SettingsScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                             Text(
-                                                text = "Temporales, caché y restos basura",
+                                                text = s.t("Temporales, caché y restos basura", "Temp files, cache & leftover junk"),
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = kuro.textPrimary
                                             )
                                             Text(
                                                 text = if (storageStats.orphanResidualBytes > 0L) {
-                                                    "${MangaStorageOptimizer.formatBytesReadable(storageStats.orphanResidualBytes)} recuperables (cachés web/imágenes y archivos extraídos)"
+                                                    s.t(
+                                                        "${MangaStorageOptimizer.formatBytesReadable(storageStats.orphanResidualBytes)} recuperables (cachés web/imágenes y archivos extraídos)",
+                                                        "${MangaStorageOptimizer.formatBytesReadable(storageStats.orphanResidualBytes)} reclaimable (web/image caches & extracted leftovers)"
+                                                    )
                                                 } else {
-                                                    "Sin caché residual ni carpetas huérfanas"
+                                                    s.t("Sin caché residual ni carpetas huérfanas", "No residual cache or orphan folders")
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = if (storageStats.orphanResidualBytes > 0L) kuro.warning else kuro.textMuted
@@ -1733,7 +1947,7 @@ fun SettingsScreen(
                                             Icon(Icons.Default.CleaningServices, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(6.dp))
                                             Text(
-                                                text = if (isCleaningResidualStorage) "Limpiando..." else "Limpiar",
+                                                text = if (isCleaningResidualStorage) s.t("Limpiando...", "Cleaning...") else s.t("Limpiar", "Clean"),
                                                 color = kuro.textPrimary,
                                                 maxLines = 1,
                                                 softWrap = false
@@ -1754,7 +1968,7 @@ fun SettingsScreen(
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier.heightIn(min = 48.dp).testTag("run_diagnostics_button")
                                         ) {
-                                            Text(if (isDiagnosing) "Analizando..." else "Diagnosticar archivos", maxLines = 1, softWrap = false)
+                                            Text(if (isDiagnosing) s.t("Analizando...", "Scanning...") else s.t("Diagnosticar archivos", "Check files"), maxLines = 1, softWrap = false)
                                         }
                                         OutlinedButton(
                                             onClick = { showFreeModal = true },
@@ -1763,18 +1977,18 @@ fun SettingsScreen(
                                         ) {
                                             Icon(Icons.Default.CleaningServices, null, tint = kuro.danger, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Liberar copias", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                            Text(s.t("Liberar copias", "Free internal copies"), color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
                             }
 
                             item {
-                                SettingsSectionCard(title = "Bóveda Privada (Sección protegida)", icon = Icons.Default.Lock) {
+                                SettingsSectionCard(title = s.t("Bóveda Privada (Sección protegida)", "Private Vault (Protected section)"), icon = Icons.Default.Lock) {
                                     val hasVaultData = vaultConfigured || storageStats.vaultBytes > 0L || storageStats.vaultCount > 0
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                         KuroStatMetricTile(
-                                            label = "Archivos cifrados",
+                                            label = s.t("Archivos cifrados", "Encrypted files"),
                                             value = "${storageStats.vaultCount}",
                                             accent = kuro.accentSecondary,
                                             modifier = Modifier
@@ -1782,7 +1996,7 @@ fun SettingsScreen(
                                                 .testTag("settings_vault_storage_box")
                                         )
                                         KuroStatMetricTile(
-                                            label = "Espacio ocupado",
+                                            label = s.t("Espacio ocupado", "Space used"),
                                             value = MangaStorageOptimizer.formatBytesReadable(storageStats.vaultBytes),
                                             accent = kuro.accentSecondary,
                                             modifier = Modifier.weight(1f)
@@ -1791,9 +2005,15 @@ fun SettingsScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Text(
                                         text = if (hasVaultData) {
-                                            "Protegida con cifrado AES-256. Para inspeccionar su contenido, borrar elementos o eliminar la bóveda completa deberás ingresar tu código de acceso obligatoriamente."
+                                            s.t(
+                                                "Protegida con cifrado AES-256. Para inspeccionar su contenido, borrar elementos o eliminar la bóveda completa deberás ingresar tu código de acceso obligatoriamente.",
+                                                "Protected with AES-256 encryption. Your passcode is always required to inspect, delete items, or wipe the vault."
+                                            )
                                         } else {
-                                            "No hay archivos cifrados ni una bóveda configurada en este dispositivo."
+                                            s.t(
+                                                "No hay archivos cifrados ni una bóveda configurada en este dispositivo.",
+                                                "No encrypted files or configured vault on this device."
+                                            )
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
@@ -1823,7 +2043,7 @@ fun SettingsScreen(
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Inspeccionar con código", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                                Text(s.t("Inspeccionar con código", "Inspect with PIN"), color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                             }
                                             Button(
                                                 onClick = {
@@ -1839,7 +2059,7 @@ fun SettingsScreen(
                                             ) {
                                                 Icon(Icons.Default.DeleteForever, null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Eliminar bóveda", maxLines = 1, softWrap = false)
+                                                Text(s.t("Eliminar bóveda", "Delete vault"), maxLines = 1, softWrap = false)
                                             }
                                         }
                                     }
@@ -1853,12 +2073,15 @@ fun SettingsScreen(
                                     else allDownloads.filter { it.category == selectedDownloadFilter }
                                 }
                                 SettingsSectionCard(
-                                    title = "Todo lo descargado (${filteredDownloads.size})",
+                                    title = s.t("Todo lo descargado (${filteredDownloads.size})", "All downloaded items (${filteredDownloads.size})"),
                                     icon = Icons.Default.Archive
                                 ) {
                                     if (allDownloads.isEmpty()) {
                                         Text(
-                                            text = "No hay elementos internos descargados actualmente (mangas, vídeos, música ni modelos offline).",
+                                            text = s.t(
+                                                "No hay elementos internos descargados actualmente (mangas, vídeos, música ni modelos offline).",
+                                                "No internal items downloaded yet (manga, videos, music, or offline models)."
+                                            ),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = kuro.textMuted
                                         )
@@ -1871,7 +2094,7 @@ fun SettingsScreen(
                                             FilterChip(
                                                 selected = selectedDownloadFilter == null,
                                                 onClick = { selectedDownloadFilter = null },
-                                                label = { Text("Todos (${allDownloads.size})", maxLines = 1, softWrap = false) }
+                                                label = { Text(s.t("Todos (${allDownloads.size})", "All (${allDownloads.size})"), maxLines = 1, softWrap = false) }
                                             )
                                             DownloadedStorageCategory.entries.forEach { cat ->
                                                 val count = allDownloads.count { it.category == cat }
@@ -1881,7 +2104,7 @@ fun SettingsScreen(
                                                         onClick = {
                                                             selectedDownloadFilter = if (selectedDownloadFilter == cat) null else cat
                                                         },
-                                                        label = { Text("${cat.labelEs} ($count)", maxLines = 1, softWrap = false) }
+                                                        label = { Text("${cat.localizedLabel(s)} ($count)", maxLines = 1, softWrap = false) }
                                                     )
                                                 }
                                             }
@@ -1914,7 +2137,7 @@ fun SettingsScreen(
                                                             overflow = TextOverflow.Ellipsis
                                                         )
                                                         Text(
-                                                            text = "${entry.category.labelEs} · ${entry.subtitle}",
+                                                            text = "${entry.category.localizedLabel(s)} · ${entry.subtitle}",
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = kuro.textMuted,
                                                             maxLines = 1,
@@ -1941,16 +2164,23 @@ fun SettingsScreen(
                                 }
                                 val currentPreset = MangaCompressionPreset.fromId(settings.mangaOptimizationPreset)
 
-                                SettingsSectionCard(title = "Compresor de mangas sin pérdida visual", icon = Icons.Default.Compress) {
+                                SettingsSectionCard(
+                                    title = s.t("Compresor de mangas sin pérdida visual", "Visually lossless manga compressor"),
+                                    icon = Icons.Default.Compress
+                                ) {
                                     SettingToggleRow(
-                                        label = "Optimizar automáticamente nuevos mangas y descargas",
+                                        label = s.t("Optimizar automáticamente nuevos mangas y descargas", "Auto-optimize new manga and downloads"),
                                         checked = settings.autoOptimizeMangaStorage
                                     ) { enabled ->
                                         onUpdateSettings { it.copy(autoOptimizeMangaStorage = enabled) }
                                     }
 
                                     Spacer(modifier = Modifier.height(6.dp))
-                                    Text("Nivel de compresión (resolución 100% original):", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+                                    Text(
+                                        s.t("Nivel de compresión (resolución 100% original):", "Compression preset (100% original resolution):"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = kuro.textPrimary
+                                    )
                                     Spacer(modifier = Modifier.height(6.dp))
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1963,13 +2193,13 @@ fun SettingsScreen(
                                                 onClick = {
                                                     onUpdateSettings { it.copy(mangaOptimizationPreset = preset.id) }
                                                 },
-                                                label = { Text(preset.shortLabelEs, maxLines = 1, softWrap = false) }
+                                                label = { Text(preset.localizedShortLabel(s), maxLines = 1, softWrap = false) }
                                             )
                                         }
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Text(
-                                        text = currentPreset.descriptionEs,
+                                        text = currentPreset.localizedDesc(s),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textMuted
                                     )
@@ -1981,7 +2211,7 @@ fun SettingsScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
-                                            text = "Mangas (${selectedOptimizeIds.size} / ${optimizableMangas.size})",
+                                            text = "Manga (${selectedOptimizeIds.size} / ${optimizableMangas.size})",
                                             fontFamily = KuroMonoFont,
                                             style = MaterialTheme.typography.labelMedium,
                                             color = kuro.accent
@@ -2004,11 +2234,11 @@ fun SettingsScreen(
                                                 },
                                                 modifier = Modifier.testTag("optimize_select_all_button")
                                             ) {
-                                                Text("Todos", color = kuro.accent)
+                                                Text(s.t("Todos", "All"), color = kuro.accent)
                                             }
                                             if (selectedOptimizeIds.isNotEmpty()) {
                                                 TextButton(onClick = { selectedOptimizeIds.clear() }) {
-                                                    Text("Ninguno", color = kuro.textSecondary)
+                                                    Text(s.t("Ninguno", "None"), color = kuro.textSecondary)
                                                 }
                                             }
                                         }
@@ -2016,7 +2246,7 @@ fun SettingsScreen(
 
                                     if (optimizableMangas.isEmpty()) {
                                         Text(
-                                            text = "No tienes mangas de imágenes en tu biblioteca.",
+                                            text = s.t("No tienes mangas de imágenes en tu biblioteca.", "No image-based manga in your library."),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = kuro.textMuted,
                                             modifier = Modifier.padding(vertical = 8.dp)
@@ -2031,7 +2261,11 @@ fun SettingsScreen(
                                         ) {
                                             optimizableMangas.forEach { m ->
                                                 val checked = selectedOptimizeIds.contains(m.id)
-                                                val chLabel = if (m.chapters.isNotEmpty()) "${m.chapters.size} caps." else "${m.pageCount} págs."
+                                                val chLabel = if (m.chapters.isNotEmpty()) {
+                                                    s.t("${m.chapters.size} caps.", "${m.chapters.size} ch.")
+                                                } else {
+                                                    s.t("${m.pageCount} págs.", "${m.pageCount} pp.")
+                                                }
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     modifier = Modifier
@@ -2120,16 +2354,23 @@ fun SettingsScreen(
                                         Icon(Icons.Default.Compress, null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text(
-                                            if (isOptimizingStorage) "Optimizando..." else "Optimizar seleccionados (${selectedOptimizeIds.size})"
+                                            if (isOptimizingStorage) s.t("Optimizando...", "Optimizing...")
+                                            else s.t("Optimizar seleccionados (${selectedOptimizeIds.size})", "Optimize selected (${selectedOptimizeIds.size})")
                                         )
                                     }
                                 }
                             }
 
                             item {
-                                SettingsSectionCard(title = "Exportación independiente al dispositivo", icon = Icons.Default.FileDownload) {
+                                SettingsSectionCard(
+                                    title = s.t("Exportación independiente al dispositivo", "Standalone export to device"),
+                                    icon = Icons.Default.FileDownload
+                                ) {
                                     Text(
-                                        text = "Selecciona uno, varios o todos tus mangas, libros y novelas para guardarlos fuera de la aplicación.",
+                                        text = s.t(
+                                            "Selecciona uno, varios o todos tus mangas, libros y novelas para guardarlos fuera de la aplicación.",
+                                            "Select one, several, or all manga, books, and novels to save outside the app."
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
@@ -2140,7 +2381,7 @@ fun SettingsScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Text(
-                                            text = "Contenidos (${selectedExportIds.size} / ${mangas.size})",
+                                            text = s.t("Contenidos (${selectedExportIds.size} / ${mangas.size})", "Items (${selectedExportIds.size} / ${mangas.size})"),
                                             fontFamily = KuroMonoFont,
                                             style = MaterialTheme.typography.labelMedium,
                                             color = kuro.accent
@@ -2155,11 +2396,11 @@ fun SettingsScreen(
                                             ) {
                                                 Icon(Icons.Default.DoneAll, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Todos", color = kuro.accent)
+                                                Text(s.t("Todos", "All"), color = kuro.accent)
                                             }
                                             if (selectedExportIds.isNotEmpty()) {
                                                 TextButton(onClick = { selectedExportIds.clear() }) {
-                                                    Text("Ninguno", color = kuro.textSecondary)
+                                                    Text(s.t("Ninguno", "None"), color = kuro.textSecondary)
                                                 }
                                             }
                                         }
@@ -2167,7 +2408,7 @@ fun SettingsScreen(
 
                                     if (mangas.isEmpty()) {
                                         Text(
-                                            text = "No tienes mangas ni libros descargados en tu biblioteca.",
+                                            text = s.t("No tienes mangas ni libros descargados en tu biblioteca.", "No manga or books downloaded in your library."),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = kuro.textMuted,
                                             modifier = Modifier.padding(vertical = 8.dp)
@@ -2183,7 +2424,11 @@ fun SettingsScreen(
                                             mangas.forEach { m ->
                                                 val checked = selectedExportIds.contains(m.id)
                                                 val mb = m.fileSize / (1024f * 1024f)
-                                                val chLabel = if (m.chapters.isNotEmpty()) "${m.chapters.size} caps." else "${m.pageCount} págs."
+                                                val chLabel = if (m.chapters.isNotEmpty()) {
+                                                    s.t("${m.chapters.size} caps.", "${m.chapters.size} ch.")
+                                                } else {
+                                                    s.t("${m.pageCount} págs.", "${m.pageCount} pp.")
+                                                }
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     modifier = Modifier
@@ -2229,7 +2474,7 @@ fun SettingsScreen(
                                     }
 
                                     Spacer(modifier = Modifier.height(12.dp))
-                                    Text("Formato de exportación:", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+                                    Text(s.t("Formato de exportación:", "Export format:"), style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2259,10 +2504,22 @@ fun SettingsScreen(
 
                                     Spacer(modifier = Modifier.height(6.dp))
                                     val formatNote = when (selectedExportFormat) {
-                                        BackupExportFormat.KUROBACKUP -> "Respaldo integral Kuro: conserva título, autor, metadatos, capítulos, imágenes originales y textos completos."
-                                        BackupExportFormat.ZIP -> "Carpetas por obra y capítulo (Obra/Capítulo 1/...) con imágenes originales y textos."
-                                        BackupExportFormat.PDF -> "Documento portable de lectura universal en calidad original."
-                                        BackupExportFormat.EPUB -> "Estándar para lectores externos: libros y cómics EPUB por capítulos."
+                                        BackupExportFormat.KUROBACKUP -> s.t(
+                                            "Respaldo integral Kuro: conserva título, autor, metadatos, capítulos, imágenes originales y textos completos.",
+                                            "Full Kuro archive: preserves title, author, metadata, chapters, original images, and full text."
+                                        )
+                                        BackupExportFormat.ZIP -> s.t(
+                                            "Carpetas por obra y capítulo (Obra/Capítulo 1/...) con imágenes originales y textos.",
+                                            "Folders by work and chapter (Title/Chapter 1/...) with original images and text."
+                                        )
+                                        BackupExportFormat.PDF -> s.t(
+                                            "Documento portable de lectura universal en calidad original.",
+                                            "Universal portable reading document in original quality."
+                                        )
+                                        BackupExportFormat.EPUB -> s.t(
+                                            "Estándar para lectores externos: libros y cómics EPUB por capítulos.",
+                                            "Standard for external readers: EPUB books and comics by chapter."
+                                        )
                                     }
                                     Text(text = formatNote, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
 
@@ -2289,31 +2546,34 @@ fun SettingsScreen(
                                     ) {
                                         Icon(Icons.Default.FileDownload, null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Exportar (${selectedExportIds.size}) en .${selectedExportFormat.ext}")
+                                        Text(s.t("Exportar (${selectedExportIds.size}) en .${selectedExportFormat.ext}", "Export (${selectedExportIds.size}) as .${selectedExportFormat.ext}"))
                                     }
                                 }
                             }
 
                             item {
-                                SettingsSectionCard(title = "Copias de seguridad rápidas", icon = Icons.Default.Backup) {
+                                SettingsSectionCard(
+                                    title = s.t("Copias de seguridad rápidas", "Quick backups"),
+                                    icon = Icons.Default.Backup
+                                ) {
                                     BackupActionRow(
-                                        title = "Ajustes y progreso de lectura (.JSON)",
-                                        subtitle = "Preferencias, marcadores y página actual.",
-                                        buttonText = "Exportar",
+                                        title = s.t("Ajustes y progreso de lectura (.JSON)", "Settings & reading progress (.JSON)"),
+                                        subtitle = s.t("Preferencias, marcadores y página actual.", "Preferences, bookmarks, and current page."),
+                                        buttonText = s.t("Exportar", "Export"),
                                         onClick = { onExportBackup(BackupScope.CONFIG_PROGRESS, BackupCustomOptions()) }
                                     )
                                     Spacer(modifier = Modifier.height(10.dp))
                                     BackupActionRow(
-                                        title = "Biblioteca y organización (.JSON)",
-                                        subtitle = "Fichas, series, colecciones, marcadores y ajustes.",
-                                        buttonText = "Exportar",
+                                        title = s.t("Biblioteca y organización (.JSON)", "Library & organization (.JSON)"),
+                                        subtitle = s.t("Fichas, series, colecciones, marcadores y ajustes.", "Entries, series, collections, bookmarks, and settings."),
+                                        buttonText = s.t("Exportar", "Export"),
                                         onClick = { onExportBackup(BackupScope.LIBRARY_ORG, BackupCustomOptions()) }
                                     )
                                     Spacer(modifier = Modifier.height(10.dp))
                                     BackupActionRow(
-                                        title = "Copia completa con archivos (.ZIP)",
-                                        subtitle = "Empaqueta copias internas físicas y manifiesto completo.",
-                                        buttonText = "Exportar ZIP",
+                                        title = s.t("Copia completa con archivos (.ZIP)", "Full backup with files (.ZIP)"),
+                                        subtitle = s.t("Empaqueta copias internas físicas y manifiesto completo.", "Packages internal files and complete manifest."),
+                                        buttonText = s.t("Exportar ZIP", "Export ZIP"),
                                         onClick = onExportFullZip
                                     )
                                     Spacer(modifier = Modifier.height(10.dp))
@@ -2322,15 +2582,21 @@ fun SettingsScreen(
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                     ) {
-                                        Text("Configurar respaldo personalizado...", color = kuro.textPrimary)
+                                        Text(s.t("Configurar respaldo personalizado...", "Configure custom backup..."), color = kuro.textPrimary)
                                     }
                                 }
                             }
 
                             item {
-                                SettingsSectionCard(title = "Importar y recuperar respaldo", icon = Icons.Default.Restore) {
+                                SettingsSectionCard(
+                                    title = s.t("Importar y recuperar respaldo", "Import & restore backup"),
+                                    icon = Icons.Default.Restore
+                                ) {
                                     Text(
-                                        text = "Selecciona un archivo .kurobackup, .zip o .json para inspeccionarlo, detectar duplicados y restaurar.",
+                                        text = s.t(
+                                            "Selecciona un archivo .kurobackup, .zip o .json para inspeccionarlo, detectar duplicados y restaurar.",
+                                            "Select a .kurobackup, .zip, or .json file to inspect, detect duplicates, and restore."
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
@@ -2341,7 +2607,7 @@ fun SettingsScreen(
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("import_backup_button")
                                     ) {
-                                        Text("Importar respaldo (.kurobackup / .zip / .json)")
+                                        Text(s.t("Importar respaldo (.kurobackup / .zip / .json)", "Import backup (.kurobackup / .zip / .json)"))
                                     }
                                 }
                             }
@@ -2406,7 +2672,10 @@ fun SettingsScreen(
                             }
 
                             item {
-                                SettingsSectionCard(title = "Diagnóstico interno y rendimiento", icon = Icons.Default.Memory) {
+                                SettingsSectionCard(
+                                    title = s.t("Diagnóstico interno y rendimiento", "Internal diagnostics & performance"),
+                                    icon = Icons.Default.Memory
+                                ) {
                                     val profile = remember(activeCategory, systemDiagnostics.size) {
                                         AdaptiveResourceManager.recommendProfile(context)
                                     }
@@ -2420,7 +2689,10 @@ fun SettingsScreen(
                                     }
 
                                     Text(
-                                        text = "Perfil adaptativo en tiempo real según memoria y espacio libre (registro sanitizado sin enlaces ni cookies).",
+                                        text = s.t(
+                                            "Perfil adaptativo en tiempo real según memoria y espacio libre (registro sanitizado sin enlaces ni cookies).",
+                                            "Real-time adaptive profile based on memory and free space (sanitized log without links or cookies)."
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
@@ -2428,13 +2700,13 @@ fun SettingsScreen(
 
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         KuroStatMetricTile(
-                                            label = "RAM disp. / total",
+                                            label = s.t("RAM disp. / total", "Free / total RAM"),
                                             value = "${profile.availableRamMb}/${profile.totalRamMb} MB",
                                             accent = if (profile.isLowRamDevice) kuro.warning else kuro.infoAccent,
                                             modifier = Modifier.weight(1f)
                                         )
                                         KuroStatMetricTile(
-                                            label = "Hilos novela / manga",
+                                            label = s.t("Hilos novela / manga", "Novel / manga threads"),
                                             value = "${profile.novelExtractConcurrency}x · ${profile.mangaImageConcurrency}x",
                                             accent = kuro.accent,
                                             modifier = Modifier.weight(1f)
@@ -2443,13 +2715,13 @@ fun SettingsScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         KuroStatMetricTile(
-                                            label = "Lote · Tareas activas",
+                                            label = s.t("Lote · Tareas activas", "Batch · Active tasks"),
                                             value = "${profile.translationBatchChars} · $activeBackgroundTasksCount",
                                             accent = if (activeBackgroundTasksCount > 0) kuro.accent else kuro.accentSecondary,
                                             modifier = Modifier.weight(1f)
                                         )
                                         KuroStatMetricTile(
-                                            label = "Eventos guardados",
+                                            label = s.t("Eventos guardados", "Saved events"),
                                             value = "${systemDiagnostics.size}",
                                             accent = if (errorCounts.isNotEmpty()) kuro.warning else kuro.success,
                                             modifier = Modifier.weight(1f)
@@ -2464,7 +2736,7 @@ fun SettingsScreen(
                                         FilterChip(
                                             selected = selectedDiagnosticCategory == null,
                                             onClick = { selectedDiagnosticCategory = null },
-                                            label = { Text("Todas (${systemDiagnostics.size})") }
+                                            label = { Text(s.t("Todas (${systemDiagnostics.size})", "All (${systemDiagnostics.size})")) }
                                         )
                                         KuroErrorCategory.entries.forEach { cat ->
                                             val cnt = errorCounts[cat] ?: 0
@@ -2474,7 +2746,7 @@ fun SettingsScreen(
                                                     onClick = {
                                                         selectedDiagnosticCategory = if (selectedDiagnosticCategory == cat) null else cat
                                                     },
-                                                    label = { Text("${cat.labelEs} ($cnt)") }
+                                                    label = { Text("${cat.localizedLabel(s)} ($cnt)") }
                                                 )
                                             }
                                         }
@@ -2491,7 +2763,7 @@ fun SettingsScreen(
                                                 .padding(12.dp)
                                         ) {
                                             Text(
-                                                text = "Sin eventos registrados en esta categoría.",
+                                                text = s.t("Sin eventos registrados en esta categoría.", "No events logged in this category."),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = kuro.textMuted
                                             )
@@ -2567,7 +2839,7 @@ fun SettingsScreen(
                                                 val report = KuroDiagnostics.formatExportReport()
                                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                                 cm?.setPrimaryClip(ClipData.newPlainText("Kuro Diagnostics", report))
-                                                onShowMessage("Reporte técnico sanitizado copiado al portapapeles")
+                                                onShowMessage(s.t("Reporte técnico sanitizado copiado al portapapeles", "Sanitized technical report copied to clipboard"))
                                             },
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier
@@ -2576,7 +2848,7 @@ fun SettingsScreen(
                                         ) {
                                             Icon(Icons.Default.ContentCopy, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Copiar reporte", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                            Text(s.t("Copiar reporte", "Copy report"), color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                         }
                                         OutlinedButton(
                                             enabled = systemDiagnostics.isNotEmpty(),
@@ -2588,7 +2860,7 @@ fun SettingsScreen(
                                         ) {
                                             Icon(Icons.Default.CleaningServices, null, tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Limpiar log", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                            Text(s.t("Limpiar log", "Clear log"), color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -2597,7 +2869,10 @@ fun SettingsScreen(
                             item {
                                 SettingsSectionCard(title = s.settingsTabMaintenance, icon = Icons.Default.Build) {
                                     Text(
-                                        text = "Elimina toda tu biblioteca local, copias internas, series, colecciones personalizadas y progreso guardado.",
+                                        text = s.t(
+                                            "Elimina toda tu biblioteca local, copias internas, series, colecciones personalizadas y progreso guardado.",
+                                            "Deletes your entire local library, internal copies, series, custom collections, and saved progress."
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
@@ -2654,11 +2929,14 @@ fun SettingsScreen(
                 resetVaultError = null
             },
             containerColor = kuro.bgCard,
-            title = { Text("¿Restablecer toda la biblioteca?", color = kuro.textPrimary) },
+            title = { Text(s.t("¿Restablecer toda la biblioteca?", "Reset entire library?"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Se borrarán todas las copias internas de biblioteca, series, marcadores y progreso guardado en Kuro Library.",
+                        s.t(
+                            "Se borrarán todas las copias internas de biblioteca, series, marcadores y progreso guardado en Kuro Library.",
+                            "All internal library copies, series, bookmarks, and saved reading progress in Kuro will be deleted."
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textSecondary
                     )
@@ -2685,13 +2963,13 @@ fun SettingsScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "También eliminar la Bóveda Privada",
+                                    s.t("También eliminar la Bóveda Privada", "Also delete the Private Vault"),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = kuro.danger
                                 )
                                 Text(
-                                    "${storageStats.vaultCount} archivo(s) cifrado(s) · $vaultMbStr",
+                                    s.t("${storageStats.vaultCount} archivo(s) cifrado(s) · $vaultMbStr", "${storageStats.vaultCount} encrypted file(s) · $vaultMbStr"),
                                     fontFamily = KuroMonoFont,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = kuro.textMuted
@@ -2705,7 +2983,7 @@ fun SettingsScreen(
                                     resetVaultPassword = it
                                     resetVaultError = null
                                 },
-                                label = { Text("Contraseña de la Bóveda Privada") },
+                                label = { Text(s.t("Contraseña de la Bóveda Privada", "Private Vault password")) },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -2736,7 +3014,7 @@ fun SettingsScreen(
                                     resetIncludeVault = false
                                     onClearAllData(wipeVault)
                                 } else {
-                                    resetVaultError = "Contraseña de bóveda incorrecta"
+                                    resetVaultError = s.t("Contraseña de bóveda incorrecta", "Incorrect vault password")
                                 }
                             }
                         } else {
@@ -2749,7 +3027,12 @@ fun SettingsScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
                     modifier = Modifier.testTag("confirm_reset_all_btn")
-                ) { Text(if (resetIncludeVault) "Borrar todo + Bóveda" else "Sí, borrar biblioteca") }
+                ) {
+                    Text(
+                        if (resetIncludeVault) s.t("Borrar todo + Bóveda", "Erase all + Vault")
+                        else s.t("Sí, borrar biblioteca", "Yes, reset library")
+                    )
+                }
             },
             dismissButton = {
                 TextButton(
@@ -2759,7 +3042,7 @@ fun SettingsScreen(
                         resetVaultPassword = ""
                         resetVaultError = null
                     }
-                ) { Text("Cancelar", color = kuro.textSecondary) }
+                ) { Text(s.cancel, color = kuro.textSecondary) }
             }
         )
     }
@@ -2768,11 +3051,14 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showStorageVaultAuthDialog = false },
             containerColor = kuro.bgCard,
-            title = { Text("Contraseña del Baúl Privado", color = kuro.textPrimary) },
+            title = { Text(s.t("Contraseña del Baúl Privado", "Private Vault password"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Ingresa la contraseña maestra para inspeccionar el desglose detallado de la Bóveda Privada (${String.format("%.1f MB", storageStats.vaultBytes / (1024f * 1024f))}).",
+                        s.t(
+                            "Ingresa la contraseña maestra para inspeccionar el desglose detallado de la Bóveda Privada (${String.format("%.1f MB", storageStats.vaultBytes / (1024f * 1024f))}).",
+                            "Enter the master password to inspect the Private Vault breakdown (${String.format("%.1f MB", storageStats.vaultBytes / (1024f * 1024f))})."
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textSecondary
                     )
@@ -2782,7 +3068,7 @@ fun SettingsScreen(
                             storageVaultPwInput = it
                             storageVaultPwError = null
                         },
-                        label = { Text("Contraseña maestra") },
+                        label = { Text(s.t("Contraseña maestra", "Master password")) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -2808,16 +3094,16 @@ fun SettingsScreen(
                                 showStorageVaultAuthDialog = false
                                 showStorageVaultDetailsDialog = true
                             } else {
-                                storageVaultPwError = "Contraseña incorrecta"
+                                storageVaultPwError = s.t("Contraseña incorrecta", "Incorrect password")
                             }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Verificar") }
+                ) { Text(s.t("Verificar", "Verify")) }
             },
             dismissButton = {
                 TextButton(onClick = { showStorageVaultAuthDialog = false }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text(s.cancel, color = kuro.textSecondary)
                 }
             }
         )
@@ -2827,17 +3113,20 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showStorageVaultDetailsDialog = false },
             containerColor = kuro.bgCard,
-            title = { Text("Desglose del Baúl Privado", color = kuro.textPrimary) },
+            title = { Text(s.t("Desglose del Baúl Privado", "Private Vault breakdown"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Peso total cifrado: ${String.format("%.2f MB", storageStats.vaultBytes / (1024f * 1024f))} · ${vaultItems.size} elementos",
+                        text = s.t(
+                            "Peso total cifrado: ${String.format("%.2f MB", storageStats.vaultBytes / (1024f * 1024f))} · ${vaultItems.size} elementos",
+                            "Total encrypted size: ${String.format("%.2f MB", storageStats.vaultBytes / (1024f * 1024f))} · ${vaultItems.size} items"
+                        ),
                         fontFamily = KuroMonoFont,
                         style = MaterialTheme.typography.labelMedium,
                         color = kuro.accentSecondary
                     )
                     if (vaultItems.isEmpty()) {
-                        Text("No hay elementos cifrados actualmente.", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                        Text(s.t("No hay elementos cifrados actualmente.", "No encrypted items yet."), style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
                     } else {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -2887,7 +3176,7 @@ fun SettingsScreen(
                                     ) {
                                         Icon(
                                             Icons.Default.Delete,
-                                            contentDescription = "Eliminar del baúl",
+                                            contentDescription = s.t("Eliminar del baúl", "Remove from vault"),
                                             tint = kuro.danger,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -2902,7 +3191,7 @@ fun SettingsScreen(
                 Button(
                     onClick = { showStorageVaultDetailsDialog = false },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Cerrar") }
+                ) { Text(s.close) }
             }
         )
     }
@@ -2916,11 +3205,14 @@ fun SettingsScreen(
                 deleteVaultItemsPinError = null
             },
             containerColor = kuro.bgCard,
-            title = { Text("Confirmar eliminación con código", color = kuro.textPrimary) },
+            title = { Text(s.t("Confirmar eliminación con código", "Confirm deletion with PIN"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Ingresa el código de la Bóveda Privada para eliminar permanentemente ${idsToDelete.size} elemento(s) cifrado(s).",
+                        s.t(
+                            "Ingresa el código de la Bóveda Privada para eliminar permanentemente ${idsToDelete.size} elemento(s) cifrado(s).",
+                            "Enter the Private Vault password to permanently delete ${idsToDelete.size} encrypted item(s)."
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textSecondary
                     )
@@ -2931,7 +3223,7 @@ fun SettingsScreen(
                                 deleteVaultItemsPinInput = it
                                 deleteVaultItemsPinError = null
                             },
-                            label = { Text("Código / Contraseña maestra") },
+                            label = { Text(s.t("Código / Contraseña maestra", "PIN / Master password")) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -2957,7 +3249,7 @@ fun SettingsScreen(
                                     pendingDeleteVaultIds = null
                                     onDeleteVaultItems(idsToDelete)
                                 } else {
-                                    deleteVaultItemsPinError = "Código incorrecto"
+                                    deleteVaultItemsPinError = s.t("Código incorrecto", "Incorrect password")
                                 }
                             } else {
                                 pendingDeleteVaultIds = null
@@ -2966,7 +3258,7 @@ fun SettingsScreen(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Eliminar") }
+                ) { Text(s.delete) }
             },
             dismissButton = {
                 TextButton(
@@ -2975,7 +3267,7 @@ fun SettingsScreen(
                         deleteVaultItemsPinInput = ""
                         deleteVaultItemsPinError = null
                     }
-                ) { Text("Cancelar", color = kuro.textSecondary) }
+                ) { Text(s.cancel, color = kuro.textSecondary) }
             }
         )
     }
@@ -2990,11 +3282,14 @@ fun SettingsScreen(
                 }
             },
             containerColor = kuro.bgCard,
-            title = { Text("¿Eliminar toda la Bóveda Privada?", color = kuro.danger) },
+            title = { Text(s.t("¿Eliminar toda la Bóveda Privada?", "Wipe entire Private Vault?"), color = kuro.danger) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Se destruirán permanentemente todos los ${storageStats.vaultCount} archivo(s) cifrado(s) (${MangaStorageOptimizer.formatBytesReadable(storageStats.vaultBytes)}) y su clave maestra.",
+                        s.t(
+                            "Se destruirán permanentemente todos los ${storageStats.vaultCount} archivo(s) cifrado(s) (${MangaStorageOptimizer.formatBytesReadable(storageStats.vaultBytes)}) y su clave maestra.",
+                            "All ${storageStats.vaultCount} encrypted file(s) (${MangaStorageOptimizer.formatBytesReadable(storageStats.vaultBytes)}) and master key will be permanently destroyed."
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textSecondary
                     )
@@ -3005,7 +3300,7 @@ fun SettingsScreen(
                                 wipeVaultPinInput = it
                                 wipeVaultPinError = null
                             },
-                            label = { Text("Código / Contraseña maestra obligatoria") },
+                            label = { Text(s.t("Código / Contraseña maestra obligatoria", "Required PIN / Master password")) },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -3035,13 +3330,13 @@ fun SettingsScreen(
                                 showWipeVaultPinDialog = false
                                 showStorageVaultDetailsDialog = false
                             } else {
-                                wipeVaultPinError = "Código incorrecto"
+                                wipeVaultPinError = s.t("Código incorrecto", "Incorrect password")
                             }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
                     modifier = Modifier.testTag("confirm_wipe_vault_btn")
-                ) { Text(if (wipeVaultBusy) "Eliminando..." else "Eliminar bóveda") }
+                ) { Text(if (wipeVaultBusy) s.t("Eliminando...", "Deleting...") else s.t("Eliminar bóveda", "Delete vault")) }
             },
             dismissButton = {
                 TextButton(
@@ -3051,7 +3346,7 @@ fun SettingsScreen(
                         wipeVaultPinInput = ""
                         wipeVaultPinError = null
                     }
-                ) { Text("Cancelar", color = kuro.textSecondary) }
+                ) { Text(s.cancel, color = kuro.textSecondary) }
             }
         )
     }
@@ -3164,6 +3459,7 @@ private fun SettingsDocumentTranslatorCard(
     onShowMessage: (String) -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val coordinator = remember(context) { BookTranslationCoordinatorRegistry.getOrCreate(context.applicationContext) }
@@ -3218,7 +3514,10 @@ private fun SettingsDocumentTranslatorCard(
         cacheStats = withContext(Dispatchers.IO) { coordinator.cache.getStats() }
     }
 
-    SettingsSectionCard(title = "Traductor de libros, manga y documentos", icon = Icons.Default.Translate) {
+    SettingsSectionCard(
+        title = s.t("Traductor de libros, manga y documentos", "Book, manga & document translator"),
+        icon = Icons.Default.Translate
+    ) {
         // Simple Mode vs Advanced Mode selector
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -3232,16 +3531,16 @@ private fun SettingsDocumentTranslatorCard(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
-                    text = "Modo avanzado (APIs externas)",
+                    text = s.t("Modo avanzado (APIs externas)", "Advanced mode (external APIs)"),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = kuro.textPrimary
                 )
                 Text(
                     text = if (settings.translatorUiAdvancedMode) {
-                        "Configura OpenAI, Gemini, DeepSeek u otros endpoints."
+                        s.t("Configura OpenAI, Gemini, DeepSeek u otros endpoints.", "Configure OpenAI, Gemini, DeepSeek, or custom endpoints.")
                     } else {
-                        "Modo simple activo: traductor gratuito listo sin claves."
+                        s.t("Modo simple activo: traductor gratuito listo sin claves.", "Simple mode active: free translator ready without keys.")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = kuro.textSecondary
@@ -3277,20 +3576,23 @@ private fun SettingsDocumentTranslatorCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(16.dp))
                 Text(
-                    text = "Servicio gratuito integrado disponible desde el inicio",
+                    text = s.t("Servicio gratuito integrado disponible desde el inicio", "Built-in free translation ready out of the box"),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF10B981)
                 )
             }
             Text(
-                text = "Manga y libros funcionan sin crear cuentas ni introducir API Keys. Límites reales: requiere conexión, procesa bloques acotados y puede aplicar pausas automáticas breves si hay muchas solicitudes seguidas (HTTP 429).",
+                text = s.t(
+                    "Manga y libros funcionan sin crear cuentas ni introducir API Keys. Límites reales: requiere conexión, procesa bloques acotados y puede aplicar pausas automáticas breves si hay muchas solicitudes seguidas (HTTP 429).",
+                    "Manga and books work with no sign-up or API keys required. Real-world limits: requires internet, processes bounded batches, and may briefly pause on heavy consecutive requests (HTTP 429)."
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = kuro.textSecondary
             )
             if (!settings.translatorUiAdvancedMode) {
                 Text(
-                    text = "Motor actual · Manga: ${mangaProvider.name} · Libros: ${bookProvider.name}",
+                    text = s.t("Motor actual · Manga: ${mangaProvider.name} · Libros: ${bookProvider.name}", "Current engine · Manga: ${mangaProvider.name} · Books: ${bookProvider.name}"),
                     fontFamily = KuroMonoFont,
                     style = MaterialTheme.typography.labelSmall,
                     color = kuro.accent
@@ -3307,10 +3609,10 @@ private fun SettingsDocumentTranslatorCard(
                                     )
                                 )
                             }
-                            onShowMessage("Restaurado el traductor gratuito integrado para Manga y Libros")
+                            onShowMessage(s.t("Restaurado el traductor gratuito integrado para Manga y Libros", "Restored built-in free translator for Manga & Books"))
                         }
                     ) {
-                        Text("Volver al servicio gratuito predeterminado", color = kuro.accent)
+                        Text(s.t("Volver al servicio gratuito predeterminado", "Restore default free service"), color = kuro.accent)
                     }
                 }
             }
@@ -3327,7 +3629,7 @@ private fun SettingsDocumentTranslatorCard(
                 .padding(12.dp)
         ) {
             Text(
-                text = "Motor rápido para libros y novelas",
+                text = s.t("Motor rápido para libros y novelas", "Quick engine for books & novels"),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
                 color = kuro.textPrimary
@@ -3341,17 +3643,17 @@ private fun SettingsDocumentTranslatorCard(
                     selected = bookProvider.id == FREE_BUILTIN_PROVIDER_ID,
                     onClick = {
                         onUpdateSettings { it.copy(bookTranslationProviderId = FREE_BUILTIN_PROVIDER_ID) }
-                        onShowMessage("Motor de libros: Gratuito integrado")
+                        onShowMessage(s.t("Motor de libros: Gratuito integrado", "Books engine: Built-in free"))
                     },
-                    label = { Text("Gratuito", maxLines = 1, softWrap = false) }
+                    label = { Text(s.t("Gratuito", "Free"), maxLines = 1, softWrap = false) }
                 )
                 FilterChip(
                     selected = bookProvider.format == TranslationApiFormat.MLKIT_OFFLINE,
                     onClick = {
                         onUpdateSettings { it.copy(bookTranslationProviderId = MLKIT_OFFLINE_PROVIDER_ID) }
                         showOfflineModels = true
-                        val activeLabel = activeLocalProseSpec?.shortName ?: "ML Kit nativo"
-                        onShowMessage("Motor de libros: Local ($activeLabel)")
+                        val activeLabel = activeLocalProseSpec?.shortName ?: s.t("ML Kit nativo", "Native ML Kit")
+                        onShowMessage(s.t("Motor de libros: Local ($activeLabel)", "Books engine: Local ($activeLabel)"))
                     },
                     leadingIcon = {
                         Icon(Icons.Default.PhoneAndroid, null, modifier = Modifier.size(15.dp))
@@ -3365,7 +3667,7 @@ private fun SettingsDocumentTranslatorCard(
                         if (!geminiHasKey) {
                             showProviderManager = true
                         }
-                        onShowMessage("Motor de libros: ${preferredGemini.name}")
+                        onShowMessage(s.t("Motor de libros: ${preferredGemini.name}", "Books engine: ${preferredGemini.name}"))
                     },
                     leadingIcon = {
                         Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(15.dp))
@@ -3376,17 +3678,23 @@ private fun SettingsDocumentTranslatorCard(
             Text(
                 text = when (bookProvider.format) {
                     TranslationApiFormat.GEMINI_API ->
-                        if (geminiHasKey) "Gemini ofrece la mayor calidad literaria y coherencia usando bloques y contexto."
-                        else "Gemini ofrece la mayor calidad literaria, pero requiere configurar tu clave API en Proveedores."
+                        if (geminiHasKey) s.t("Gemini ofrece la mayor calidad literaria y coherencia usando bloques y contexto.", "Gemini provides the highest literary quality and context consistency.")
+                        else s.t("Gemini ofrece la mayor calidad literaria, pero requiere configurar tu clave API en Proveedores.", "Gemini offers top literary quality, but requires setting your API key in Providers.")
                     TranslationApiFormat.MLKIT_OFFLINE ->
                         if (activeLocalProseSpec != null) {
-                            "Modelo local activo: ${activeLocalProseSpec.displayName} (sin internet ni API, con respaldo automático ${if (localProseAutoFallback) "activo" else "desactivado"})."
+                            s.t(
+                                "Modelo local activo: ${activeLocalProseSpec.displayName} (sin internet ni API, con respaldo automático ${if (localProseAutoFallback) "activo" else "desactivado"}).",
+                                "Active local model: ${activeLocalProseSpec.displayName} (offline & no API, auto-fallback ${if (localProseAutoFallback) "enabled" else "disabled"})."
+                            )
                         } else {
-                            "Traducción sin internet en el dispositivo. Usa ML Kit (instantáneo) o descarga abajo un modelo abierto de prosa para mejorar la calidad."
+                            s.t(
+                                "Traducción sin internet en el dispositivo. Usa ML Kit (instantáneo) o descarga abajo un modelo abierto de prosa para mejorar la calidad.",
+                                "Offline on-device translation. Uses ML Kit (instant) or download an open prose model below for higher quality."
+                            )
                         }
                     TranslationApiFormat.FREE_BUILTIN ->
-                        "Opción sencilla sin claves ni cuentas (requiere internet)."
-                    else -> "Proveedor personalizado activo: ${bookProvider.name}."
+                        s.t("Opción sencilla sin claves ni cuentas (requiere internet).", "Simple option without keys or accounts (requires internet).")
+                    else -> s.t("Proveedor personalizado activo: ${bookProvider.name}.", "Active custom provider: ${bookProvider.name}.")
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = kuro.textSecondary
@@ -3399,7 +3707,7 @@ private fun SettingsDocumentTranslatorCard(
                 ) {
                     Icon(Icons.Default.Key, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Configurar clave API de Gemini", color = kuro.accent)
+                    Text(s.t("Configurar clave API de Gemini", "Configure Gemini API key"), color = kuro.accent)
                 }
             }
         }
@@ -3421,9 +3729,9 @@ private fun SettingsDocumentTranslatorCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Motores activos y modelos", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                        Text(s.t("Motores activos y modelos", "Active engines & models"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                         Text(
-                            text = "Manga: ${mangaProvider.name}\nLibros: ${bookProvider.name}",
+                            text = s.t("Manga: ${mangaProvider.name}\nLibros: ${bookProvider.name}", "Manga: ${mangaProvider.name}\nBooks: ${bookProvider.name}"),
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.accent
                         )
@@ -3431,13 +3739,16 @@ private fun SettingsDocumentTranslatorCard(
                     TextButton(onClick = { showApiHelp = !showApiHelp }) {
                         Icon(Icons.Default.HelpOutline, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("¿Qué es una API?", color = kuro.accent)
+                        Text(s.t("¿Qué es una API?", "What is an API?"), color = kuro.accent)
                     }
                 }
 
                 if (showApiHelp) {
                     Text(
-                        text = "Una API conecta Kuro con un proveedor externo (OpenAI, Gemini o cualquier endpoint compatible) mediante tu propia clave cifrada en Android Keystore. Escribe manualmente el identificador exacto del modelo si tu proveedor requiere uno.",
+                        text = s.t(
+                            "Una API conecta Kuro con un proveedor externo (OpenAI, Gemini o cualquier endpoint compatible) mediante tu propia clave cifrada en Android Keystore. Escribe manualmente el identificador exacto del modelo si tu proveedor requiere uno.",
+                            "An API connects Kuro to an external provider (OpenAI, Gemini, or any compatible endpoint) using your own key encrypted in Android Keystore. Enter the exact model identifier manually if required."
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textSecondary
                     )
@@ -3448,12 +3759,12 @@ private fun SettingsDocumentTranslatorCard(
                         value = mangaModelOverrideDraft,
                         onValueChange = {
                             mangaModelOverrideDraft = it
-                            onUpdateSettings { s ->
-                                s.copy(readerSettings = s.readerSettings.copy(mangaTranslationModelOverride = it.trim()))
+                            onUpdateSettings { st ->
+                                st.copy(readerSettings = st.readerSettings.copy(mangaTranslationModelOverride = it.trim()))
                             }
                         },
-                        label = { Text("Modelo manual para Manga (opcional)") },
-                        placeholder = { Text(mangaProvider.modelId.ifBlank { "Ej: gpt-4o-mini o gemini-2.5-flash" }) },
+                        label = { Text(s.t("Modelo manual para Manga (opcional)", "Manual Manga model (optional)")) },
+                        placeholder = { Text(mangaProvider.modelId.ifBlank { s.t("Ej: gpt-4o-mini o gemini-2.5-flash", "e.g. gpt-4o-mini or gemini-2.5-flash") }) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("settings_manga_manual_model_input")
                     )
@@ -3464,12 +3775,12 @@ private fun SettingsDocumentTranslatorCard(
                         value = bookModelOverrideDraft,
                         onValueChange = {
                             bookModelOverrideDraft = it
-                            onUpdateSettings { s ->
-                                s.copy(bookTranslationModelOverride = it.trim())
+                            onUpdateSettings { st ->
+                                st.copy(bookTranslationModelOverride = it.trim())
                             }
                         },
-                        label = { Text("Modelo manual para Libros (opcional)") },
-                        placeholder = { Text(bookProvider.modelId.ifBlank { "Ej: gpt-4o-mini o deepseek-chat" }) },
+                        label = { Text(s.t("Modelo manual para Libros (opcional)", "Manual Book model (optional)")) },
+                        placeholder = { Text(bookProvider.modelId.ifBlank { s.t("Ej: gpt-4o-mini o deepseek-chat", "e.g. gpt-4o-mini or deepseek-chat") }) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("settings_book_manual_model_input")
                     )
@@ -3483,7 +3794,7 @@ private fun SettingsDocumentTranslatorCard(
                 ) {
                     Icon(Icons.Default.Tune, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Gestionar proveedores y APIs externas", maxLines = 1, softWrap = false)
+                    Text(s.t("Gestionar proveedores y APIs externas", "Manage providers & external APIs"), maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -3514,16 +3825,16 @@ private fun SettingsDocumentTranslatorCard(
                     Icon(Icons.Default.PhoneAndroid, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                     Column {
                         Text(
-                            text = "Traducción sin conexión (prosa y ML Kit)",
+                            text = s.t("Traducción sin conexión (prosa y ML Kit)", "Offline translation (prose & ML Kit)"),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = kuro.textPrimary
                         )
                         Text(
                             text = if (readyProseCount > 0 || downloadedCount > 0) {
-                                "$readyProseCount modelo(s) de prosa · $downloadedCount idioma(s) ML Kit"
+                                s.t("$readyProseCount modelo(s) de prosa · $downloadedCount idioma(s) ML Kit", "$readyProseCount prose model(s) · $downloadedCount ML Kit language(s)")
                             } else {
-                                "Descarga modelos de prosa abiertos o idiomas ML Kit (sin API)"
+                                s.t("Descarga modelos de prosa abiertos o idiomas ML Kit (sin API)", "Download open prose models or ML Kit languages (no API)")
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textSecondary
@@ -3532,7 +3843,7 @@ private fun SettingsDocumentTranslatorCard(
                 }
                 Icon(
                     if (showOfflineModels) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = if (showOfflineModels) "Ocultar modelos" else "Mostrar modelos",
+                    contentDescription = if (showOfflineModels) s.t("Ocultar modelos", "Hide models") else s.t("Mostrar modelos", "Show models"),
                     tint = kuro.textSecondary
                 )
             }
@@ -3545,8 +3856,8 @@ private fun SettingsDocumentTranslatorCard(
                         preferGpuBackend = localProsePreferGpu,
                         onSelectModel = { id ->
                             if (LocalProseTranslationManager.setActiveModelId(id)) {
-                                val label = LocalProseModelCatalog.findById(id)?.shortName ?: "ML Kit nativo"
-                                onShowMessage("Motor local activo: $label")
+                                val label = LocalProseModelCatalog.findById(id)?.shortName ?: s.t("ML Kit nativo", "Native ML Kit")
+                                onShowMessage(s.t("Motor local activo: $label", "Active local engine: $label"))
                             }
                         },
                         onDownloadModel = { id ->
@@ -3561,10 +3872,10 @@ private fun SettingsDocumentTranslatorCard(
                             scope.launch {
                                 LocalProseTranslationManager.deleteModel(context.applicationContext, id).fold(
                                     onSuccess = { freed ->
-                                        onShowMessage("Modelo eliminado (${LocalProseModelCatalog.formatSizeEs(freed)} liberados)")
+                                        onShowMessage(s.t("Modelo eliminado (${LocalProseModelCatalog.formatSizeEs(freed)} liberados)", "Model deleted (${LocalProseModelCatalog.formatSizeEs(freed)} freed)"))
                                     },
                                     onFailure = { err ->
-                                        onShowMessage(err.message ?: "Error eliminando modelo de prosa")
+                                        onShowMessage(err.message ?: s.t("Error eliminando modelo de prosa", "Error deleting prose model"))
                                     }
                                 )
                             }
@@ -3579,14 +3890,14 @@ private fun SettingsDocumentTranslatorCard(
                         onDownload = { code ->
                             scope.launch {
                                 MlKitLocalTranslationManager.downloadLanguageModel(code).onFailure { err ->
-                                    onShowMessage(err.message ?: "Error descargando modelo de idioma")
+                                    onShowMessage(err.message ?: s.t("Error descargando modelo de idioma", "Error downloading language model"))
                                 }
                             }
                         },
                         onDelete = { code ->
                             scope.launch {
                                 MlKitLocalTranslationManager.deleteLanguageModel(code).onFailure { err ->
-                                    onShowMessage(err.message ?: "Error eliminando modelo de idioma")
+                                    onShowMessage(err.message ?: s.t("Error eliminando modelo de idioma", "Error deleting language model"))
                                 }
                             }
                         }
@@ -3608,7 +3919,7 @@ private fun SettingsDocumentTranslatorCard(
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
-                    text = "Caché de traducciones de libros",
+                    text = s.t("Caché de traducciones de libros", "Book translation cache"),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = kuro.textPrimary
@@ -3616,10 +3927,15 @@ private fun SettingsDocumentTranslatorCard(
                 val stats = cacheStats
                 Text(
                     text = if (stats == null) {
-                        "Calculando uso en disco..."
+                        s.t("Calculando uso en disco...", "Calculating disk usage...")
                     } else {
-                        val base = "${stats.entryCount} bloques · ${BookTranslationCoordinator.formatBytesEs(stats.totalBytes)}"
-                        if (stats.resumableJobCount > 0) "$base · ${stats.resumableJobCount} pendiente(s)" else base
+                        val base = s.t(
+                            "${stats.entryCount} bloques · ${BookTranslationCoordinator.formatBytesEs(stats.totalBytes)}",
+                            "${stats.entryCount} blocks · ${BookTranslationCoordinator.formatBytesEs(stats.totalBytes)}"
+                        )
+                        if (stats.resumableJobCount > 0) {
+                            s.t("$base · ${stats.resumableJobCount} pendiente(s)", "$base · ${stats.resumableJobCount} pending")
+                        } else base
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = kuro.textSecondary
@@ -3630,7 +3946,7 @@ private fun SettingsDocumentTranslatorCard(
                     scope.launch {
                         withContext(Dispatchers.IO) { coordinator.cache.clearSegmentCache() }
                         cacheStats = withContext(Dispatchers.IO) { coordinator.cache.getStats() }
-                        onShowMessage("Caché de traducciones de libros limpiada")
+                        onShowMessage(s.t("Caché de traducciones de libros limpiada", "Book translation cache cleared"))
                     }
                 },
                 enabled = (cacheStats?.entryCount ?: 0) > 0,
@@ -3639,12 +3955,12 @@ private fun SettingsDocumentTranslatorCard(
             ) {
                 Icon(Icons.Default.CleaningServices, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Limpiar", color = kuro.textPrimary, style = MaterialTheme.typography.labelSmall)
+                Text(s.t("Limpiar", "Clear"), color = kuro.textPrimary, style = MaterialTheme.typography.labelSmall)
             }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
-        Text("Traductor de documentos web", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+        Text(s.t("Traductor de documentos web", "Web document translator"), style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
         Spacer(modifier = Modifier.height(6.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3656,21 +3972,21 @@ private fun SettingsDocumentTranslatorCard(
                     selected = selectedWebProvider == provider,
                     onClick = {
                         onUpdateSettings { it.copy(translatorProviderId = provider.id) }
-                        onShowMessage("Traductor predeterminado: ${provider.labelEs}")
+                        onShowMessage(s.t("Traductor predeterminado: ${provider.localizedLabel(s)}", "Default translator: ${provider.localizedLabel(s)}"))
                     },
-                    label = { Text(provider.labelEs, maxLines = 1, softWrap = false) }
+                    label = { Text(provider.localizedLabel(s), maxLines = 1, softWrap = false) }
                 )
             }
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = selectedWebProvider.descriptionEs,
+            text = selectedWebProvider.localizedDesc(s),
             style = MaterialTheme.typography.bodySmall,
             color = kuro.textMuted
         )
 
         Spacer(modifier = Modifier.height(12.dp))
-        Text("Idioma de destino predeterminado", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+        Text(s.t("Idioma de destino predeterminado", "Default target language"), style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
         Spacer(modifier = Modifier.height(6.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3689,7 +4005,7 @@ private fun SettingsDocumentTranslatorCard(
                             )
                         }
                     },
-                    label = { Text(lang.labelEs, maxLines = 1, softWrap = false) }
+                    label = { Text(lang.localizedLabel(s), maxLines = 1, softWrap = false) }
                 )
             }
         }

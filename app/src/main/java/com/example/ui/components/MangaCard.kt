@@ -68,6 +68,8 @@ import com.example.data.model.ViewMode
 import com.example.data.parser.BookLanguageDetector
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.t
 import java.io.File
 
 @Composable
@@ -77,6 +79,7 @@ fun MangaCoverImage(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     val context = LocalContext.current
     var loadFailed by remember(coverPath) { mutableStateOf(false) }
 
@@ -90,7 +93,7 @@ fun MangaCoverImage(
         }
         AsyncImage(
             model = request,
-            contentDescription = "Portada de $title",
+            contentDescription = s.t("Portada de $title", "Cover of $title"),
             contentScale = ContentScale.Crop,
             onError = { loadFailed = true },
             modifier = modifier
@@ -111,7 +114,7 @@ fun MangaCoverImage(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Sin portada",
+                    text = s.t("Sin portada", "No cover"),
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 10.sp,
                     color = kuro.textMuted,
@@ -145,6 +148,7 @@ fun MangaCard(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     var showMenu by remember { mutableStateOf(false) }
     val progress = manga.progressPercent
     val progressFraction = (progress / 100f).coerceIn(0f, 1f)
@@ -155,7 +159,7 @@ fun MangaCard(
         BookLanguageDetector.resolveBadgeCode(manga)
     }
     val typeAccent = if (isBook) kuro.infoAccent else kuro.accent
-    val unitLabel = if (manga.format.isBookFormat) "Cap." else "Pág."
+    val unitLabel = if (manga.format.isBookFormat) s.t("Cap.", "Ch.") else s.t("Pág.", "Pg.")
     val borderColor = if (isSelected) kuro.accent else kuro.border
     val borderWidth = if (isSelected) 1.75.dp else 1.dp
 
@@ -238,7 +242,7 @@ fun MangaCard(
                         if (manga.isFavorite) {
                             Icon(
                                 imageVector = Icons.Default.Favorite,
-                                contentDescription = "Favorito",
+                                contentDescription = s.t("Favorito", "Favorite"),
                                 tint = kuro.warning,
                                 modifier = Modifier.size(14.dp)
                             )
@@ -251,7 +255,7 @@ fun MangaCard(
                                 append(manga.author)
                                 append(" · ")
                             }
-                            append(if (isBook) "$unitLabel ${manga.currentPage}/${manga.pageCount.coerceAtLeast(1)}" else "${manga.pageCount} págs.")
+                            append(if (isBook) "$unitLabel ${manga.currentPage}/${manga.pageCount.coerceAtLeast(1)}" else s.t("${manga.pageCount} págs.", "${manga.pageCount} pp."))
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textSecondary,
@@ -264,19 +268,19 @@ fun MangaCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         BadgePill(
-                            text = if (isFinished) "Leído" else if (progress > 0) "$progress%" else "Nuevo",
+                            text = if (isFinished) s.t("Leído", "Done") else if (progress > 0) "$progress%" else s.t("Nuevo", "New"),
                             bg = if (isFinished) kuro.success.copy(alpha = 0.16f) else kuro.bgElevated,
                             fg = if (isFinished) kuro.success else if (progress > 0) typeAccent else kuro.textSecondary
                         )
                         BadgePill(
-                            text = if (isInternal) "Interno" else "Ref.",
+                            text = if (isInternal) s.t("Interno", "Internal") else s.t("Ref.", "Ref."),
                             bg = kuro.bgElevated,
                             fg = kuro.textMuted
                         )
                         if (!manga.isAvailable) {
-                            BadgePill(text = "Falta", bg = kuro.danger.copy(alpha = 0.18f), fg = kuro.danger)
+                            BadgePill(text = s.t("Falta", "Missing"), bg = kuro.danger.copy(alpha = 0.18f), fg = kuro.danger)
                         } else if (isOfflineIncomplete) {
-                            BadgePill(text = "Inc.", bg = kuro.warning.copy(alpha = 0.18f), fg = kuro.warning)
+                            BadgePill(text = s.t("Inc.", "Inc."), bg = kuro.warning.copy(alpha = 0.18f), fg = kuro.warning)
                         }
                     }
                 }
@@ -284,7 +288,7 @@ fun MangaCard(
                 if (selectionMode) {
                     Icon(
                         imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                        contentDescription = if (isSelected) "Seleccionado" else "No seleccionado",
+                        contentDescription = if (isSelected) s.t("Seleccionado", "Selected") else s.t("No seleccionado", "Not selected"),
                         tint = if (isSelected) kuro.accent else kuro.textMuted,
                         modifier = Modifier
                             .padding(end = 6.dp)
@@ -300,7 +304,7 @@ fun MangaCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.PlayArrow,
-                                contentDescription = "Leer ${manga.title}",
+                                contentDescription = s.t("Leer ${manga.title}", "Read ${manga.title}"),
                                 tint = typeAccent
                             )
                         }
@@ -313,7 +317,7 @@ fun MangaCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MoreVert,
-                                    contentDescription = "Más opciones",
+                                    contentDescription = s.t("Más opciones", "More options"),
                                     tint = kuro.textMuted
                                 )
                             }
@@ -408,7 +412,7 @@ fun MangaCard(
                             selectionMode -> {
                                 Icon(
                                     imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                    contentDescription = if (isSelected) "Seleccionado" else "No seleccionado",
+                                    contentDescription = if (isSelected) s.t("Seleccionado", "Selected") else s.t("No seleccionado", "Not selected"),
                                     tint = if (isSelected) kuro.accent else Color.White,
                                     modifier = Modifier
                                         .size(22.dp)
@@ -417,10 +421,10 @@ fun MangaCard(
                                 )
                             }
                             !manga.isAvailable -> {
-                                BadgePill(text = "Falta", bg = kuro.danger, fg = Color.White)
+                                BadgePill(text = s.t("Falta", "Missing"), bg = kuro.danger, fg = Color.White)
                             }
                             isOfflineIncomplete -> {
-                                BadgePill(text = "Inc.", bg = kuro.warning, fg = Color.White)
+                                BadgePill(text = s.t("Inc.", "Inc."), bg = kuro.warning, fg = Color.White)
                             }
                             manga.isFavorite -> {
                                 Box(
@@ -432,7 +436,7 @@ fun MangaCard(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Favorite,
-                                        contentDescription = "Favorito",
+                                        contentDescription = s.t("Favorito", "Favorite"),
                                         tint = kuro.warning,
                                         modifier = Modifier.size(13.dp)
                                     )
@@ -444,7 +448,7 @@ fun MangaCard(
                     if (!manga.isAvailable && !compact) {
                         Icon(
                             imageVector = Icons.Default.ErrorOutline,
-                            contentDescription = "Archivo no disponible",
+                            contentDescription = s.t("Archivo no disponible", "File unavailable"),
                             tint = kuro.danger,
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -493,7 +497,7 @@ fun MangaCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = "Leer",
+                                    contentDescription = s.t("Leer", "Read"),
                                     tint = Color.White,
                                     modifier = Modifier.size(if (compact) 15.dp else 18.dp)
                                 )
@@ -551,9 +555,9 @@ fun MangaCard(
                                 }
                                 append(
                                     if (manga.format.isBookFormat) {
-                                        "${manga.currentPage}/${manga.pageCount.coerceAtLeast(1)} caps"
+                                        s.t("${manga.currentPage}/${manga.pageCount.coerceAtLeast(1)} caps", "${manga.currentPage}/${manga.pageCount.coerceAtLeast(1)} ch")
                                     } else {
-                                        "${manga.pageCount} págs."
+                                        s.t("${manga.pageCount} págs.", "${manga.pageCount} pp.")
                                     }
                                 )
                             },
@@ -573,7 +577,7 @@ fun MangaCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MoreVert,
-                                    contentDescription = "Opciones de ${manga.title}",
+                                    contentDescription = s.t("Opciones de ${manga.title}", "Options for ${manga.title}"),
                                     tint = kuro.textMuted,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -640,6 +644,7 @@ private fun MangaCardDropdown(
     onDelete: (MangaItem) -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     val supportsTranslate = manga.format.isTextOrPdfBook && onTranslate != null
     val supportsEnhance = manga.format.isMangaFormat && onEnhance != null
     DropdownMenu(
@@ -649,7 +654,7 @@ private fun MangaCardDropdown(
     ) {
         if (supportsEnhance) {
             DropdownMenuItem(
-                text = { Text("Mejorar con IA", color = kuro.accent, fontWeight = FontWeight.SemiBold) },
+                text = { Text(s.t("Mejorar con IA", "Enhance with AI"), color = kuro.accent, fontWeight = FontWeight.SemiBold) },
                 leadingIcon = { Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent) },
                 onClick = { onEnhance?.invoke(manga); onDismiss() },
                 modifier = Modifier.testTag("menu_enhance_${manga.id}")
@@ -657,14 +662,14 @@ private fun MangaCardDropdown(
         }
         if (supportsTranslate) {
             DropdownMenuItem(
-                text = { Text("Traducir ${manga.format.ext.uppercase()}", color = kuro.accent, fontWeight = FontWeight.SemiBold) },
+                text = { Text(s.t("Traducir ${manga.format.ext.uppercase()}", "Translate ${manga.format.ext.uppercase()}"), color = kuro.accent, fontWeight = FontWeight.SemiBold) },
                 leadingIcon = { Icon(Icons.Default.Translate, null, tint = kuro.accent) },
                 onClick = { onTranslate?.invoke(manga); onDismiss() },
                 modifier = Modifier.testTag("menu_translate_${manga.id}")
             )
         }
         DropdownMenuItem(
-            text = { Text(if (manga.isFavorite) "Quitar de favoritos" else "Añadir a favoritos", color = kuro.textPrimary) },
+            text = { Text(if (manga.isFavorite) s.removeFromFavorites else s.addToFavorites, color = kuro.textPrimary) },
             leadingIcon = {
                 Icon(
                     imageVector = if (manga.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -675,30 +680,30 @@ private fun MangaCardDropdown(
             onClick = { onToggleFavorite(manga); onDismiss() }
         )
         DropdownMenuItem(
-            text = { Text(if (manga.isFinished) "Marcar como no leído" else "Marcar como completado", color = kuro.textPrimary) },
+            text = { Text(if (manga.isFinished) s.t("Marcar como no leído", "Mark as unread") else s.markCompleted, color = kuro.textPrimary) },
             leadingIcon = { Icon(Icons.Default.CheckCircle, null, tint = kuro.textMuted) },
             onClick = { onToggleRead(manga); onDismiss() }
         )
         DropdownMenuItem(
-            text = { Text("Añadir a colección", color = kuro.textPrimary) },
+            text = { Text(s.addToCollection, color = kuro.textPrimary) },
             leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, tint = kuro.textMuted) },
             onClick = { onAddToCollection(manga); onDismiss() }
         )
         if (onMoveToVault != null) {
             DropdownMenuItem(
-                text = { Text("Mover a Baúl Privado", color = kuro.accent, fontWeight = FontWeight.SemiBold) },
+                text = { Text(s.t("Mover a Baúl Privado", "Move to Private Vault"), color = kuro.accent, fontWeight = FontWeight.SemiBold) },
                 leadingIcon = { Icon(Icons.Default.Lock, null, tint = kuro.accent) },
                 onClick = { onMoveToVault(manga); onDismiss() },
                 modifier = Modifier.testTag("menu_move_vault_${manga.id}")
             )
         }
         DropdownMenuItem(
-            text = { Text("Editar metadatos / tomo", color = kuro.textPrimary) },
+            text = { Text(s.t("Editar metadatos / tomo", "Edit metadata / volume"), color = kuro.textPrimary) },
             leadingIcon = { Icon(Icons.Default.Edit, null, tint = kuro.textMuted) },
             onClick = { onEdit(manga); onDismiss() }
         )
         DropdownMenuItem(
-            text = { Text("Eliminar de biblioteca", color = kuro.danger) },
+            text = { Text(s.removeFromLibrary, color = kuro.danger) },
             leadingIcon = { Icon(Icons.Default.Delete, null, tint = kuro.danger) },
             onClick = { onDelete(manga); onDismiss() }
         )

@@ -77,6 +77,8 @@ import com.example.ui.components.KuroEmptyStateCard
 import com.example.ui.modals.TaskTelemetryCard
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.t
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -104,6 +106,7 @@ fun DownloadsScreen(
     onRetryDocumentDelivery: (String) -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     val context = LocalContext.current
     var selectedFilter by remember { mutableIntStateOf(0) }
     var showCloudPanel by remember { mutableStateOf(false) }
@@ -193,13 +196,16 @@ fun DownloadsScreen(
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = "Cola y procesos activos",
+                                        text = s.t("Cola y procesos activos", "Queue & active tasks"),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = kuro.textPrimary
                                     )
                                     Text(
-                                        text = "${activeTasks.size} activas · ${pausedOrFailedTasks.size} pausa · ${completedTasks.size} listas",
+                                        text = s.t(
+                                            "${activeTasks.size} activas · ${pausedOrFailedTasks.size} pausa · ${completedTasks.size} listas",
+                                            "${activeTasks.size} active · ${pausedOrFailedTasks.size} paused · ${completedTasks.size} done"
+                                        ),
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = kuro.textSecondary
@@ -213,7 +219,7 @@ fun DownloadsScreen(
                                         .heightIn(min = 48.dp)
                                         .testTag("downloads_clear_finished_btn")
                                 ) {
-                                    Text("Limpiar", maxLines = 1, softWrap = false, color = kuro.textSecondary)
+                                    Text(s.t("Limpiar", "Clear"), maxLines = 1, softWrap = false, color = kuro.textSecondary)
                                 }
                             }
                         }
@@ -236,7 +242,7 @@ fun DownloadsScreen(
                             item {
                                 DownloadsActionPill(
                                     icon = Icons.AutoMirrored.Filled.MenuBook,
-                                    label = "Novela URL",
+                                    label = s.t("Novela URL", "Novel URL"),
                                     accent = kuro.infoAccent,
                                     onClick = onOpenAutoNovel,
                                     testTag = "downloads_novel_by_url_btn"
@@ -245,7 +251,7 @@ fun DownloadsScreen(
                             item {
                                 DownloadsActionPill(
                                     icon = Icons.Default.MusicNote,
-                                    label = "Música URL",
+                                    label = s.t("Música URL", "Music URL"),
                                     accent = kuro.accent,
                                     onClick = onOpenMusicDownloader,
                                     testTag = "downloads_music_by_url_btn"
@@ -254,7 +260,7 @@ fun DownloadsScreen(
                             item {
                                 DownloadsActionPill(
                                     icon = Icons.Default.VideoLibrary,
-                                    label = "Vídeos",
+                                    label = s.t("Vídeos", "Videos"),
                                     accent = kuro.accentSecondary,
                                     onClick = onGoToVideos,
                                     testTag = "downloads_goto_videos_btn"
@@ -263,7 +269,7 @@ fun DownloadsScreen(
                             item {
                                 DownloadsActionPill(
                                     icon = Icons.Default.Translate,
-                                    label = "Traducir archivo",
+                                    label = s.t("Traducir archivo", "Translate file"),
                                     accent = kuro.success,
                                     onClick = onTranslateExternalBook,
                                     testTag = "downloads_translate_external_btn"
@@ -273,7 +279,7 @@ fun DownloadsScreen(
                                 item {
                                     DownloadsActionPill(
                                         icon = Icons.Default.Pause,
-                                        label = "Pausar todo",
+                                        label = s.t("Pausar todo", "Pause all"),
                                         accent = kuro.warning,
                                         onClick = onPauseAllTasks,
                                         testTag = "downloads_pause_all_btn"
@@ -287,7 +293,7 @@ fun DownloadsScreen(
                                 item {
                                     DownloadsActionPill(
                                         icon = Icons.Default.PlayArrow,
-                                        label = "Reanudar ($resumableCount)",
+                                        label = s.t("Reanudar ($resumableCount)", "Resume ($resumableCount)"),
                                         accent = kuro.success,
                                         onClick = onResumeAllTasks,
                                         testTag = "downloads_resume_all_btn"
@@ -316,13 +322,16 @@ fun DownloadsScreen(
                             Icon(Icons.Default.NotificationsActive, null, tint = kuro.warning)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "Activa notificaciones de descarga",
+                                    s.t("Activa notificaciones de descarga", "Enable download notifications"),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = kuro.textPrimary
                                 )
                                 Text(
-                                    "Permite ver el progreso y pausar o reanudar fuera de la app.",
+                                    s.t(
+                                        "Permite ver el progreso y pausar o reanudar fuera de la app.",
+                                        "Lets you view progress and pause or resume outside the app."
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = kuro.textSecondary
                                 )
@@ -336,7 +345,7 @@ fun DownloadsScreen(
                                     .heightIn(min = 48.dp)
                                     .testTag("downloads_enable_notif_btn")
                             ) {
-                                Text("Permitir", maxLines = 1, softWrap = false)
+                                Text(s.t("Permitir", "Allow"), maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -357,9 +366,9 @@ fun DownloadsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         val tabs = listOf(
-                            Triple(0, "Activas (${activeTasks.size})", "downloads_tab_active"),
-                            Triple(1, "En pausa (${pausedOrFailedTasks.size})", "downloads_tab_paused"),
-                            Triple(2, "Listas (${completedTasks.size})", "downloads_tab_done")
+                            Triple(0, s.t("Activas (${activeTasks.size})", "Active (${activeTasks.size})"), "downloads_tab_active"),
+                            Triple(1, s.t("En pausa (${pausedOrFailedTasks.size})", "Paused (${pausedOrFailedTasks.size})"), "downloads_tab_paused"),
+                            Triple(2, s.t("Listas (${completedTasks.size})", "Done (${completedTasks.size})"), "downloads_tab_done")
                         )
                         tabs.forEach { (idx, label, tag) ->
                             val selected = selectedFilter == idx
@@ -395,14 +404,23 @@ fun DownloadsScreen(
                     KuroEmptyStateCard(
                         icon = Icons.Default.Schedule,
                         title = when (selectedFilter) {
-                            0 -> "Sin procesos en curso"
-                            1 -> "Sin tareas pausadas"
-                            else -> "Sin descargas finalizadas"
+                            0 -> s.t("Sin procesos en curso", "No active tasks")
+                            1 -> s.t("Sin tareas pausadas", "No paused tasks")
+                            else -> s.t("Sin descargas finalizadas", "No finished downloads")
                         },
                         subtitle = when (selectedFilter) {
-                            0 -> "Las descargas de capítulos, novelas y vídeos en segundo plano aparecerán aquí con velocidad y progreso."
-                            1 -> "Las tareas pausadas o con error pueden reanudarse desde esta pestaña."
-                            else -> "Las tareas terminadas aparecerán aquí hasta que decidas limpiarlas."
+                            0 -> s.t(
+                                "Las descargas de capítulos, novelas y vídeos en segundo plano aparecerán aquí con velocidad y progreso.",
+                                "Background chapter, novel, and video downloads will appear here with speed and progress."
+                            )
+                            1 -> s.t(
+                                "Las tareas pausadas o con error pueden reanudarse desde esta pestaña.",
+                                "Paused or failed tasks can be resumed from this tab."
+                            )
+                            else -> s.t(
+                                "Las tareas terminadas aparecerán aquí hasta que decidas limpiarlas.",
+                                "Finished tasks will remain here until you choose to clear them."
+                            )
                         }
                     )
                 }
@@ -450,7 +468,7 @@ fun DownloadsScreen(
                             ) {
                                 Icon(Icons.Default.CloudOff, null, tint = kuro.textMuted, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = "Procesamiento local en dispositivo",
+                                    text = s.t("Procesamiento local en dispositivo", "Local on-device processing"),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = kuro.textPrimary,
                                     maxLines = 1,
@@ -469,7 +487,10 @@ fun DownloadsScreen(
                                 modifier = Modifier.padding(top = 10.dp)
                             ) {
                                 Text(
-                                    text = "Todas las descargas de manga y novelas por URL, traducciones y empaquetados CBZ/EPUB se ejecutan localmente con checkpoints para reanudar sin perder progreso.",
+                                    text = s.t(
+                                        "Todas las descargas de manga y novelas por URL, traducciones y empaquetados CBZ/EPUB se ejecutan localmente con checkpoints para reanudar sin perder progreso.",
+                                        "All manga and novel URL downloads, translations, and CBZ/EPUB packaging run locally on your device with checkpoints so you can resume without losing progress."
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = kuro.textSecondary
                                 )
@@ -485,10 +506,19 @@ fun DownloadsScreen(
         AlertDialog(
             onDismissRequest = { showClearFinishedConfirm = false },
             containerColor = kuro.bgCard,
-            title = { Text("¿Limpiar tareas finalizadas?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    s.t("¿Limpiar tareas finalizadas?", "Clear finished tasks?"),
+                    color = kuro.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 Text(
-                    "Se quitarán de la lista las tareas completadas o canceladas. Tus obras ya importadas en la biblioteca no se eliminarán.",
+                    s.t(
+                        "Se quitarán de la lista las tareas completadas o canceladas. Tus obras ya importadas en la biblioteca no se eliminarán.",
+                        "Completed or canceled tasks will be removed from this list. Works already imported into your library will not be deleted."
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = kuro.textSecondary
                 )
@@ -500,11 +530,11 @@ fun DownloadsScreen(
                         onClearFinished()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Limpiar") }
+                ) { Text(s.t("Limpiar", "Clear")) }
             },
             dismissButton = {
                 TextButton(onClick = { showClearFinishedConfirm = false }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary)
                 }
             }
         )

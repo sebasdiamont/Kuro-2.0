@@ -179,6 +179,34 @@ class BookNotesStore(context: Context) {
         }
     }
 
+    fun getAllNotes(): List<BookNote> = synchronized(lock) { _notes.value }
+
+    fun getAllBookmarks(): List<BookBookmark> = synchronized(lock) { _bookmarks.value }
+
+    fun mergeNotes(incoming: List<BookNote>) {
+        if (incoming.isEmpty()) return
+        synchronized(lock) {
+            val existingIds = _notes.value.mapTo(HashSet()) { it.id }
+            val additions = incoming.filter { it.id !in existingIds }
+            if (additions.isNotEmpty()) {
+                _notes.value = _notes.value + additions
+                saveLocked()
+            }
+        }
+    }
+
+    fun mergeBookmarks(incoming: List<BookBookmark>) {
+        if (incoming.isEmpty()) return
+        synchronized(lock) {
+            val existingIds = _bookmarks.value.mapTo(HashSet()) { it.id }
+            val additions = incoming.filter { it.id !in existingIds }
+            if (additions.isNotEmpty()) {
+                _bookmarks.value = _bookmarks.value + additions
+                saveLocked()
+            }
+        }
+    }
+
     private fun loadFromDisk(): ReaderNotesPayload {
         return runCatching {
             if (!storageFile.exists()) return ReaderNotesPayload()

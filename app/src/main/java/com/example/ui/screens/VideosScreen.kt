@@ -112,16 +112,21 @@ import com.example.data.model.VideoItem
 import com.example.data.model.VideoStorageMode
 import com.example.ui.components.KuroEmptyStateCard
 import com.example.ui.theme.KuroMonoFont
+import com.example.ui.theme.KuroStrings
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.t
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
-private enum class VideoSortOrder(val label: String) {
-    RECENT("Recientes"),
-    TITLE("Título"),
-    DURATION("Duración"),
-    SIZE("Tamaño")
+private enum class VideoSortOrder(val labelEs: String, val labelEn: String) {
+    RECENT("Recientes", "Recent"),
+    TITLE("Título", "Title"),
+    DURATION("Duración", "Duration"),
+    SIZE("Tamaño", "Size");
+
+    fun label(s: KuroStrings): String = s.t(labelEs, labelEn)
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -151,6 +156,7 @@ fun VideosScreen(
     onGoToPrivateVault: () -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -215,7 +221,7 @@ fun VideosScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (selectionMode) "${selectedIds.size} vídeo(s)" else "Vídeos",
+                        text = if (selectionMode) s.t("${selectedIds.size} vídeo(s)", "${selectedIds.size} video(s)") else s.tabVideos,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold,
                         color = kuro.textPrimary,
@@ -223,7 +229,10 @@ fun VideosScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${filtered.size} archivo(s) · Interno: ${Formatter.formatShortFileSize(context, totalInternalBytes)}",
+                        text = s.t(
+                            "${filtered.size} archivo(s) · Interno: ${Formatter.formatShortFileSize(context, totalInternalBytes)}",
+                            "${filtered.size} file(s) · Internal: ${Formatter.formatShortFileSize(context, totalInternalBytes)}"
+                        ),
                         fontFamily = KuroMonoFont,
                         style = MaterialTheme.typography.labelSmall,
                         color = kuro.textMuted,
@@ -243,7 +252,7 @@ fun VideosScreen(
                                 onClick = { sortMenuOpen = true },
                                 modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.Sort, "Ordenar vídeos", tint = kuro.textSecondary)
+                                Icon(Icons.Default.Sort, s.t("Ordenar vídeos", "Sort videos"), tint = kuro.textSecondary)
                             }
                             DropdownMenu(
                                 expanded = sortMenuOpen,
@@ -254,7 +263,7 @@ fun VideosScreen(
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                ord.label,
+                                                ord.label(s),
                                                 color = if (ord == sortOrder) kuro.accent else kuro.textPrimary,
                                                 fontWeight = if (ord == sortOrder) FontWeight.Bold else FontWeight.Normal
                                             )
@@ -270,7 +279,7 @@ fun VideosScreen(
                                 onClick = { selectionMode = true },
                                 modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.CheckBox, "Seleccionar múltiples", tint = kuro.textSecondary)
+                                Icon(Icons.Default.CheckBox, s.t("Seleccionar múltiples", "Multi-select"), tint = kuro.textSecondary)
                             }
                         }
 
@@ -280,7 +289,7 @@ fun VideosScreen(
                                 .size(48.dp)
                                 .testTag("videos_new_folder_btn")
                         ) {
-                            Icon(Icons.Default.CreateNewFolder, "Nueva carpeta", tint = kuro.accent)
+                            Icon(Icons.Default.CreateNewFolder, s.t("Nueva carpeta", "New folder"), tint = kuro.accent)
                         }
 
                         FilledTonalIconButton(
@@ -293,7 +302,7 @@ fun VideosScreen(
                                 .size(48.dp)
                                 .testTag("videos_fab_import")
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = "Importar vídeo")
+                            Icon(Icons.Default.Add, contentDescription = s.t("Importar vídeo", "Import video"))
                         }
                     }
                 }
@@ -320,7 +329,7 @@ fun VideosScreen(
                     Box(modifier = Modifier.weight(1f)) {
                         if (searchQuery.isEmpty()) {
                             Text(
-                                text = "Buscar vídeos por título o archivo...",
+                                text = s.t("Buscar vídeos por título o archivo...", "Search videos by title or file..."),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = kuro.textMuted,
                                 maxLines = 1,
@@ -340,7 +349,7 @@ fun VideosScreen(
                     }
                     if (searchQuery.isNotBlank()) {
                         IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(40.dp)) {
-                            Icon(Icons.Default.Close, "Limpiar búsqueda", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Close, s.t("Limpiar búsqueda", "Clear search"), tint = kuro.textMuted, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -353,7 +362,7 @@ fun VideosScreen(
                     item {
                         VideoStudioActionChip(
                             icon = Icons.Default.CloudDownload,
-                            label = "Descargar URL",
+                            label = s.t("Descargar URL", "Download URL"),
                             accent = kuro.accent,
                             highlighted = true,
                             onClick = { onOpenUrlDownloader(selectedFolderId) },
@@ -364,7 +373,7 @@ fun VideosScreen(
                         item {
                             VideoStudioActionChip(
                                 icon = Icons.Default.MovieFilter,
-                                label = "Editor de Vídeo",
+                                label = s.t("Editor de Vídeo", "Video Editor"),
                                 accent = kuro.accentSecondary,
                                 onClick = onOpenEditor,
                                 testTag = "videos_open_editor_btn"
@@ -374,7 +383,7 @@ fun VideosScreen(
                     item {
                         VideoStudioActionChip(
                             icon = Icons.Default.Lock,
-                            label = "Baúl Privado",
+                            label = s.t("Baúl Privado", "Private Vault"),
                             accent = kuro.warning,
                             onClick = onGoToPrivateVault,
                             testTag = "videos_open_vault_btn"
@@ -414,27 +423,27 @@ fun VideosScreen(
                                 },
                                 modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.SelectAll, "Seleccionar todos", tint = kuro.textPrimary)
+                                Icon(Icons.Default.SelectAll, s.t("Seleccionar todos", "Select all"), tint = kuro.textPrimary)
                             }
                             IconButton(
                                 enabled = selectedIds.isNotEmpty(),
                                 onClick = { showMoveDialog = true },
                                 modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.DriveFileMove, "Mover a carpeta o Baúl", tint = kuro.accent)
+                                Icon(Icons.Default.DriveFileMove, s.t("Mover a carpeta o Baúl", "Move to folder or Vault"), tint = kuro.accent)
                             }
                             IconButton(
                                 enabled = selectedIds.isNotEmpty(),
                                 onClick = { showDeleteConfirm = true },
                                 modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.Delete, "Eliminar", tint = kuro.danger)
+                                Icon(Icons.Default.Delete, s.t("Eliminar", "Delete"), tint = kuro.danger)
                             }
                             IconButton(
                                 onClick = { selectionMode = false; selectedIds = emptySet() },
                                 modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.Close, "Salir de selección", tint = kuro.textMuted)
+                                Icon(Icons.Default.Close, s.t("Salir de selección", "Exit selection"), tint = kuro.textMuted)
                             }
                         }
                     }
@@ -457,7 +466,7 @@ fun VideosScreen(
                 FilterChip(
                     selected = selectedFolderId == null,
                     onClick = { selectedFolderId = null },
-                    label = { Text("Todos (${videos.size})", maxLines = 1, softWrap = false) },
+                    label = { Text("${s.allLabel} (${videos.size})", maxLines = 1, softWrap = false) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = kuro.accentSubtle,
                         selectedLabelColor = kuro.accent
@@ -476,7 +485,7 @@ fun VideosScreen(
                         {
                             Icon(
                                 Icons.Default.Close,
-                                contentDescription = "Eliminar carpeta",
+                                contentDescription = s.t("Eliminar carpeta", "Delete folder"),
                                 modifier = Modifier
                                     .size(18.dp)
                                     .clickable { deleteFolderTarget = folder }
@@ -501,11 +510,14 @@ fun VideosScreen(
             ) {
                 KuroEmptyStateCard(
                     icon = Icons.Default.VideoLibrary,
-                    title = "Sin vídeos aquí",
-                    subtitle = "Importa vídeos MP4, MKV o WebM como copia interna offline o descárgalos por URL con soporte de pistas y subtítulos.",
-                    primaryLabel = "Descargar por URL",
+                    title = s.t("Sin vídeos aquí", "No videos here"),
+                    subtitle = s.t(
+                        "Importa vídeos MP4, MKV o WebM como copia interna offline o descárgalos por URL con soporte de pistas y subtítulos.",
+                        "Import MP4, MKV, or WebM videos as offline internal copies or download by URL with audio tracks and subtitles."
+                    ),
+                    primaryLabel = s.t("Descargar por URL", "Download by URL"),
                     onPrimary = { onOpenUrlDownloader(selectedFolderId) },
-                    secondaryLabel = "Importar vídeos",
+                    secondaryLabel = s.t("Importar vídeos", "Import videos"),
                     onSecondary = { showImportModeDialog = true }
                 )
             }
@@ -609,7 +621,7 @@ fun VideosScreen(
                                     ) {
                                         Icon(
                                             if (isSelected) Icons.Default.CheckCircle else Icons.Default.PlayArrow,
-                                            contentDescription = if (isSelected) "Seleccionado" else "Reproducir",
+                                            contentDescription = if (isSelected) s.t("Seleccionado", "Selected") else s.t("Reproducir", "Play"),
                                             tint = Color.White,
                                             modifier = Modifier
                                                 .padding(9.dp)
@@ -645,7 +657,7 @@ fun VideosScreen(
                                             .padding(8.dp)
                                     ) {
                                         Text(
-                                            text = if (video.storageMode == VideoStorageMode.INTERNAL) "Interno" else "Ref.",
+                                            text = if (video.storageMode == VideoStorageMode.INTERNAL) s.t("Interno", "Internal") else s.originalRefShort,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             color = Color.White,
@@ -715,7 +727,7 @@ fun VideosScreen(
                                                     .size(48.dp)
                                                     .testTag("video_item_menu_btn_${video.id}")
                                             ) {
-                                                Icon(Icons.Default.MoreVert, "Opciones de vídeo", tint = kuro.textMuted)
+                                                Icon(Icons.Default.MoreVert, s.t("Opciones de vídeo", "Video options"), tint = kuro.textMuted)
                                             }
                                             DropdownMenu(
                                                 expanded = itemMenu,
@@ -723,7 +735,7 @@ fun VideosScreen(
                                                 containerColor = kuro.bgCard
                                             ) {
                                                 DropdownMenuItem(
-                                                    text = { Text("Reproducir", color = kuro.textPrimary) },
+                                                    text = { Text(s.t("Reproducir", "Play"), color = kuro.textPrimary) },
                                                     leadingIcon = { Icon(Icons.Default.PlayArrow, null, tint = kuro.accent) },
                                                     onClick = {
                                                         itemMenu = false
@@ -732,7 +744,7 @@ fun VideosScreen(
                                                 )
                                                 if (KuroFeatureFlags.ENABLE_VIDEO_EDITOR) {
                                                     DropdownMenuItem(
-                                                        text = { Text("Editar en Editor", color = kuro.textPrimary) },
+                                                        text = { Text(s.t("Editar en Editor", "Edit in Editor"), color = kuro.textPrimary) },
                                                         leadingIcon = { Icon(Icons.Default.MovieFilter, null, tint = kuro.accent) },
                                                         onClick = {
                                                             itemMenu = false
@@ -741,7 +753,7 @@ fun VideosScreen(
                                                     )
                                                 }
                                                 DropdownMenuItem(
-                                                    text = { Text("Guardar en dispositivo", color = kuro.textPrimary) },
+                                                    text = { Text(s.t("Guardar en dispositivo", "Save to device"), color = kuro.textPrimary) },
                                                     leadingIcon = { Icon(Icons.Default.SaveAlt, null, tint = kuro.accent) },
                                                     onClick = {
                                                         itemMenu = false
@@ -749,7 +761,7 @@ fun VideosScreen(
                                                     }
                                                 )
                                                 DropdownMenuItem(
-                                                    text = { Text("Renombrar", color = kuro.textPrimary) },
+                                                    text = { Text(s.t("Renombrar", "Rename"), color = kuro.textPrimary) },
                                                     leadingIcon = { Icon(Icons.Default.Edit, null) },
                                                     onClick = {
                                                         itemMenu = false
@@ -758,7 +770,7 @@ fun VideosScreen(
                                                     }
                                                 )
                                                 DropdownMenuItem(
-                                                    text = { Text("Mover a / Baúl Privado", color = kuro.textPrimary) },
+                                                    text = { Text(s.t("Mover a / Baúl Privado", "Move to / Private Vault"), color = kuro.textPrimary) },
                                                     leadingIcon = { Icon(Icons.Default.DriveFileMove, null, tint = kuro.accent) },
                                                     onClick = {
                                                         itemMenu = false
@@ -767,7 +779,7 @@ fun VideosScreen(
                                                     }
                                                 )
                                                 DropdownMenuItem(
-                                                    text = { Text("Eliminar", color = kuro.danger) },
+                                                    text = { Text(s.t("Eliminar", "Delete"), color = kuro.danger) },
                                                     leadingIcon = { Icon(Icons.Default.Delete, null, tint = kuro.danger) },
                                                     onClick = {
                                                         itemMenu = false
@@ -791,10 +803,14 @@ fun VideosScreen(
         AlertDialog(
             onDismissRequest = { showImportModeDialog = false },
             containerColor = kuro.bgCard,
-            title = { Text("Importar vídeos", color = kuro.textPrimary) },
+            title = { Text(s.t("Importar vídeos", "Import videos"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Elige cómo gestionar los vídeos seleccionados:", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                    Text(
+                        s.t("Elige cómo gestionar los vídeos seleccionados:", "Choose how to handle the selected videos:"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
                     Surface(
                         color = if (pendingImportMode == VideoStorageMode.INTERNAL) kuro.accentSubtle.copy(alpha = 0.5f) else kuro.bgElevated,
                         shape = RoundedCornerShape(12.dp),
@@ -807,8 +823,12 @@ fun VideosScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(10.dp)) {
                             RadioButton(selected = pendingImportMode == VideoStorageMode.INTERNAL, onClick = { pendingImportMode = VideoStorageMode.INTERNAL })
                             Column {
-                                Text("Copia interna en Kuro", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
-                                Text("Disponible siempre offline aunque borres el original.", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                                Text(s.t("Copia interna en Kuro", "Internal copy in Kuro"), fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                Text(
+                                    s.t("Disponible siempre offline aunque borres el original.", "Always available offline even if you delete the original."),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textSecondary
+                                )
                             }
                         }
                     }
@@ -824,8 +844,12 @@ fun VideosScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(10.dp)) {
                             RadioButton(selected = pendingImportMode == VideoStorageMode.REFERENCE, onClick = { pendingImportMode = VideoStorageMode.REFERENCE })
                             Column {
-                                Text("Referencia directa (sin duplicar)", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
-                                Text("No ocupa espacio extra dentro de Kuro.", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                                Text(s.t("Referencia directa (sin duplicar)", "Direct reference (no duplicate)"), fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                Text(
+                                    s.t("No ocupa espacio extra dentro de Kuro.", "Does not take extra space inside Kuro."),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textSecondary
+                                )
                             }
                         }
                     }
@@ -839,11 +863,11 @@ fun VideosScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                 ) {
-                    Text("Seleccionar vídeos", maxLines = 1, softWrap = false)
+                    Text(s.t("Seleccionar vídeos", "Select videos"), maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showImportModeDialog = false }) { Text("Cancelar", color = kuro.textSecondary) }
+                TextButton(onClick = { showImportModeDialog = false }) { Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary) }
             }
         )
     }
@@ -852,12 +876,12 @@ fun VideosScreen(
         AlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
             containerColor = kuro.bgCard,
-            title = { Text("Nueva carpeta de vídeos", color = kuro.textPrimary) },
+            title = { Text(s.t("Nueva carpeta de vídeos", "New video folder"), color = kuro.textPrimary) },
             text = {
                 OutlinedTextField(
                     value = newFolderName,
                     onValueChange = { newFolderName = it },
-                    label = { Text("Nombre de la carpeta") },
+                    label = { Text(s.t("Nombre de la carpeta", "Folder name")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -871,9 +895,9 @@ fun VideosScreen(
                         showNewFolderDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Crear") }
+                ) { Text(s.t("Crear", "Create")) }
             },
-            dismissButton = { TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancelar", color = kuro.textSecondary) } }
+            dismissButton = { TextButton(onClick = { showNewFolderDialog = false }) { Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary) } }
         )
     }
 
@@ -881,8 +905,16 @@ fun VideosScreen(
         AlertDialog(
             onDismissRequest = { deleteFolderTarget = null },
             containerColor = kuro.bgCard,
-            title = { Text("¿Eliminar carpeta \"${folder.name}\"?", color = kuro.textPrimary) },
-            text = { Text("Los vídeos de esta carpeta no se borrarán; volverán a la lista general.", color = kuro.textSecondary) },
+            title = { Text(s.t("¿Eliminar carpeta \"${folder.name}\"?", "Delete folder \"${folder.name}\"?"), color = kuro.textPrimary) },
+            text = {
+                Text(
+                    s.t(
+                        "Los vídeos de esta carpeta no se borrarán; volverán a la lista general.",
+                        "Videos in this folder will not be deleted; they will return to the main list."
+                    ),
+                    color = kuro.textSecondary
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
@@ -891,10 +923,10 @@ fun VideosScreen(
                         deleteFolderTarget = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Eliminar carpeta") }
+                ) { Text(s.t("Eliminar carpeta", "Delete folder")) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteFolderTarget = null }) { Text("Cancelar", color = kuro.textSecondary) }
+                TextButton(onClick = { deleteFolderTarget = null }) { Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary) }
             }
         )
     }
@@ -903,7 +935,7 @@ fun VideosScreen(
         AlertDialog(
             onDismissRequest = { renameTarget = null },
             containerColor = kuro.bgCard,
-            title = { Text("Renombrar vídeo", color = kuro.textPrimary) },
+            title = { Text(s.t("Renombrar vídeo", "Rename video"), color = kuro.textPrimary) },
             text = {
                 OutlinedTextField(
                     value = renameText,
@@ -920,9 +952,9 @@ fun VideosScreen(
                         renameTarget = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Guardar") }
+                ) { Text(s.t("Guardar", "Save")) }
             },
-            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancelar", color = kuro.textSecondary) } }
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary) } }
         )
     }
 
@@ -934,7 +966,7 @@ fun VideosScreen(
         AlertDialog(
             onDismissRequest = { showMoveDialog = false },
             containerColor = kuro.bgCard,
-            title = { Text("Mover ${selectedIds.size} vídeo(s) a...", color = kuro.textPrimary) },
+            title = { Text(s.t("Mover ${selectedIds.size} vídeo(s) a...", "Move ${selectedIds.size} video(s) to..."), color = kuro.textPrimary) },
             text = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -944,7 +976,7 @@ fun VideosScreen(
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        "Carpetas de Vídeos",
+                        s.t("Carpetas de Vídeos", "Video Folders"),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = kuro.textSecondary
@@ -962,7 +994,7 @@ fun VideosScreen(
                             }
                     ) {
                         Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Text("Vídeos · Sin carpeta (Raíz)", color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                            Text(s.t("Vídeos · Sin carpeta (Raíz)", "Videos · No folder (Root)"), color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                     folders.forEach { f ->
@@ -991,7 +1023,7 @@ fun VideosScreen(
 
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Baúl Privado (Cifrado AES-256-GCM)",
+                        s.t("Baúl Privado (Cifrado AES-256-GCM)", "Private Vault (AES-256-GCM Encrypted)"),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = kuro.accent
@@ -1010,7 +1042,10 @@ fun VideosScreen(
                                     modifier = Modifier.padding(12.dp)
                                 ) {
                                     Text(
-                                        "El Baúl Privado aún no tiene contraseña configurada. Configúralo en Privado para cifrar y trasladar vídeos aquí.",
+                                        s.t(
+                                            "El Baúl Privado aún no tiene contraseña configurada. Configúralo en Privado para cifrar y trasladar vídeos aquí.",
+                                            "The Private Vault does not have a password set up yet. Configure it in Private to encrypt and move videos here."
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
@@ -1023,7 +1058,7 @@ fun VideosScreen(
                                     ) {
                                         Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Configurar Privado")
+                                        Text(s.t("Configurar Privado", "Set up Private"))
                                     }
                                 }
                             }
@@ -1042,26 +1077,29 @@ fun VideosScreen(
                                     modifier = Modifier.padding(12.dp)
                                 ) {
                                     Text(
-                                        "Desbloquea el baúl privado para elegir carpeta privada de destino:",
+                                        s.t(
+                                            "Desbloquea el baúl privado para elegir carpeta privada de destino:",
+                                            "Unlock the private vault to choose a destination folder:"
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
                                     OutlinedTextField(
                                         value = inlineVaultPass,
                                         onValueChange = { inlineVaultPass = it; inlineVaultError = false },
-                                        label = { Text("Contraseña privada") },
+                                        label = { Text(s.t("Contraseña privada", "Private password")) },
                                         singleLine = true,
                                         visualTransformation = if (inlineShowPass) VisualTransformation.None else PasswordVisualTransformation(),
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                         trailingIcon = {
                                             IconButton(onClick = { inlineShowPass = !inlineShowPass }, modifier = Modifier.size(48.dp)) {
-                                                Icon(if (inlineShowPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Mostrar/ocultar")
+                                                Icon(if (inlineShowPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, s.t("Mostrar/ocultar", "Show/hide"))
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     if (inlineVaultError) {
-                                        Text("Contraseña incorrecta.", color = kuro.danger, style = MaterialTheme.typography.labelSmall)
+                                        Text(s.t("Contraseña incorrecta.", "Incorrect password."), color = kuro.danger, style = MaterialTheme.typography.labelSmall)
                                     }
                                     Button(
                                         onClick = {
@@ -1077,7 +1115,7 @@ fun VideosScreen(
                                     ) {
                                         Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Desbloquear baúl")
+                                        Text(s.t("Desbloquear baúl", "Unlock vault"))
                                     }
                                 }
                             }
@@ -1104,7 +1142,7 @@ fun VideosScreen(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                 ) {
                                     Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                    Text("Baúl Privado (Raíz)", color = kuro.textPrimary, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                    Text(s.t("Baúl Privado (Raíz)", "Private Vault (Root)"), color = kuro.textPrimary, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
                             vaultFolders.forEach { vf ->
@@ -1127,7 +1165,7 @@ fun VideosScreen(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                     ) {
                                         Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                        Text("Privado · ${vf.name}", color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                                        Text("${s.tabPrivate} · ${vf.name}", color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
                                     }
                                 }
                             }
@@ -1136,7 +1174,7 @@ fun VideosScreen(
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = { showMoveDialog = false }) { Text("Cerrar", color = kuro.textSecondary) } }
+            dismissButton = { TextButton(onClick = { showMoveDialog = false }) { Text(s.t("Cerrar", "Close"), color = kuro.textSecondary) } }
         )
     }
 
@@ -1144,8 +1182,16 @@ fun VideosScreen(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             containerColor = kuro.bgCard,
-            title = { Text("Eliminar ${selectedIds.size} vídeo(s)", color = kuro.textPrimary) },
-            text = { Text("Se eliminarán de Kuro y se borrarán sus copias internas asociadas.", color = kuro.textSecondary) },
+            title = { Text(s.t("Eliminar ${selectedIds.size} vídeo(s)", "Delete ${selectedIds.size} video(s)"), color = kuro.textPrimary) },
+            text = {
+                Text(
+                    s.t(
+                        "Se eliminarán de Kuro y se borrarán sus copias internas asociadas.",
+                        "They will be removed from Kuro and their internal copies will be deleted."
+                    ),
+                    color = kuro.textSecondary
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
@@ -1153,9 +1199,9 @@ fun VideosScreen(
                         showDeleteConfirm = false; selectionMode = false; selectedIds = emptySet()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Eliminar") }
+                ) { Text(s.t("Eliminar", "Delete")) }
             },
-            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancelar", color = kuro.textSecondary) } }
+            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text(s.t("Cancelar", "Cancel"), color = kuro.textSecondary) } }
         )
     }
 }
@@ -1208,6 +1254,7 @@ fun LibrarySectionSwitcherStrip(
     onSelectSection: (String) -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     Surface(
         color = kuro.bgSurface,
         shape = RoundedCornerShape(14.dp),
@@ -1222,13 +1269,13 @@ fun LibrarySectionSwitcherStrip(
             modifier = Modifier.fillMaxWidth()
         ) {
             val tabs = listOf(
-                "all" to "Todo",
+                "all" to s.allLabel,
                 "manga" to "Manga",
-                "books" to "Libros",
-                "series" to "Series",
-                "collections" to "Colecciones",
-                "private" to "Privado",
-                "history" to "Historial"
+                "books" to s.t("Libros", "Books"),
+                "series" to s.tabSeries,
+                "collections" to s.tabCollections,
+                "private" to s.tabPrivate,
+                "history" to s.tabHistory
             )
             items(tabs, key = { it.first }) { (key, label) ->
                 val selected = activeSection == key

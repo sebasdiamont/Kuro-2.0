@@ -92,6 +92,8 @@ import com.example.ui.components.MangaCard
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.localizedName
+import com.example.ui.theme.t
 import kotlinx.coroutines.launch
 
 @Composable
@@ -194,7 +196,7 @@ fun LibraryScreen(
                     item {
                         LibraryToolPill(
                             icon = Icons.AutoMirrored.Filled.MenuBook,
-                            label = "Novela URL",
+                            label = s.t("Novela URL", "Novel URL"),
                             accent = kuro.infoAccent,
                             highlighted = normalizedShelf == "books",
                             onClick = onOpenAutoNovel,
@@ -206,7 +208,7 @@ fun LibraryScreen(
                     item {
                         LibraryToolPill(
                             icon = Icons.Default.AutoAwesome,
-                            label = "Mejorar HD",
+                            label = s.t("Mejorar HD", "HD Enhance"),
                             accent = kuro.accentSecondary,
                             onClick = onOpenEnhancer,
                             testTag = "library_enhancer_btn"
@@ -217,7 +219,7 @@ fun LibraryScreen(
                     item {
                         LibraryToolPill(
                             icon = Icons.Default.Translate,
-                            label = "Traducir archivo",
+                            label = s.t("Traducir archivo", "Translate file"),
                             accent = kuro.success,
                             onClick = onTranslateExternalBook,
                             testTag = "library_translate_external_btn"
@@ -246,9 +248,9 @@ fun LibraryScreen(
         ) {
             Text(
                 text = when (normalizedShelf) {
-                    "books" -> "${displayList.size} libro(s)"
-                    "manga" -> "${displayList.size} manga(s)"
-                    else -> "${displayList.size} obra(s)"
+                    "books" -> s.t("${displayList.size} libro(s)", "${displayList.size} book(s)")
+                    "manga" -> s.t("${displayList.size} manga(s)", "${displayList.size} manga")
+                    else -> s.t("${displayList.size} obra(s)", "${displayList.size} item(s)")
                 },
                 fontFamily = KuroMonoFont,
                 style = MaterialTheme.typography.labelSmall,
@@ -281,12 +283,12 @@ fun LibraryScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Checklist,
-                            contentDescription = "Selección múltiple",
+                            contentDescription = s.t("Selección múltiple", "Multi-select"),
                             tint = if (selectionMode) kuro.accent else kuro.textSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = if (selectionMode) "Listo" else "Seleccionar",
+                            text = if (selectionMode) s.t("Listo", "Done") else s.t("Seleccionar", "Select"),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = if (selectionMode) kuro.accent else kuro.textSecondary,
@@ -313,7 +315,7 @@ fun LibraryScreen(
                     modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
                 ) {
                     Text(
-                        text = "${selectedIds.size} selec.",
+                        text = s.t("${selectedIds.size} selec.", "${selectedIds.size} sel."),
                         fontFamily = KuroMonoFont,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
@@ -332,7 +334,7 @@ fun LibraryScreen(
                             },
                             modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.SelectAll, "Seleccionar todo", tint = kuro.textPrimary)
+                            Icon(Icons.Default.SelectAll, s.t("Seleccionar todo", "Select all"), tint = kuro.textPrimary)
                         }
                         IconButton(
                             enabled = selectedIds.isNotEmpty(),
@@ -344,7 +346,7 @@ fun LibraryScreen(
                             },
                             modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.Favorite, "Favoritos", tint = if (selectedIds.isNotEmpty()) kuro.warning else kuro.textMuted)
+                            Icon(Icons.Default.Favorite, s.t("Favoritos", "Favorites"), tint = if (selectedIds.isNotEmpty()) kuro.warning else kuro.textMuted)
                         }
                         if (collections.isNotEmpty()) {
                             IconButton(
@@ -352,7 +354,7 @@ fun LibraryScreen(
                                 onClick = { showBatchCollectionDialog = true },
                                 modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.CreateNewFolder, "Mover a colección", tint = if (selectedIds.isNotEmpty()) kuro.accent else kuro.textMuted)
+                                Icon(Icons.Default.CreateNewFolder, s.t("Mover a colección", "Move to collection"), tint = if (selectedIds.isNotEmpty()) kuro.accent else kuro.textMuted)
                             }
                         }
                         IconButton(
@@ -362,20 +364,20 @@ fun LibraryScreen(
                                 .size(48.dp)
                                 .testTag("library_batch_move_vault_btn")
                         ) {
-                            Icon(Icons.Default.Lock, "Mover a Baúl Privado", tint = if (selectedIds.isNotEmpty()) kuro.accent else kuro.textMuted)
+                            Icon(Icons.Default.Lock, s.t("Mover a Baúl Privado", "Move to Private Vault"), tint = if (selectedIds.isNotEmpty()) kuro.accent else kuro.textMuted)
                         }
                         IconButton(
                             enabled = selectedIds.isNotEmpty(),
                             onClick = { showBatchDeleteConfirm = true },
                             modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.Delete, "Eliminar selección", tint = if (selectedIds.isNotEmpty()) kuro.danger else kuro.textMuted)
+                            Icon(Icons.Default.Delete, s.t("Eliminar selección", "Delete selection"), tint = if (selectedIds.isNotEmpty()) kuro.danger else kuro.textMuted)
                         }
                         IconButton(
                             onClick = { selectionMode = false; selectedIds = emptySet() },
                             modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.Close, "Cancelar selección", tint = kuro.textMuted)
+                            Icon(Icons.Default.Close, s.t("Cancelar selección", "Cancel selection"), tint = kuro.textMuted)
                         }
                     }
                 }
@@ -395,7 +397,7 @@ fun LibraryScreen(
                     title = if (hasActiveQueryOrFilter) s.noMatchesTitle else s.emptyLibraryTitle,
                     subtitle = if (hasActiveQueryOrFilter) s.noMatchesDesc else s.emptyLibraryDesc,
                     primaryLabel = if (!hasActiveQueryOrFilter && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
-                        if (normalizedShelf == "books") "Novela URL" else "Manga URL"
+                        if (normalizedShelf == "books") s.t("Novela URL", "Novel URL") else "Manga URL"
                     } else null,
                     onPrimary = if (!hasActiveQueryOrFilter && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
                         { if (normalizedShelf == "books") onOpenAutoNovel() else onOpenAutoManga() }
@@ -417,11 +419,11 @@ fun LibraryScreen(
             ) {
                 KuroEmptyStateCard(
                     icon = if (normalizedShelf == "books") Icons.AutoMirrored.Filled.MenuBook else Icons.Default.Collections,
-                    title = if (normalizedShelf == "books") "Sin libros EPUB o PDF en esta vista" else "Sin mangas ni cómics en esta vista",
-                    subtitle = "Prueba otro filtro o descarga directamente desde una URL.",
+                    title = if (normalizedShelf == "books") s.t("Sin libros EPUB o PDF en esta vista", "No EPUB or PDF books in this view") else s.t("Sin mangas ni cómics en esta vista", "No manga or comics in this view"),
+                    subtitle = s.t("Prueba otro filtro o descarga directamente desde una URL.", "Try another filter or download directly from a URL."),
                     primaryLabel = when {
-                        normalizedShelf == "manga" && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL -> "Descargar manga URL"
-                        normalizedShelf == "books" -> "Novela URL"
+                        normalizedShelf == "manga" && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL -> s.t("Descargar manga URL", "Download manga URL")
+                        normalizedShelf == "books" -> s.t("Novela URL", "Novel URL")
                         else -> null
                     },
                     onPrimary = when {
@@ -429,7 +431,7 @@ fun LibraryScreen(
                         normalizedShelf == "books" -> onOpenAutoNovel
                         else -> null
                     },
-                    secondaryLabel = "Ver todo",
+                    secondaryLabel = s.t("Ver todo", "View all"),
                     onSecondary = { onShelfChange("all") },
                     accent = if (normalizedShelf == "books") kuro.infoAccent else kuro.accent
                 )
@@ -520,7 +522,7 @@ fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { showBatchCollectionDialog = false },
             containerColor = kuro.bgCard,
-            title = { Text("Añadir ${selectedIds.size} obra(s) a colecciones", color = kuro.textPrimary) },
+            title = { Text(s.t("Añadir ${selectedIds.size} obra(s) a colecciones", "Add ${selectedIds.size} item(s) to collections"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     collections.forEach { col ->
@@ -541,7 +543,7 @@ fun LibraryScreen(
                                     pickedCols = if (checked) pickedCols - col.id else pickedCols + col.id
                                 }
                             )
-                            Text(col.name, color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                            Text(col.localizedName(s), color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                 }
@@ -556,11 +558,11 @@ fun LibraryScreen(
                         selectedIds = emptySet()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Aplicar") }
+                ) { Text(s.t("Aplicar", "Apply")) }
             },
             dismissButton = {
                 TextButton(onClick = { showBatchCollectionDialog = false }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text(s.cancel, color = kuro.textSecondary)
                 }
             }
         )
@@ -570,10 +572,13 @@ fun LibraryScreen(
         AlertDialog(
             onDismissRequest = { showBatchDeleteConfirm = false },
             containerColor = kuro.bgCard,
-            title = { Text("Eliminar ${selectedIds.size} elemento(s)", color = kuro.textPrimary) },
+            title = { Text(s.t("Eliminar ${selectedIds.size} elemento(s)", "Delete ${selectedIds.size} item(s)"), color = kuro.textPrimary) },
             text = {
                 Text(
-                    "Se eliminarán las obras seleccionadas de la biblioteca (y sus copias internas locales).",
+                    s.t(
+                        "Se eliminarán las obras seleccionadas de la biblioteca (y sus copias internas locales).",
+                        "Selected items (and their local internal copies) will be deleted from your library."
+                    ),
                     color = kuro.textSecondary
                 )
             },
@@ -586,11 +591,11 @@ fun LibraryScreen(
                         selectedIds = emptySet()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Eliminar") }
+                ) { Text(s.delete) }
             },
             dismissButton = {
                 TextButton(onClick = { showBatchDeleteConfirm = false }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text(s.cancel, color = kuro.textSecondary)
                 }
             }
         )
@@ -604,7 +609,7 @@ fun LibraryScreen(
                 inlineVaultError = false
             },
             containerColor = kuro.bgCard,
-            title = { Text("Mover ${moveVaultIds.size} obra(s) al Baúl Privado", color = kuro.textPrimary) },
+            title = { Text(s.t("Mover ${moveVaultIds.size} obra(s) al Baúl Privado", "Move ${moveVaultIds.size} item(s) to Private Vault"), color = kuro.textPrimary) },
             text = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -616,7 +621,10 @@ fun LibraryScreen(
                     when {
                         !vaultConfigured -> {
                             Text(
-                                "El Baúl Privado aún no tiene contraseña configurada. Configúralo en Privado para cifrar y proteger mangas y libros.",
+                                s.t(
+                                    "El Baúl Privado aún no tiene contraseña configurada. Configúralo en Privado para cifrar y proteger mangas y libros.",
+                                    "The Private Vault does not have a password configured yet. Set it up in Private to encrypt and protect manga and books."
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
                             )
@@ -632,31 +640,34 @@ fun LibraryScreen(
                             ) {
                                 Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Configurar Privado")
+                                Text(s.t("Configurar Privado", "Configure Vault"))
                             }
                         }
                         !vaultUnlocked -> {
                             Text(
-                                "Desbloquea el baúl privado para elegir la carpeta de destino:",
+                                s.t(
+                                    "Desbloquea el baúl privado para elegir la carpeta de destino:",
+                                    "Unlock the Private Vault to choose the destination folder:"
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
                             )
                             OutlinedTextField(
                                 value = inlineVaultPass,
                                 onValueChange = { inlineVaultPass = it; inlineVaultError = false },
-                                label = { Text("Contraseña privada") },
+                                label = { Text(s.t("Contraseña privada", "Vault password")) },
                                 singleLine = true,
                                 visualTransformation = if (inlineShowPass) VisualTransformation.None else PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                 trailingIcon = {
                                     IconButton(onClick = { inlineShowPass = !inlineShowPass }, modifier = Modifier.size(48.dp)) {
-                                        Icon(if (inlineShowPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Mostrar/ocultar")
+                                        Icon(if (inlineShowPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, s.t("Mostrar/ocultar", "Show/hide"))
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
                             if (inlineVaultError) {
-                                Text("Contraseña incorrecta.", color = kuro.danger, style = MaterialTheme.typography.labelSmall)
+                                Text(s.t("Contraseña incorrecta.", "Incorrect password."), color = kuro.danger, style = MaterialTheme.typography.labelSmall)
                             }
                             Button(
                                 onClick = {
@@ -672,12 +683,15 @@ fun LibraryScreen(
                             ) {
                                 Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Desbloquear baúl")
+                                Text(s.t("Desbloquear baúl", "Unlock vault"))
                             }
                         }
                         else -> {
                             Text(
-                                "Se cifrarán copias locales AES-256-GCM y se retirarán de la biblioteca normal.",
+                                s.t(
+                                    "Se cifrarán copias locales AES-256-GCM y se retirarán de la biblioteca normal.",
+                                    "Local copies will be encrypted with AES-256-GCM and removed from the public library."
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
                             )
@@ -703,7 +717,7 @@ fun LibraryScreen(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                 ) {
                                     Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                    Text("Baúl Privado (Raíz)", color = kuro.textPrimary, fontWeight = FontWeight.SemiBold)
+                                    Text(s.t("Baúl Privado (Raíz)", "Private Vault (Root)"), color = kuro.textPrimary, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                             vaultFolders.forEach { vf ->
@@ -728,7 +742,7 @@ fun LibraryScreen(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                     ) {
                                         Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                        Text("Privado · ${vf.name}", color = kuro.textPrimary)
+                                        Text(s.t("Privado · ${vf.name}", "Private · ${vf.name}"), color = kuro.textPrimary)
                                     }
                                 }
                             }
@@ -739,7 +753,7 @@ fun LibraryScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { moveVaultIds = emptySet() }) {
-                    Text("Cerrar", color = kuro.textSecondary)
+                    Text(s.close, color = kuro.textSecondary)
                 }
             }
         )

@@ -7,6 +7,9 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.account.AccountSyncPreferences
+import com.example.data.account.AccountTransparencySummary
+import com.example.data.account.KuroAccountManager
 import com.example.data.local.KuroDatabase
 import com.example.data.local.SettingsDataStore
 import com.example.data.model.AppSettings
@@ -343,10 +346,17 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val videoLibraryManager = VideoLibraryManager(application)
     private val privateVaultManager = PrivateVaultManager(application)
     private val bookNotesStore = BookNotesStore(application)
+    private val accountManager = KuroAccountManager(application, db, settingsStore, bookNotesStore)
     private val crawlBatchStore = CrawlBatchStore(application)
     private val manualMangaStagingStore = ManualMangaStagingStore(application)
     val audiobookController: AudiobookTtsController = AudiobookTtsController.getInstance(application)
     val translationCredentialStore = SecureTranslationCredentialStore(application)
+
+    val accountState: StateFlow<AccountTransparencySummary> = accountManager.state
+    private val _accountBusy = MutableStateFlow(false)
+    val accountBusy: StateFlow<Boolean> = _accountBusy.asStateFlow()
+    private val _accountAuthError = MutableStateFlow<String?>(null)
+    val accountAuthError: StateFlow<String?> = _accountAuthError.asStateFlow()
 
     @OptIn(UnstableApi::class)
     val videoEditorController by lazy { VideoEditorController(application, viewModelScope) }
@@ -705,6 +715,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
             // Initialize storage metrics & TTS after first UI frame becomes interactive
             refreshStorageStats()
+            viewModelScope.launch { accountManager.refreshState() }
             audiobookController.initTts(
                 preferredEnginePackage = initSettings.ttsEnginePackage,
                 preferredVoiceName = initSettings.ttsVoiceName,
@@ -794,6 +805,154 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun replayOnboarding() {
         _uiState.update { it.copy(showOnboarding = true) }
+    }
+
+    private fun isAppEnglish(): Boolean =
+        com.example.ui.theme.resolveLanguageCode(settings.value.language) == "en"
+
+    fun clearAccountAuthError() {
+        _accountAuthError.value = null
+    }
+
+    fun refreshAccountState() {
+        viewModelScope.launch { accountManager.refreshState() }
+    }
+
+    fun signInOrCreateAccount(
+        email: String,
+        password: String,
+        displayName: String,
+        createIfMissing: Boolean,
+        prefs: AccountSyncPreferences
+    ) {
+        viewModelScope.launch {
+            _accountBusy.value = true
+            _accountAuthError.value = null
+            val en = isAppEnglish()
+            accountManager.createOrSignInAccount(
+                emailInput = email,
+                passwordInput = password,
+                displayNameInput = displayName,
+                createNewIfMissing = createIfMissing,
+                initialPrefs = prefs,
+                isEnglish = en
+            ).onSuccess { outcome ->
+                showSnackbar(if (en) outcome.messageEn else outcome.messageEs)
+            }.onFailure { err ->
+                _accountAuthError.value = err.message
+            }
+            _accountBusy.value = false
+        }
+    }
+
+    fun switchSavedAccount(accountId: String, password: String) {
+        viewModelScope.launch {
+            _accountBusy.value = true
+            _accountAuthError.value = null
+            val en = isAppEnglish()
+            accountManager.switchSavedAccount(accountId, password, isEnglish = en)
+                .onSuccess { outcome ->
+                    showSnackbar(if (en) outcome.messageEn else outcome.messageEs)
+                }.onFailure { err ->
+                    _accountAuthError.value = err.message
+                    showSnackbar(err.message ?: if (en) "Sign-in failed" else "Error al iniciar sesión")
+                }
+            _accountBusy.value = false
+        }
+    }
+
+    fun signOutAccount() {
+        viewModelScope.launch {
+            _accountBusy.value = true
+            accountManager.signOut()
+            _accountBusy.value = false
+            showSnackbar(if (isAppEnglish()) "Signed out — Kuro continues locally" else "Sesión cerrada — Kuro sigue funcionando local")
+        }
+    }
+
+    fun deleteActiveAccount() {
+        viewModelScope.launch {
+            _accountBusy.value = true
+            accountManager.deleteActiveAccount()
+            _accountBusy.value = false
+            showSnackbar(if (isAppEnglish()) "Local email profile removed" else "Perfil de correo eliminado del dispositivo")
+        }
+    }
+
+    fun updateAccountSyncPrefs(prefs: AccountSyncPreferences) {
+        viewModelScope.launch {
+            accountManager.updateSyncPreferences(prefs)
+        }
+    }
+
+    fun syncAccountNow() {
+        viewModelScope.launch {
+            _accountBusy.value = true
+            val en = isAppEnglish()
+            accountManager.syncNow()
+                .onSuccess { outcome ->
+                    showSnackbar(if (en) outcome.messageEn else outcome.messageEs)
+                }.onFailure { err ->
+                    showSnackbar(err.message ?: if (en) "Sync error" else "Error al sincronizar")
+                }
+            _accountBusy.value = false
+        }
+    }
+
+    fun linkAccountSyncFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                getApplication<Application>().contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val en = isAppEnglish()
+            accountManager.linkSyncFolder(treeUri)
+                .onSuccess { label ->
+                    showSnackbar(if (en) "Linked sync folder: $label" else "Carpeta vinculada: $label")
+                }.onFailure { err ->
+                    showSnackbar(err.message ?: if (en) "Could not link folder" else "No se pudo vincular la carpeta")
+                }
+        }
+    }
+
+    fun unlinkAccountSyncFolder() {
+        viewModelScope.launch {
+            accountManager.unlinkSyncFolder()
+            showSnackbar(if (isAppEnglish()) "Sync folder unlinked" else "Carpeta desvinculada")
+        }
+    }
+
+    fun exportAccountSnapshot(uri: Uri) {
+        viewModelScope.launch {
+            _accountBusy.value = true
+            val en = isAppEnglish()
+            accountManager.exportAccountSnapshotToUri(uri)
+                .onSuccess {
+                    showSnackbar(if (en) "Account .kuroacct file exported" else "Archivo .kuroacct exportado")
+                }.onFailure { err ->
+                    showSnackbar(err.message ?: if (en) "Export failed" else "Error al exportar")
+                }
+            _accountBusy.value = false
+        }
+    }
+
+    fun importAccountSnapshot(uri: Uri, email: String, password: String) {
+        viewModelScope.launch {
+            _accountBusy.value = true
+            _accountAuthError.value = null
+            val en = isAppEnglish()
+            accountManager.importAndApplyAccountFile(uri, email, password, isEnglish = en)
+                .onSuccess { outcome ->
+                    showSnackbar(if (en) outcome.messageEn else outcome.messageEs)
+                }.onFailure { err ->
+                    _accountAuthError.value = err.message
+                    showSnackbar(err.message ?: if (en) "Could not restore account" else "No se pudo restaurar la cuenta")
+                }
+            _accountBusy.value = false
+        }
     }
 
     fun navigateToTab(tab: NavTab) {
@@ -8195,6 +8354,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppBackgrounded() {
+        viewModelScope.launch { accountManager.syncIfSignedInSilently() }
         val unlocked = privateVaultManager.isVaultUnlockedNow
         val st = _uiState.value
         if (unlocked || st.activePrivateItemId != null) {

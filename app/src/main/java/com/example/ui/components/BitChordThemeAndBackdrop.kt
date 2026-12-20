@@ -90,6 +90,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.music.KuroMusicTab
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.localizedLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -478,6 +480,7 @@ fun KuroMusicFloatingTabBar(
     colors: KuroMusicColors,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalKuroStrings.current
     val tabs = KuroMusicTab.entries
     val selectedIdx = tabs.indexOf(selectedTab).coerceAtLeast(0)
     val density = LocalDensity.current
@@ -548,13 +551,13 @@ fun KuroMusicFloatingTabBar(
                 ) {
                     Icon(
                         imageVector = icon,
-                        contentDescription = tab.labelEs,
+                        contentDescription = tab.localizedLabel(s),
                         tint = tint,
                         modifier = Modifier.size(21.dp)
                     )
                     Spacer(Modifier.height(1.dp))
                     Text(
-                        text = tab.labelEs,
+                        text = tab.localizedLabel(s),
                         fontSize = 10.sp,
                         lineHeight = 11.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,

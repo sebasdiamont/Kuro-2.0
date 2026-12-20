@@ -58,6 +58,8 @@ import com.example.data.web.InteractiveImageSelectionState
 import com.example.data.web.InteractiveSelectionChapter
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.t
 
 @Composable
 fun BoxScope.WebImageSelectionHud(
@@ -76,6 +78,7 @@ fun BoxScope.WebImageSelectionHud(
     onCancelDownload: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     var renamingChapter by remember { mutableStateOf<InteractiveSelectionChapter?>(null) }
     var renameChapterText by remember { mutableStateOf("") }
     var editingMangaTitle by remember { mutableStateOf(false) }
@@ -133,7 +136,7 @@ fun BoxScope.WebImageSelectionHud(
                     Spacer(Modifier.width(4.dp))
                     Icon(
                         imageVector = Icons.Default.Edit,
-                        contentDescription = "Editar título del manga",
+                        contentDescription = s.t("Editar título del manga", "Edit manga title"),
                         tint = kuro.textMuted,
                         modifier = Modifier.size(12.dp)
                     )
@@ -147,7 +150,7 @@ fun BoxScope.WebImageSelectionHud(
                 ) {
                     Text(
                         text = if (state.chapters.size > 1) {
-                            "${state.activeChapterCount} cap · ${state.totalSelectedCount} tot"
+                            s.t("${state.activeChapterCount} cap · ${state.totalSelectedCount} tot", "${state.activeChapterCount} ch · ${state.totalSelectedCount} tot")
                         } else {
                             "${state.totalSelectedCount} sel."
                         },
@@ -173,13 +176,13 @@ fun BoxScope.WebImageSelectionHud(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = if (busy) "Cancelar y cerrar" else "Cerrar selección",
+                        contentDescription = if (busy) s.t("Cancelar y cerrar", "Cancel & close") else s.t("Cerrar selección", "Close selection"),
                         tint = kuro.danger,
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(Modifier.width(3.dp))
                     Text(
-                        text = "Cerrar",
+                        text = s.t("Cerrar", "Close"),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = kuro.danger,
@@ -235,7 +238,7 @@ fun BoxScope.WebImageSelectionHud(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Edit,
-                                contentDescription = "Renombrar ${ch.title}",
+                                contentDescription = s.t("Renombrar ${ch.title}", "Rename ${ch.title}"),
                                 tint = if (isSelectedCh) kuro.accent else kuro.textMuted,
                                 modifier = Modifier.size(13.dp)
                             )
@@ -255,13 +258,13 @@ fun BoxScope.WebImageSelectionHud(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,
-                        contentDescription = "Agregar capítulo",
+                        contentDescription = s.t("Agregar capítulo", "Add chapter"),
                         tint = kuro.accent,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(Modifier.width(3.dp))
                     Text(
-                        text = "Agregar capítulo",
+                        text = s.t("Agregar capítulo", "Add chapter"),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = kuro.accent,
@@ -303,10 +306,10 @@ fun BoxScope.WebImageSelectionHud(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = when {
-                                state.isPreparingDownload -> state.prepareStatusText ?: "Preparando imágenes seleccionadas…"
-                                total > 0 && done >= total -> "Empaquetando .cbz ($done/$total págs.)…"
-                                total > 0 -> "Descargando imágenes: $done / $total"
-                                else -> "Descargando y empaquetando .cbz…"
+                                state.isPreparingDownload -> state.prepareStatusText ?: s.t("Preparando imágenes seleccionadas…", "Preparing selected images…")
+                                total > 0 && done >= total -> s.t("Empaquetando .cbz ($done/$total págs.)…", "Packaging .cbz ($done/$total pages)…")
+                                total > 0 -> s.t("Descargando imágenes: $done / $total", "Downloading images: $done / $total")
+                                else -> s.t("Descargando y empaquetando .cbz…", "Downloading & packaging .cbz…")
                             },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
@@ -352,7 +355,7 @@ fun BoxScope.WebImageSelectionHud(
                             .testTag("web_sel_top_background")
                     ) {
                         Text(
-                            text = "Segundo plano",
+                            text = s.t("Segundo plano", "Background"),
                             color = kuro.accent,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -377,7 +380,7 @@ fun BoxScope.WebImageSelectionHud(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "Cancelar",
+                            text = s.t("Cancelar", "Cancel"),
                             color = kuro.danger,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -403,7 +406,7 @@ fun BoxScope.WebImageSelectionHud(
                         Icon(Icons.Default.SelectAll, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "Seleccionar todo",
+                            text = s.t("Seleccionar todo", "Select all"),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = kuro.textPrimary,
@@ -424,7 +427,7 @@ fun BoxScope.WebImageSelectionHud(
                         Icon(Icons.Default.RemoveDone, null, tint = kuro.textSecondary, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "Deseleccionar todo",
+                            text = s.t("Deseleccionar todo", "Deselect all"),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = if (state.activeChapterCount > 0) kuro.textPrimary else kuro.textMuted,
@@ -449,7 +452,7 @@ fun BoxScope.WebImageSelectionHud(
                         Icon(Icons.Default.CloudDownload, null, tint = onAccent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "Descargar (${state.totalSelectedCount})",
+                            text = s.t("Descargar (${state.totalSelectedCount})", "Download (${state.totalSelectedCount})"),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = onAccent,
@@ -467,14 +470,14 @@ fun BoxScope.WebImageSelectionHud(
             onDismissRequest = { renamingChapter = null },
             containerColor = kuro.bgCard,
             title = {
-                Text("Renombrar capítulo", color = kuro.textPrimary, fontWeight = FontWeight.Bold)
+                Text(s.t("Renombrar capítulo", "Rename chapter"), color = kuro.textPrimary, fontWeight = FontWeight.Bold)
             },
             text = {
                 OutlinedTextField(
                     value = renameChapterText,
                     onValueChange = { renameChapterText = it },
                     singleLine = true,
-                    label = { Text("Nombre del capítulo") },
+                    label = { Text(s.t("Nombre del capítulo", "Chapter name")) },
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -492,12 +495,12 @@ fun BoxScope.WebImageSelectionHud(
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     )
                 ) {
-                    Text("Guardar")
+                    Text(s.t("Guardar", "Save"))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { renamingChapter = null }) {
-                    Text("Cancelar", color = kuro.textMuted)
+                    Text(s.t("Cancelar", "Cancel"), color = kuro.textMuted)
                 }
             }
         )
@@ -508,14 +511,14 @@ fun BoxScope.WebImageSelectionHud(
             onDismissRequest = { editingMangaTitle = false },
             containerColor = kuro.bgCard,
             title = {
-                Text("Nombre del manga (.cbz)", color = kuro.textPrimary, fontWeight = FontWeight.Bold)
+                Text(s.t("Nombre del manga (.cbz)", "Manga title (.cbz)"), color = kuro.textPrimary, fontWeight = FontWeight.Bold)
             },
             text = {
                 OutlinedTextField(
                     value = mangaTitleDraft,
                     onValueChange = { mangaTitleDraft = it },
                     singleLine = true,
-                    label = { Text("Título") },
+                    label = { Text(s.t("Título", "Title")) },
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -533,12 +536,12 @@ fun BoxScope.WebImageSelectionHud(
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     )
                 ) {
-                    Text("Guardar")
+                    Text(s.t("Guardar", "Save"))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { editingMangaTitle = false }) {
-                    Text("Cancelar", color = kuro.textMuted)
+                    Text(s.t("Cancelar", "Cancel"), color = kuro.textMuted)
                 }
             }
         )

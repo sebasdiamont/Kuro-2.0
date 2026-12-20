@@ -74,6 +74,7 @@ import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.localizedLabel
+import com.example.ui.theme.t
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -167,7 +168,7 @@ fun HeaderAndFilters(
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "Volver",
+                                        contentDescription = s.back,
                                         tint = kuro.textPrimary
                                     )
                                 }
@@ -264,7 +265,7 @@ fun HeaderAndFilters(
                                         ViewMode.GRID_COMPACT -> Icons.Default.ViewComfy
                                         ViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
                                     },
-                                    contentDescription = "Cambiar vista",
+                                    contentDescription = s.t("Cambiar vista", "Change view"),
                                     tint = kuro.textSecondary
                                 )
                             }
@@ -278,7 +279,7 @@ fun HeaderAndFilters(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Sort,
-                                        contentDescription = "Ordenar",
+                                        contentDescription = s.t("Ordenar", "Sort"),
                                         tint = kuro.textSecondary
                                     )
                                 }
@@ -314,7 +315,7 @@ fun HeaderAndFilters(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.FilterList,
-                                        contentDescription = "Filtros",
+                                        contentDescription = s.t("Filtros", "Filters"),
                                         tint = if (showFilters || hasActiveFilter) kuro.accent else kuro.textSecondary
                                     )
                                 }
@@ -352,7 +353,7 @@ fun HeaderAndFilters(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.CloudDownload,
-                                        contentDescription = "Descargas y procesos",
+                                        contentDescription = s.tabDownloads,
                                         tint = if (activeDownloadsCount > 0) kuro.accent else kuro.textSecondary
                                     )
                                 }
@@ -368,7 +369,7 @@ fun HeaderAndFilters(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Settings,
-                                    contentDescription = "Ajustes",
+                                    contentDescription = s.tabSettings,
                                     tint = kuro.textSecondary
                                 )
                             }
@@ -387,7 +388,7 @@ fun HeaderAndFilters(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Add,
-                                    contentDescription = "Importar"
+                                    contentDescription = s.t("Importar", "Import")
                                 )
                             }
                         }
@@ -413,7 +414,7 @@ fun HeaderAndFilters(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Search,
-                                contentDescription = "Buscar",
+                                contentDescription = s.t("Buscar", "Search"),
                                 tint = if (searchQuery.isNotEmpty()) kuro.accent else kuro.textMuted,
                                 modifier = Modifier.size(19.dp)
                             )
@@ -446,7 +447,7 @@ fun HeaderAndFilters(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
-                                        contentDescription = "Limpiar búsqueda",
+                                        contentDescription = s.t("Limpiar búsqueda", "Clear search"),
                                         tint = kuro.textMuted,
                                         modifier = Modifier.size(16.dp)
                                     )

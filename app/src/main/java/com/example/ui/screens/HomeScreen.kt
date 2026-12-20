@@ -91,7 +91,9 @@ import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.localizedName
 import com.example.ui.theme.parseHexColor
+import com.example.ui.theme.t
 
 private data class HomeLibrarySummary(
     val continueReading: List<MangaItem>,
@@ -251,7 +253,7 @@ fun HomeScreen(
                             Icon(Icons.Default.Add, null)
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Importar tu primer libro o manga",
+                                text = s.t("Importar tu primer libro o manga", "Import your first book or manga"),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -268,7 +270,7 @@ fun HomeScreen(
                     modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth()
                 ) {
                     Text(
-                        text = "Explora y Descarga",
+                        text = s.t("Explora y Descarga", "Explore & Download"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = kuro.textPrimary
@@ -281,8 +283,8 @@ fun HomeScreen(
                         if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
                             KuroActionTile(
                                 icon = Icons.Default.CloudDownload,
-                                title = "Manga por URL",
-                                subtitle = "Capítulos web a CBZ",
+                                title = s.t("Manga por URL", "Manga by URL"),
+                                subtitle = s.t("Capítulos web a CBZ", "Web chapters to CBZ"),
                                 accent = kuro.accent,
                                 onClick = onOpenAutoManga,
                                 modifier = Modifier
@@ -292,8 +294,8 @@ fun HomeScreen(
                         }
                         KuroActionTile(
                             icon = Icons.AutoMirrored.Filled.MenuBook,
-                            title = "Novela por URL",
-                            subtitle = "Extraer a EPUB",
+                            title = s.t("Novela por URL", "Novel by URL"),
+                            subtitle = s.t("Extraer a EPUB", "Extract to EPUB"),
                             accent = kuro.infoAccent,
                             onClick = onOpenAutoNovel,
                             modifier = Modifier
@@ -302,7 +304,7 @@ fun HomeScreen(
                         )
                         KuroActionTile(
                             icon = Icons.Default.Translate,
-                            title = "Traducir archivo",
+                            title = s.t("Traducir archivo", "Translate file"),
                             subtitle = "EPUB, PDF, DOCX",
                             accent = kuro.success,
                             onClick = onTranslateExternalBook,
@@ -312,8 +314,8 @@ fun HomeScreen(
                         )
                         KuroActionTile(
                             icon = Icons.Default.CloudDownload,
-                            title = "Multimedia",
-                            subtitle = "Vídeos y música online",
+                            title = s.t("Multimedia", "Media"),
+                            subtitle = s.t("Vídeos y música online", "Online videos & music"),
                             accent = kuro.accent,
                             onClick = onOpenMediaDownloader,
                             modifier = Modifier
@@ -364,9 +366,9 @@ fun HomeScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (activeDownloadsCount > 0) {
-                                    "$activeDownloadsCount descarga(s) en curso"
+                                    s.t("$activeDownloadsCount descarga(s) en curso", "$activeDownloadsCount active download(s)")
                                 } else {
-                                    "$pausedDownloadsCount descarga(s) en pausa"
+                                    s.t("$pausedDownloadsCount descarga(s) en pausa", "$pausedDownloadsCount paused download(s)")
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
@@ -375,7 +377,7 @@ fun HomeScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Toca para ver el gestor y la cola de tareas",
+                                text = s.t("Toca para ver el gestor y la cola de tareas", "Tap to view download manager & task queue"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.textSecondary,
                                 maxLines = 1,
@@ -402,7 +404,7 @@ fun HomeScreen(
                     animationSpec = spring(stiffness = Spring.StiffnessLow),
                     label = "home_spotlight_progress"
                 )
-                val unitLabel = if (heroManga.format.isBookFormat) "Cap." else "Pág."
+                val unitLabel = if (heroManga.format.isBookFormat) s.t("Cap.", "Ch.") else s.t("Pág.", "Pg.")
                 val accentColor = if (heroManga.format.isTextOrPdfBook) kuro.infoAccent else kuro.accent
 
                 Column(
@@ -508,7 +510,7 @@ fun HomeScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "$progressPct% completado",
+                                        text = s.t("$progressPct% completado", "$progressPct% completed"),
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = accentColor,
@@ -531,7 +533,7 @@ fun HomeScreen(
                                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                             ) {
                                                 Text(
-                                                    text = "Detalles",
+                                                    text = s.t("Detalles", "Details"),
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.Medium,
                                                     color = kuro.textPrimary,
@@ -555,7 +557,7 @@ fun HomeScreen(
                                                 Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
                                                 Text(
-                                                    text = if (heroManga.currentPage > 1) "Reanudar" else "Leer",
+                                                    text = if (heroManga.currentPage > 1) s.t("Reanudar", "Resume") else s.t("Leer", "Read"),
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.Bold,
                                                     color = MaterialTheme.colorScheme.onPrimary,
@@ -717,7 +719,7 @@ fun HomeScreen(
                                 if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
                                     HomeQuickActionChip(
                                         icon = Icons.Default.Link,
-                                        label = "Manga por URL",
+                                        label = s.t("Manga por URL", "Manga by URL"),
                                         accent = kuro.accent,
                                         onClick = onOpenAutoManga,
                                         testTag = "home_quick_manga_url"
@@ -725,7 +727,7 @@ fun HomeScreen(
                                 }
                                 HomeQuickActionChip(
                                     icon = Icons.AutoMirrored.Filled.MenuBook,
-                                    label = "Novela por URL",
+                                    label = s.t("Novela por URL", "Novel by URL"),
                                     accent = kuro.infoAccent,
                                     onClick = onOpenAutoNovel,
                                     testTag = "home_quick_novel_url"
@@ -841,7 +843,7 @@ fun HomeScreen(
                                 KuroActionTile(
                                     icon = Icons.Default.FolderSpecial,
                                     title = s.tabCollections,
-                                    subtitle = "${collections.size} estanterías",
+                                    subtitle = s.t("${collections.size} estanterías", "${collections.size} shelves"),
                                     accent = kuro.accentSecondary,
                                     onClick = { onNavigateTab(NavTab.COLLECTIONS) },
                                     modifier = Modifier.weight(1f).testTag("home_nav_collections")
@@ -913,7 +915,7 @@ fun HomeScreen(
                                                         .background(tint)
                                                 )
                                                 Text(
-                                                    text = col.name,
+                                                    text = col.localizedName(s),
                                                     style = MaterialTheme.typography.labelLarge,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = kuro.textPrimary,
@@ -1110,6 +1112,7 @@ private fun HomeShelfCoverTile(
     onRead: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     val isBook = manga.format.isTextOrPdfBook
     val accent = if (isBook) kuro.infoAccent else kuro.accent
     val pct = manga.progressPercent
@@ -1168,7 +1171,7 @@ private fun HomeShelfCoverTile(
                     if (manga.isFavorite) {
                         Icon(
                             imageVector = Icons.Default.Favorite,
-                            contentDescription = "Favorito",
+                            contentDescription = s.t("Favorito", "Favorite"),
                             tint = kuro.warning,
                             modifier = Modifier.size(16.dp)
                         )
@@ -1185,7 +1188,7 @@ private fun HomeShelfCoverTile(
                         .background(accent)
                         .clickable(onClick = onRead)
                 ) {
-                    Icon(Icons.Default.PlayArrow, "Leer", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.PlayArrow, s.t("Leer", "Read"), tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
                 }
             }
             Column(
@@ -1201,7 +1204,7 @@ private fun HomeShelfCoverTile(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (isIncomplete) "Incompleto" else if (pct > 0) "$pct%" else "${manga.pageCount} ${if (manga.format.isBookFormat) "caps" else "págs"}",
+                    text = if (isIncomplete) s.t("Incompleto", "Incomplete") else if (pct > 0) "$pct%" else "${manga.pageCount} ${if (manga.format.isBookFormat) s.t("caps", "ch") else s.t("págs", "pp")}",
                     fontFamily = KuroMonoFont,
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 10.sp,

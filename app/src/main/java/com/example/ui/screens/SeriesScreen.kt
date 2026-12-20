@@ -73,6 +73,7 @@ import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.t
 import java.util.UUID
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -143,7 +144,7 @@ fun SeriesScreen(
                             .size(48.dp)
                             .testTag("series_back_button")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver a series", tint = kuro.textPrimary)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = s.t("Volver a series", "Back to series"), tint = kuro.textPrimary)
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -155,7 +156,7 @@ fun SeriesScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${seriesTomes.size} tomo(s) · $overallPercent% completado",
+                            text = s.t("${seriesTomes.size} tomo(s) · $overallPercent% completado", "${seriesTomes.size} volume(s) · $overallPercent% completed"),
                             fontFamily = KuroMonoFont,
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.accent
@@ -170,13 +171,13 @@ fun SeriesScreen(
                         },
                         modifier = Modifier.size(48.dp)
                     ) {
-                        Icon(Icons.Default.Edit, contentDescription = "Editar serie", tint = kuro.textSecondary)
+                        Icon(Icons.Default.Edit, contentDescription = s.t("Editar serie", "Edit series"), tint = kuro.textSecondary)
                     }
                     IconButton(
                         onClick = { showDeleteConfirm = selectedSeries },
                         modifier = Modifier.size(48.dp)
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Eliminar serie", tint = kuro.danger)
+                        Icon(Icons.Default.Delete, contentDescription = s.t("Eliminar serie", "Delete series"), tint = kuro.danger)
                     }
                 }
             }
@@ -228,7 +229,7 @@ fun SeriesScreen(
                                         )
                                     }
                                     Text(
-                                        text = selectedSeries.description.ifBlank { "Progreso acumulado de la serie: $overallPercent%" },
+                                        text = selectedSeries.description.ifBlank { s.t("Progreso acumulado de la serie: $overallPercent%", "Cumulative series progress: $overallPercent%") },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary,
                                         maxLines = 3,
@@ -262,7 +263,7 @@ fun SeriesScreen(
                                 ) {
                                     Icon(Icons.Default.UploadFile, null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Importar tomo", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                                    Text(s.t("Importar tomo", "Import volume"), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                                 }
                                 OutlinedButton(
                                     onClick = { showAssignDialogForSeries = selectedSeries },
@@ -274,7 +275,7 @@ fun SeriesScreen(
                                 ) {
                                     Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Vincular", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                    Text(s.t("Vincular", "Link"), style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -287,8 +288,8 @@ fun SeriesScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         itemVerticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Orden:", style = MaterialTheme.typography.labelMedium, color = kuro.textMuted)
-                        listOf("manual" to "Manual", "number" to "Por Nº", "title" to "Título").forEach { (key, label) ->
+                        Text(s.t("Orden:", "Order:"), style = MaterialTheme.typography.labelMedium, color = kuro.textMuted)
+                        listOf("manual" to s.t("Manual", "Manual"), "number" to s.t("Por Nº", "By #"), "title" to s.t("Título", "Title")).forEach { (key, label) ->
                             val sel = selectedSeries.sortBy == key
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -317,9 +318,9 @@ fun SeriesScreen(
                     item {
                         KuroEmptyStateCard(
                             icon = Icons.Default.CollectionsBookmark,
-                            title = "Sin tomos vinculados",
-                            subtitle = "Importa un archivo o vincula una obra ya existente en tu biblioteca.",
-                            primaryLabel = "Vincular existente",
+                            title = s.t("Sin tomos vinculados", "No linked volumes"),
+                            subtitle = s.t("Importa un archivo o vincula una obra ya existente en tu biblioteca.", "Import a file or link an existing item from your library."),
+                            primaryLabel = s.t("Vincular existente", "Link existing"),
                             onPrimary = { showAssignDialogForSeries = selectedSeries }
                         )
                     }
@@ -351,7 +352,7 @@ fun SeriesScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
-                                        text = tome.volumeLabel ?: "Tomo ${tome.volumeNumber ?: (index + 1)}",
+                                        text = tome.volumeLabel ?: s.t("Tomo ${tome.volumeNumber ?: (index + 1)}", "Vol. ${tome.volumeNumber ?: (index + 1)}"),
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = kuro.accent,
@@ -366,7 +367,7 @@ fun SeriesScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "Pág. ${tome.currentPage}/${tome.pageCount} · ${tome.progressPercent}%",
+                                        text = s.t("Pág. ${tome.currentPage}/${tome.pageCount} · ${tome.progressPercent}%", "Pg. ${tome.currentPage}/${tome.pageCount} · ${tome.progressPercent}%"),
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = kuro.textMuted
@@ -385,7 +386,7 @@ fun SeriesScreen(
                                             },
                                             modifier = Modifier.size(40.dp)
                                         ) {
-                                            Icon(Icons.Default.ArrowUpward, "Subir tomo", tint = if (index > 0) kuro.textSecondary else kuro.textMuted.copy(alpha = 0.3f), modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Default.ArrowUpward, s.t("Subir tomo", "Move up"), tint = if (index > 0) kuro.textSecondary else kuro.textMuted.copy(alpha = 0.3f), modifier = Modifier.size(18.dp))
                                         }
                                         IconButton(
                                             enabled = index < seriesTomes.lastIndex,
@@ -398,18 +399,18 @@ fun SeriesScreen(
                                             },
                                             modifier = Modifier.size(40.dp)
                                         ) {
-                                            Icon(Icons.Default.ArrowDownward, "Bajar tomo", tint = if (index < seriesTomes.lastIndex) kuro.textSecondary else kuro.textMuted.copy(alpha = 0.3f), modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Default.ArrowDownward, s.t("Bajar tomo", "Move down"), tint = if (index < seriesTomes.lastIndex) kuro.textSecondary else kuro.textMuted.copy(alpha = 0.3f), modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 }
                                 IconButton(onClick = { editingTome = tome }, modifier = Modifier.size(44.dp)) {
-                                    Icon(Icons.Default.Edit, "Editar tomo", tint = kuro.textSecondary, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Edit, s.t("Editar tomo", "Edit volume"), tint = kuro.textSecondary, modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(onClick = { onRemoveTomeFromSeries(tome.id) }, modifier = Modifier.size(44.dp)) {
-                                    Icon(Icons.Default.LinkOff, "Quitar de serie", tint = kuro.textMuted, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.LinkOff, s.t("Quitar de serie", "Remove from series"), tint = kuro.textMuted, modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(onClick = { onRead(tome) }, modifier = Modifier.size(48.dp)) {
-                                    Icon(Icons.Default.PlayArrow, "Leer tomo", tint = kuro.accent)
+                                    Icon(Icons.Default.PlayArrow, s.t("Leer tomo", "Read volume"), tint = kuro.accent)
                                 }
                             }
                         }
@@ -438,7 +439,7 @@ fun SeriesScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(s.seriesTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                     Text(
-                        text = "${seriesList.size} serie(s) · ${mangas.count { it.seriesId != null }} tomos vinculados",
+                        text = s.t("${seriesList.size} serie(s) · ${mangas.count { it.seriesId != null }} tomos vinculados", "${seriesList.size} series · ${mangas.count { it.seriesId != null }} linked volumes"),
                         fontFamily = KuroMonoFont,
                         style = MaterialTheme.typography.labelSmall,
                         color = kuro.textMuted
@@ -473,8 +474,8 @@ fun SeriesScreen(
                 ) {
                     KuroEmptyStateCard(
                         icon = Icons.Default.CollectionsBookmark,
-                        title = "Aún no tienes series agrupadas",
-                        subtitle = "Agrupa varios volúmenes o capítulos de una misma obra para leerlos en orden continuo.",
+                        title = s.t("Aún no tienes series agrupadas", "No grouped series yet"),
+                        subtitle = s.t("Agrupa varios volúmenes o capítulos de una misma obra para leerlos en orden continuo.", "Group multiple volumes or chapters of a work to read them continuously."),
                         primaryLabel = s.newSeries,
                         onPrimary = {
                             isCreatingNew = true
@@ -536,7 +537,7 @@ fun SeriesScreen(
                                                 .padding(horizontal = 7.dp, vertical = 3.dp)
                                         ) {
                                             Text(
-                                                text = "${tomes.size} tomos",
+                                                text = s.t("${tomes.size} tomos", "${tomes.size} vol."),
                                                 fontFamily = KuroMonoFont,
                                                 fontSize = 10.sp,
                                                 color = Color.White,
@@ -571,7 +572,7 @@ fun SeriesScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = series.author.ifBlank { "Varios autores" },
+                                            text = series.author.ifBlank { s.t("Varios autores", "Various authors") },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = kuro.textSecondary,
                                             maxLines = 1,
@@ -605,13 +606,13 @@ fun SeriesScreen(
         AlertDialog(
             onDismissRequest = { showCreateEditDialog = null },
             containerColor = kuro.bgCard,
-            title = { Text(if (isCreatingNew) "Nueva Serie" else "Editar Serie", color = kuro.textPrimary) },
+            title = { Text(if (isCreatingNew) s.t("Nueva Serie", "New Series") else s.t("Editar Serie", "Edit Series"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Nombre de la serie") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = author, onValueChange = { author = it }, label = { Text("Autor / Mangaka") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = genre, onValueChange = { genre = it }, label = { Text("Género") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Sinopsis") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(s.t("Nombre de la serie", "Series name")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = author, onValueChange = { author = it }, label = { Text(s.t("Autor / Mangaka", "Author / Creator")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = genre, onValueChange = { genre = it }, label = { Text(s.t("Género", "Genre")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text(s.t("Sinopsis", "Synopsis")) }, maxLines = 3, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
@@ -622,10 +623,10 @@ fun SeriesScreen(
                         showCreateEditDialog = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Guardar") }
+                ) { Text(s.save) }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateEditDialog = null }) { Text("Cancelar", color = kuro.textSecondary) }
+                TextButton(onClick = { showCreateEditDialog = null }) { Text(s.cancel, color = kuro.textSecondary) }
             }
         )
     }
@@ -634,8 +635,8 @@ fun SeriesScreen(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = null },
             containerColor = kuro.bgCard,
-            title = { Text("¿Eliminar serie \"${target.title}\"?", color = kuro.textPrimary) },
-            text = { Text("La agrupación se eliminará, pero los tomos y archivos permanecerán intactos en tu Biblioteca.", color = kuro.textSecondary) },
+            title = { Text(s.t("¿Eliminar serie \"${target.title}\"?", "Delete series \"${target.title}\"?"), color = kuro.textPrimary) },
+            text = { Text(s.t("La agrupación se eliminará, pero los tomos y archivos permanecerán intactos en tu Biblioteca.", "The group will be removed, but volumes and files stay intact in your Library."), color = kuro.textSecondary) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -643,10 +644,10 @@ fun SeriesScreen(
                         showDeleteConfirm = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Eliminar serie") }
+                ) { Text(s.t("Eliminar serie", "Delete series")) }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = null }) { Text("Cancelar", color = kuro.textSecondary) }
+                TextButton(onClick = { showDeleteConfirm = null }) { Text(s.cancel, color = kuro.textSecondary) }
             }
         )
     }
@@ -656,10 +657,10 @@ fun SeriesScreen(
         AlertDialog(
             onDismissRequest = { showAssignDialogForSeries = null },
             containerColor = kuro.bgCard,
-            title = { Text("Vincular tomo a \"${series.title}\"", color = kuro.textPrimary) },
+            title = { Text(s.t("Vincular tomo a \"${series.title}\"", "Link volume to \"${series.title}\""), color = kuro.textPrimary) },
             text = {
                 if (candidates.isEmpty()) {
-                    Text("Todos tus títulos ya están vinculados a esta serie.", color = kuro.textSecondary)
+                    Text(s.t("Todos tus títulos ya están vinculados a esta serie.", "All your titles are already linked to this series."), color = kuro.textSecondary)
                 } else {
                     LazyColumn(modifier = Modifier.height(280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(candidates, key = { it.id }) { cand ->
@@ -684,7 +685,7 @@ fun SeriesScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showAssignDialogForSeries = null }) { Text("Cerrar", color = kuro.textSecondary) }
+                TextButton(onClick = { showAssignDialogForSeries = null }) { Text(s.close, color = kuro.textSecondary) }
             }
         )
     }
@@ -697,12 +698,12 @@ fun SeriesScreen(
         AlertDialog(
             onDismissRequest = { editingTome = null },
             containerColor = kuro.bgCard,
-            title = { Text("Editar tomo", color = kuro.textPrimary) },
+            title = { Text(s.t("Editar tomo", "Edit volume"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Título") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = volNumText, onValueChange = { volNumText = it.filter { ch -> ch.isDigit() } }, label = { Text("Número de tomo") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = volLabel, onValueChange = { volLabel = it }, label = { Text("Etiqueta (ej. Tomo 01, Especial)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text(s.t("Título", "Title")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = volNumText, onValueChange = { volNumText = it.filter { ch -> ch.isDigit() } }, label = { Text(s.t("Número de tomo", "Volume number")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = volLabel, onValueChange = { volLabel = it }, label = { Text(s.t("Etiqueta (ej. Tomo 01, Especial)", "Label (e.g. Vol. 01, Special)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
@@ -712,10 +713,10 @@ fun SeriesScreen(
                         editingTome = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Guardar") }
+                ) { Text(s.save) }
             },
             dismissButton = {
-                TextButton(onClick = { editingTome = null }) { Text("Cancelar", color = kuro.textSecondary) }
+                TextButton(onClick = { editingTome = null }) { Text(s.cancel, color = kuro.textSecondary) }
             }
         )
     }
