@@ -1536,18 +1536,24 @@ object KuroNovelParsers {
             for (match in attrRegex.findAll(html)) {
                 val tagName = match.groupValues[1].lowercase(Locale.ROOT)
                 val bodyStart = match.range.last + 1
-                val openTag = "<$tagName"
+                val openPrefix = "<$tagName"
                 val closeTag = "</$tagName>"
                 var depth = 1
                 var cursor = bodyStart
                 var extracted: String? = null
                 while (depth > 0 && cursor < html.length) {
-                    val nextOpen = html.indexOf(openTag, cursor, ignoreCase = true)
+                    var nextOpen = html.indexOf(openPrefix, cursor, ignoreCase = true)
+                    while (nextOpen >= 0) {
+                        val afterIdx = nextOpen + openPrefix.length
+                        val nextCh = if (afterIdx < html.length) html[afterIdx] else '>'
+                        if (nextCh == '>' || nextCh == '/' || nextCh.isWhitespace()) break
+                        nextOpen = html.indexOf(openPrefix, afterIdx, ignoreCase = true)
+                    }
                     val nextClose = html.indexOf(closeTag, cursor, ignoreCase = true)
                     if (nextClose < 0) break
                     if (nextOpen in 0 until nextClose) {
                         depth++
-                        cursor = nextOpen + openTag.length
+                        cursor = nextOpen + openPrefix.length
                     } else {
                         depth--
                         if (depth == 0) {

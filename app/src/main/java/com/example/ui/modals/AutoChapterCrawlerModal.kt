@@ -205,7 +205,7 @@ fun AutoChapterCrawlerModal(
             if (translateEnabled) translateTargetLang else null,
             openEditorBeforeSave,
             !openEditorBeforeSave,
-            (targetType == CrawlTargetType.MANGA) || (targetType == CrawlTargetType.NOVEL && novelLiveBrowserPilot)
+            targetType == CrawlTargetType.NOVEL && novelLiveBrowserPilot
         )
     }
 

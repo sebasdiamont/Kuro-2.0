@@ -2101,7 +2101,6 @@ private fun AiChatQuickModelsSheet(
     onManageProviders: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
-    val character = state.activeCharacter ?: return
     val effective = state.effectiveConfig
     val providers = state.globalConfig.normalizedProviders()
     val localModels = state.globalConfig.localModels
@@ -2126,7 +2125,7 @@ private fun AiChatQuickModelsSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
                 Icon(Icons.Default.Memory, contentDescription = null, tint = kuro.accentSecondary, modifier = Modifier.size(22.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -2139,9 +2138,15 @@ private fun AiChatQuickModelsSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Se aplican a toda la app (mensajes y traducción)",
+                        text = if (activeSlot == 0) {
+                            "Mensajes: ${state.activeChatModelDisplayLabel}"
+                        } else {
+                            "Traducción: ${if (effective.usesSeparateTranslationModel) state.activeTranslationModelDisplayLabel else "Igual que mensajes"}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = kuro.textSecondary
+                        color = kuro.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 IconButton(onClick = onDismiss) {
@@ -2149,49 +2154,20 @@ private fun AiChatQuickModelsSheet(
                 }
             }
 
-            // Simple 2-slot toggle: Mensajes vs Traducción
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp)
             ) {
-                val slots = listOf(
-                    0 to ("Para mensajes" to state.activeChatModelDisplayLabel),
-                    1 to ("Para traducir" to if (effective.usesSeparateTranslationModel) state.activeTranslationModelDisplayLabel else "Igual que mensajes")
+                AiChatSegmentedTabs(
+                    options = listOf("Para mensajes", "Para traducir"),
+                    selectedIndex = activeSlot,
+                    onSelect = { activeSlot = it }
                 )
-                slots.forEach { (idx, pair) ->
-                    val sel = activeSlot == idx
-                    Surface(
-                        color = if (sel) kuro.accentSubtle else kuro.bgCard,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { activeSlot = idx }
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
-                            Text(
-                                text = pair.first,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (sel) kuro.accentSecondary else kuro.textMuted,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = pair.second,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
             }
 
-            HorizontalDivider(color = kuro.border, modifier = Modifier.padding(top = 8.dp))
+            HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
 
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2210,14 +2186,14 @@ private fun AiChatQuickModelsSheet(
                     if (missingKey || missingUrl) {
                         Surface(
                             color = kuro.warning.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.warning.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                .border(0.8.dp, kuro.warning.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                         ) {
                             Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(12.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(13.dp)
                             ) {
                                 Text(
                                     text = if (missingUrl) {
@@ -2239,8 +2215,8 @@ private fun AiChatQuickModelsSheet(
                     }
 
                     AiChatSectionCard(
-                        title = "Modelo para mensajes (toda la app)",
-                        subtitle = "Proveedor activo: ${activeProvider.name}"
+                        title = "Proveedor para mensajes",
+                        subtitle = "Activo: ${activeProvider.name}"
                     ) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2252,7 +2228,7 @@ private fun AiChatQuickModelsSheet(
                                     color = if (sel) kuro.accentSubtle else kuro.bgElevated,
                                     shape = RoundedCornerShape(9.dp),
                                     modifier = Modifier
-                                        .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
+                                        .border(0.8.dp, if (sel) kuro.accent else kuro.border.copy(alpha = 0.5f), RoundedCornerShape(9.dp))
                                         .clip(RoundedCornerShape(9.dp))
                                         .clickable {
                                             aiChatViewModel.selectGlobalProvider(p.id)
@@ -2276,27 +2252,17 @@ private fun AiChatQuickModelsSheet(
                                     Text("Descargar o importar modelo privado")
                                 }
                             } else {
-                                localModels.forEach { m ->
-                                    val isSel = effective.modelId == m.id
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (isSel) kuro.accentSubtle else kuro.bgElevated)
-                                            .border(1.dp, if (isSel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                aiChatViewModel.selectDefaultLocalModel(m.id)
-                                            }
-                                            .padding(10.dp)
-                                    ) {
-                                        if (isSel) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(m.displayName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
-                                            Text("${formatByteSize(m.fileSizeBytes)} · ${m.contextTokens} ctx", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                                AiChatGroupedListContainer {
+                                    localModels.forEachIndexed { idx, m ->
+                                        val isSel = effective.modelId == m.id
+                                        AiChatProviderChoiceRow(
+                                            title = m.displayName,
+                                            subtitle = "${formatByteSize(m.fileSizeBytes)} · ${m.contextTokens} ctx",
+                                            selected = isSel,
+                                            onClick = { aiChatViewModel.selectDefaultLocalModel(m.id) }
+                                        )
+                                        if (idx < localModels.lastIndex) {
+                                            HorizontalDivider(color = kuro.border.copy(alpha = 0.4f))
                                         }
                                     }
                                 }
@@ -2323,7 +2289,7 @@ private fun AiChatQuickModelsSheet(
                                             color = kuro.bgElevated,
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier
-                                                .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
+                                                .border(0.8.dp, kuro.border.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .clickable {
                                                     modelDraft = ex
@@ -2341,7 +2307,7 @@ private fun AiChatQuickModelsSheet(
                     val hasSeparateTx = effective.usesSeparateTranslationModel
                     val txProvider = effective.translationProvider
                     AiChatSectionCard(
-                        title = "Modelo para traducir mensajes (toda la app)",
+                        title = "Modelo para traducir mensajes",
                         subtitle = if (hasSeparateTx) {
                             "Al traducir un mensaje se usará este modelo en todos los chats."
                         } else {
@@ -2356,7 +2322,7 @@ private fun AiChatQuickModelsSheet(
                                 color = if (!hasSeparateTx) kuro.accentSubtle else kuro.bgElevated,
                                 shape = RoundedCornerShape(9.dp),
                                 modifier = Modifier
-                                    .border(1.dp, if (!hasSeparateTx) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
+                                    .border(0.8.dp, if (!hasSeparateTx) kuro.accent else kuro.border.copy(alpha = 0.5f), RoundedCornerShape(9.dp))
                                     .clip(RoundedCornerShape(9.dp))
                                     .clickable {
                                         aiChatViewModel.setGlobalTranslationModel(null, null)
@@ -2375,7 +2341,7 @@ private fun AiChatQuickModelsSheet(
                                     color = if (sel) kuro.accentSubtle else kuro.bgElevated,
                                     shape = RoundedCornerShape(9.dp),
                                     modifier = Modifier
-                                        .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
+                                        .border(0.8.dp, if (sel) kuro.accent else kuro.border.copy(alpha = 0.5f), RoundedCornerShape(9.dp))
                                         .clip(RoundedCornerShape(9.dp))
                                         .clickable {
                                             val defaultModel = if (p.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
@@ -2404,27 +2370,19 @@ private fun AiChatQuickModelsSheet(
                                     Text("Descargar o importar modelo privado")
                                 }
                             } else {
-                                localModels.forEach { m ->
-                                    val isSel = effective.translationModelId == m.id && hasSeparateTx
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (isSel) kuro.accentSubtle else kuro.bgElevated)
-                                            .border(1.dp, if (isSel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                            .clickable {
+                                AiChatGroupedListContainer {
+                                    localModels.forEachIndexed { idx, m ->
+                                        val isSel = effective.translationModelId == m.id && hasSeparateTx
+                                        AiChatProviderChoiceRow(
+                                            title = m.displayName,
+                                            subtitle = "${formatByteSize(m.fileSizeBytes)} · ${m.contextTokens} ctx",
+                                            selected = isSel,
+                                            onClick = {
                                                 aiChatViewModel.setGlobalTranslationModel(AI_CHAT_PROVIDER_ON_DEVICE_ID, m.id)
                                             }
-                                            .padding(10.dp)
-                                    ) {
-                                        if (isSel) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(m.displayName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
-                                            Text("${formatByteSize(m.fileSizeBytes)} · ${m.contextTokens} ctx", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                                        )
+                                        if (idx < localModels.lastIndex) {
+                                            HorizontalDivider(color = kuro.border.copy(alpha = 0.4f))
                                         }
                                     }
                                 }
@@ -2451,7 +2409,7 @@ private fun AiChatQuickModelsSheet(
                                             color = kuro.bgElevated,
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier
-                                                .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
+                                                .border(0.8.dp, kuro.border.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .clickable {
                                                     txModelDraft = ex

@@ -4104,7 +4104,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             .mapIndexed { idx, link -> link.copy(index = idx + 1) }
         if (combinedQueue.isEmpty()) return
 
-        if (targetType == CrawlTargetType.MANGA && appendToExistingMangaId == null) {
+        if (targetType == CrawlTargetType.MANGA && useLiveBrowserPilot && appendToExistingMangaId == null) {
             autoCrawlJob?.cancel()
             val workTitle = title.ifBlank { draft.seriesTitle }.ifBlank { "Manga Web" }
             val workAuthor = author.ifBlank { draft.author }.ifBlank { draft.siteName }
@@ -4150,6 +4150,42 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     stagedMangaSeriesId = seriesId,
                     showStagedMangaReviewDialog = false,
                     snackbarMessage = "Descarga automática en Web (${combinedQueue.size} cap.)"
+                )
+            }
+            viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
+            return
+        }
+
+        if (targetType == CrawlTargetType.MANGA && !useLiveBrowserPilot && appendToExistingMangaId == null) {
+            autoCrawlJob?.cancel()
+            val workTitle = title.ifBlank { draft.seriesTitle }.ifBlank { "Manga Web" }
+            val workAuthor = author.ifBlank { draft.author }.ifBlank { draft.siteName }
+            backgroundTaskManager.enqueueBookCrawlTask(
+                title = workTitle,
+                author = workAuthor,
+                summary = draft.summary,
+                sourceUrl = draft.sourceUrl,
+                siteName = draft.siteName,
+                ao3WorkId = draft.ao3WorkId,
+                targetType = CrawlTargetType.MANGA,
+                readingDirection = readingDirection,
+                seriesId = seriesId,
+                translateTargetLang = null,
+                adGuardEnabled = settings.value.adGuardDnsEnabled,
+                links = combinedQueue,
+                coverUrl = draft.coverUrl,
+                useLiveBrowserPilot = false
+            )
+            _uiState.update {
+                it.copy(
+                    autoCrawlDraft = null,
+                    crawlBatchQueue = emptyList(),
+                    isAutoCrawling = false,
+                    autoCrawlProgressText = null,
+                    stagedWebChapters = emptyList(),
+                    showStagedMangaReviewDialog = false,
+                    showBackgroundTasksModal = true,
+                    snackbarMessage = "Descarga rápida de manga iniciada (${combinedQueue.size} cap.)"
                 )
             }
             viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
@@ -5101,7 +5137,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleAutoMangaLivePilot(enabled: Boolean) {
-        _autoMangaDownloaderState.update { it.copy(liveBrowserPilot = true) }
+        _autoMangaDownloaderState.update { it.copy(liveBrowserPilot = enabled) }
     }
 
     fun updateMangaAutoPilotStatus(status: String) {

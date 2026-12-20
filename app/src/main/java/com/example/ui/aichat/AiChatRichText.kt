@@ -1,6 +1,7 @@
 package com.example.ui.aichat
 
 import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Restore
@@ -49,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,6 +70,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -317,6 +322,168 @@ private fun buildSpansAnnotatedString(
 }
 
 @Composable
+fun AiChatSectionEyebrow(
+    text: String,
+    modifier: Modifier = Modifier
+) {
+    val kuro = LocalKuroColors.current
+    Text(
+        text = text.uppercase(),
+        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.8.sp),
+        fontWeight = FontWeight.SemiBold,
+        color = kuro.textMuted,
+        modifier = modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+fun AiChatSegmentedTabs(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val kuro = LocalKuroColors.current
+    Surface(
+        color = kuro.bgInput,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .border(0.8.dp, kuro.border.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp)
+        ) {
+            options.forEachIndexed { idx, label ->
+                val selected = selectedIndex == idx
+                Surface(
+                    color = if (selected) kuro.bgElevated else Color.Transparent,
+                    shape = RoundedCornerShape(9.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (selected) {
+                                Modifier.border(
+                                    0.8.dp,
+                                    kuro.accent.copy(alpha = 0.55f),
+                                    RoundedCornerShape(9.dp)
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clip(RoundedCornerShape(9.dp))
+                        .clickable { onSelect(idx) }
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) kuro.textPrimary else kuro.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AiChatExpandableCard(
+    title: String,
+    subtitle: String? = null,
+    badge: String? = null,
+    initiallyExpanded: Boolean = false,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    Surface(
+        color = kuro.bgCard.copy(alpha = 0.88f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .border(0.8.dp, kuro.border.copy(alpha = 0.48f), RoundedCornerShape(16.dp))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 15.dp, vertical = 13.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = kuro.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (!badge.isNullOrBlank()) {
+                            Surface(
+                                color = kuro.accentSubtle,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = badge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = kuro.accentSecondary,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textSecondary,
+                            maxLines = if (expanded) 3 else 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Contraer" else "Expandir",
+                    tint = kuro.textSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 15.dp, end = 15.dp, bottom = 15.dp)
+                ) {
+                    HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                    content()
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun AiChatSectionCard(
     title: String,
     subtitle: String? = null,
@@ -325,17 +492,17 @@ fun AiChatSectionCard(
 ) {
     val kuro = LocalKuroColors.current
     Surface(
-        color = kuro.bgCard,
-        shape = RoundedCornerShape(14.dp),
+        color = kuro.bgCard.copy(alpha = 0.88f),
+        shape = RoundedCornerShape(16.dp),
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+            .border(0.8.dp, kuro.border.copy(alpha = 0.48f), RoundedCornerShape(16.dp))
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp)
+                .padding(15.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -469,244 +636,255 @@ fun AiChatAppearanceEditorContent(
     val kuro = LocalKuroColors.current
     var pickerTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pickerKey by remember { mutableStateOf("") }
+    var appearanceTab by remember { mutableIntStateOf(0) } // 0 = Temas y colores, 1 = Fondo, 2 = Lectura
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-        // Live preview card
-        AiChatSectionCard(title = "Vista previa en vivo") {
-            val hasBg = !appearance.backgroundImagePath.isNullOrBlank() && File(appearance.backgroundImagePath).exists()
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(kuro.bgBase)
-                    .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-            ) {
-                if (hasBg) {
-                    val bgMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && appearance.backgroundBlurDp > 0.5f) {
-                        Modifier.matchParentSize().alpha(appearance.backgroundOpacity).blur(appearance.backgroundBlurDp.dp)
-                    } else {
-                        Modifier.matchParentSize().alpha(appearance.backgroundOpacity)
-                    }
-                    AsyncImage(
-                        model = File(appearance.backgroundImagePath!!),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = bgMod
-                    )
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && appearance.backgroundBlurDp > 0.5f) {
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .background(kuro.bgBase.copy(alpha = (appearance.backgroundBlurDp / 24f) * 0.45f))
-                        )
-                    }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
+        // Compact live preview card always visible at top
+        val hasBg = !appearance.backgroundImagePath.isNullOrBlank() && File(appearance.backgroundImagePath).exists()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(kuro.bgBase)
+                .border(0.8.dp, kuro.border.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+        ) {
+            if (hasBg) {
+                val bgMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && appearance.backgroundBlurDp > 0.5f) {
+                    Modifier.matchParentSize().alpha(appearance.backgroundOpacity).blur(appearance.backgroundBlurDp.dp)
+                } else {
+                    Modifier.matchParentSize().alpha(appearance.backgroundOpacity)
                 }
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(12.dp)
-                ) {
-                    Surface(
-                        color = parseHexColor(appearance.assistantBubbleHex, kuro.bgCard).copy(alpha = 0.94f),
-                        shape = RoundedCornerShape(12.dp),
+                AsyncImage(
+                    model = File(appearance.backgroundImagePath!!),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = bgMod
+                )
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && appearance.backgroundBlurDp > 0.5f) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.92f)
-                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                            .matchParentSize()
+                            .background(kuro.bgBase.copy(alpha = (appearance.backgroundBlurDp / 24f) * 0.45f))
+                    )
+                }
+            }
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(12.dp)
+            ) {
+                Surface(
+                    color = parseHexColor(appearance.assistantBubbleHex, kuro.bgCard).copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(topStart = 6.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp),
+                    modifier = Modifier.fillMaxWidth(0.9f)
+                ) {
+                    AiChatRichMessageContent(
+                        text = "*Observa la ventana.* \"¿Listo para **continuar**?\" `chat.ok`",
+                        appearance = appearance,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Surface(
+                        color = parseHexColor(appearance.userBubbleHex, kuro.accentSubtle).copy(alpha = 0.95f),
+                        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 6.dp)
                     ) {
-                        AiChatRichMessageContent(
-                            text = "*Observa la ventana.* \"¿Listo para **continuar**?\" Código: `chat.ok`",
-                            appearance = appearance,
-                            modifier = Modifier.padding(10.dp)
+                        Text(
+                            text = "\"Sí, sigamos desde aquí.\"",
+                            color = if (appearance.highlightColorsEnabled) {
+                                parseHexColor(appearance.dialogueTextHex, kuro.textPrimary)
+                            } else {
+                                parseHexColor(appearance.normalTextHex, kuro.textPrimary)
+                            },
+                            fontSize = appearance.fontSizeSp.sp,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
                         )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Surface(
-                            color = parseHexColor(appearance.userBubbleHex, kuro.accentSubtle).copy(alpha = 0.95f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                        ) {
-                            Text(
-                                text = "\"Sí, sigamos desde aquí.\"",
-                                color = if (appearance.highlightColorsEnabled) {
-                                    parseHexColor(appearance.dialogueTextHex, kuro.textPrimary)
-                                } else {
-                                    parseHexColor(appearance.normalTextHex, kuro.textPrimary)
-                                },
-                                fontSize = appearance.fontSizeSp.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                            )
-                        }
                     }
                 }
             }
         }
 
-        // Theme presets
-        AiChatSectionCard(title = "Temas visuales predefinidos") {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AI_CHAT_THEME_PRESETS.forEach { preset ->
-                    val selected = appearance.themeId == preset.id
-                    Surface(
-                        color = if (selected) kuro.accentSubtle else kuro.bgElevated,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(enabled = enabled) { onChange(appearance.applyingPreset(preset)) }
+        // Focused switcher keeps controls uncluttered below live preview
+        AiChatSegmentedTabs(
+            options = listOf("Colores", "Fondo", "Lectura"),
+            selectedIndex = appearanceTab,
+            onSelect = { appearanceTab = it }
+        )
+
+        when (appearanceTab) {
+            0 -> {
+                AiChatSectionCard(title = "Temas rápidos") {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        AI_CHAT_THEME_PRESETS.forEach { preset ->
+                            val selected = appearance.themeId == preset.id
+                            Surface(
+                                color = if (selected) kuro.accentSubtle else kuro.bgElevated,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .border(
+                                        0.9.dp,
+                                        if (selected) kuro.accent else kuro.border.copy(alpha = 0.45f),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(enabled = enabled) { onChange(appearance.applyingPreset(preset)) }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(parseHexColor(preset.dialogueTextHex, kuro.accent))
+                                    )
+                                    Text(
+                                        text = preset.labelEs,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) kuro.textPrimary else kuro.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AiChatSectionCard(title = "Colores personalizados") {
+                    val entries = listOf(
+                        Triple("normal", "Texto normal", appearance.normalTextHex),
+                        Triple("dialogue", "Diálogos (\"...\" «...»)", appearance.dialogueTextHex),
+                        Triple("italic", "Texto en cursiva", appearance.italicTextHex),
+                        Triple("bold", "Texto en negrita", appearance.boldTextHex),
+                        Triple("code", "Código", appearance.codeTextHex),
+                        Triple("userBubble", "Burbuja del usuario", appearance.userBubbleHex),
+                        Triple("assistantBubble", "Burbuja del personaje", appearance.assistantBubbleHex)
+                    )
+                    entries.forEachIndexed { i, (key, label, hex) ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .clip(CircleShape)
-                                    .background(parseHexColor(preset.dialogueTextHex, kuro.accent))
-                            )
-                            Text(
-                                text = preset.labelEs,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) kuro.textPrimary else kuro.textSecondary
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Behavior & typography
-        AiChatSectionCard(title = "Lectura y comportamiento") {
-            AiChatToggleRow(
-                title = "Desplazamiento automático",
-                subtitle = "Sigue los mensajes nuevos y el texto mientras se genera.",
-                checked = appearance.autoScroll,
-                onCheckedChange = { onChange(appearance.copy(autoScroll = it)) },
-                enabled = enabled
-            )
-            HorizontalDivider(color = kuro.border)
-            AiChatToggleRow(
-                title = "Transmisión progresiva (streaming)",
-                subtitle = "Muestra la respuesta palabra por palabra cuando el proveedor lo soporta.",
-                checked = appearance.streamingEnabled,
-                onCheckedChange = { onChange(appearance.copy(streamingEnabled = it)) },
-                enabled = enabled
-            )
-            HorizontalDivider(color = kuro.border)
-            AiChatToggleRow(
-                title = "Resaltado de colores del texto",
-                subtitle = "Diferencia diálogos, cursivas, negritas y código con colores propios.",
-                checked = appearance.highlightColorsEnabled,
-                onCheckedChange = { onChange(appearance.copy(highlightColorsEnabled = it)) },
-                enabled = enabled
-            )
-            HorizontalDivider(color = kuro.border)
-            AiChatSliderRow(
-                label = "Tamaño de fuente",
-                valueLabel = "${appearance.fontSizeSp.roundToInt()} sp",
-                value = appearance.fontSizeSp,
-                valueRange = 12f..22f,
-                steps = 9,
-                onValueChange = { onChange(appearance.copy(fontSizeSp = it.roundToInt().toFloat())) },
-                enabled = enabled
-            )
-        }
-
-        // Background image
-        AiChatSectionCard(title = "Fondo del chat") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = onPickBackground,
-                    enabled = enabled,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (appearance.backgroundImagePath.isNullOrBlank()) "Elegir imagen" else "Cambiar imagen")
-                }
-                if (!appearance.backgroundImagePath.isNullOrBlank()) {
-                    OutlinedButton(
-                        onClick = onClearBackground,
-                        enabled = enabled,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = kuro.danger)
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Quitar fondo", modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-            AiChatSliderRow(
-                label = "Opacidad del fondo",
-                valueLabel = "${(appearance.backgroundOpacity * 100).roundToInt()}%",
-                value = appearance.backgroundOpacity,
-                valueRange = 0f..0.90f,
-                onValueChange = { onChange(appearance.copy(backgroundOpacity = it)) },
-                enabled = enabled
-            )
-            AiChatSliderRow(
-                label = "Desenfoque del fondo",
-                valueLabel = "${appearance.backgroundBlurDp.roundToInt()} dp",
-                value = appearance.backgroundBlurDp,
-                valueRange = 0f..24f,
-                steps = 23,
-                onValueChange = { onChange(appearance.copy(backgroundBlurDp = it.roundToInt().toFloat())) },
-                helper = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                    "En Android 8–11 se aplica un velo oscuro suave en lugar de desenfoque nativo."
-                } else null,
-                enabled = enabled
-            )
-        }
-
-        // Individual color pickers
-        AiChatSectionCard(title = "Colores de texto y burbujas") {
-            val entries = listOf(
-                Triple("normal", "Texto normal", appearance.normalTextHex),
-                Triple("dialogue", "Diálogos (\"...\" «...»)", appearance.dialogueTextHex),
-                Triple("italic", "Texto en cursiva", appearance.italicTextHex),
-                Triple("bold", "Texto en negrita", appearance.boldTextHex),
-                Triple("code", "Código", appearance.codeTextHex),
-                Triple("userBubble", "Burbuja del usuario", appearance.userBubbleHex),
-                Triple("assistantBubble", "Burbuja del personaje", appearance.assistantBubbleHex)
-            )
-            entries.forEachIndexed { i, (key, label, hex) ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = enabled) {
-                            pickerKey = key
-                            pickerTarget = label to hex
-                        }
-                        .padding(vertical = 6.dp, horizontal = 2.dp)
-                ) {
-                    Text(label, style = MaterialTheme.typography.bodyMedium, color = kuro.textPrimary)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(hex, style = MaterialTheme.typography.labelSmall, fontFamily = KuroMonoFont, color = kuro.textMuted)
-                        Box(
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(parseHexColor(hex, kuro.accent))
-                                .border(1.dp, kuro.borderSubtle, RoundedCornerShape(7.dp))
-                        )
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = enabled) {
+                                    pickerKey = key
+                                    pickerTarget = label to hex
+                                }
+                                .padding(vertical = 7.dp, horizontal = 2.dp)
+                        ) {
+                            Text(label, style = MaterialTheme.typography.bodyMedium, color = kuro.textPrimary)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(hex, style = MaterialTheme.typography.labelSmall, fontFamily = KuroMonoFont, color = kuro.textMuted)
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(parseHexColor(hex, kuro.accent))
+                                        .border(1.dp, kuro.borderSubtle, CircleShape)
+                                )
+                            }
+                        }
+                        if (i < entries.lastIndex) HorizontalDivider(color = kuro.border.copy(alpha = 0.4f))
                     }
                 }
-                if (i < entries.lastIndex) HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+            }
+
+            1 -> {
+                AiChatSectionCard(title = "Imagen y ambiente del fondo") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = onPickBackground,
+                            enabled = enabled,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (appearance.backgroundImagePath.isNullOrBlank()) "Elegir imagen" else "Cambiar imagen")
+                        }
+                        if (!appearance.backgroundImagePath.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = onClearBackground,
+                                enabled = enabled,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = kuro.danger)
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "Quitar fondo", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                    AiChatSliderRow(
+                        label = "Opacidad del fondo",
+                        valueLabel = "${(appearance.backgroundOpacity * 100).roundToInt()}%",
+                        value = appearance.backgroundOpacity,
+                        valueRange = 0f..0.90f,
+                        onValueChange = { onChange(appearance.copy(backgroundOpacity = it)) },
+                        enabled = enabled
+                    )
+                    AiChatSliderRow(
+                        label = "Desenfoque del fondo",
+                        valueLabel = "${appearance.backgroundBlurDp.roundToInt()} dp",
+                        value = appearance.backgroundBlurDp,
+                        valueRange = 0f..24f,
+                        steps = 23,
+                        onValueChange = { onChange(appearance.copy(backgroundBlurDp = it.roundToInt().toFloat())) },
+                        helper = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                            "En Android 8–11 se aplica un velo oscuro suave en lugar de desenfoque nativo."
+                        } else null,
+                        enabled = enabled
+                    )
+                }
+            }
+
+            else -> {
+                AiChatSectionCard(title = "Tipografía y lectura") {
+                    AiChatSliderRow(
+                        label = "Tamaño de fuente",
+                        valueLabel = "${appearance.fontSizeSp.roundToInt()} sp",
+                        value = appearance.fontSizeSp,
+                        valueRange = 12f..22f,
+                        steps = 9,
+                        onValueChange = { onChange(appearance.copy(fontSizeSp = it.roundToInt().toFloat())) },
+                        enabled = enabled
+                    )
+                    HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                    AiChatToggleRow(
+                        title = "Resaltado de colores del texto",
+                        subtitle = "Diferencia diálogos, cursivas, negritas y código.",
+                        checked = appearance.highlightColorsEnabled,
+                        onCheckedChange = { onChange(appearance.copy(highlightColorsEnabled = it)) },
+                        enabled = enabled
+                    )
+                    HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                    AiChatToggleRow(
+                        title = "Desplazamiento automático",
+                        subtitle = "Sigue los mensajes nuevos mientras se generan.",
+                        checked = appearance.autoScroll,
+                        onCheckedChange = { onChange(appearance.copy(autoScroll = it)) },
+                        enabled = enabled
+                    )
+                    HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                    AiChatToggleRow(
+                        title = "Transmisión progresiva (streaming)",
+                        subtitle = "Muestra la respuesta palabra por palabra.",
+                        checked = appearance.streamingEnabled,
+                        onCheckedChange = { onChange(appearance.copy(streamingEnabled = it)) },
+                        enabled = enabled
+                    )
+                }
             }
         }
 
-        OutlinedButton(
+        TextButton(
             onClick = onResetDefaults,
             enabled = enabled,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+            Icon(Icons.Default.Restore, contentDescription = null, tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Restaurar apariencia predeterminada")
+            Text("Restaurar apariencia predeterminada", color = kuro.textSecondary)
         }
     }
 
@@ -866,23 +1044,20 @@ fun AiChatGenerationParamsEditorContent(
     var maxTokensText by remember(params.maxOutputTokens) { mutableStateOf(params.maxOutputTokens.toString()) }
     var stopText by remember(params.stopSequences) { mutableStateOf(params.stopSequences.joinToString("\n")) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-        Surface(
-            color = kuro.accentSubtle,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-        ) {
-            Text(
-                text = "Mostrando únicamente los parámetros compatibles con ${format.labelEs}. Los campos no soportados no se envían a la API.",
-                style = MaterialTheme.typography.bodySmall,
-                color = kuro.textPrimary,
-                modifier = Modifier.padding(10.dp)
-            )
-        }
+    val hasAdvancedCustom = params.topK != null ||
+        params.frequencyPenalty != null ||
+        params.presencePenalty != null ||
+        params.stopSequences.isNotEmpty()
 
-        AiChatSectionCard(title = "Muestreo y creatividad") {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = "Compatible con ${format.labelEs}. Los campos no soportados se omiten automáticamente.",
+            style = MaterialTheme.typography.labelSmall,
+            color = kuro.textSecondary,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+
+        AiChatSectionCard(title = "Creatividad y longitud") {
             if (caps.supportsTemperature) {
                 AiChatSliderRow(
                     label = "Temperatura",
@@ -894,76 +1069,6 @@ fun AiChatGenerationParamsEditorContent(
                     enabled = enabled
                 )
             }
-            if (caps.supportsTopP) {
-                AiChatSliderRow(
-                    label = "Top P",
-                    valueLabel = String.format(Locale.US, "%.2f", validated.topP),
-                    value = validated.topP,
-                    valueRange = 0.05f..1.0f,
-                    onValueChange = { onChange(params.copy(topP = it)) },
-                    enabled = enabled
-                )
-            }
-            if (caps.supportsTopK) {
-                val topKEnabled = params.topK != null
-                AiChatToggleRow(
-                    title = "Enviar Top K",
-                    checked = topKEnabled,
-                    onCheckedChange = { onChange(params.copy(topK = if (it) 40 else null)) },
-                    enabled = enabled
-                )
-                if (topKEnabled) {
-                    AiChatSliderRow(
-                        label = "Top K",
-                        valueLabel = (validated.topK ?: 40).toString(),
-                        value = (validated.topK ?: 40).toFloat(),
-                        valueRange = 1f..caps.maxTopK.toFloat(),
-                        onValueChange = { onChange(params.copy(topK = it.roundToInt())) },
-                        enabled = enabled
-                    )
-                }
-            }
-            if (caps.supportsFrequencyPenalty) {
-                val freqOn = params.frequencyPenalty != null
-                AiChatToggleRow(
-                    title = "Penalización de frecuencia",
-                    checked = freqOn,
-                    onCheckedChange = { onChange(params.copy(frequencyPenalty = if (it) 0.2f else null)) },
-                    enabled = enabled
-                )
-                if (freqOn) {
-                    AiChatSliderRow(
-                        label = "Frecuencia",
-                        valueLabel = String.format(Locale.US, "%.2f", validated.frequencyPenalty ?: 0f),
-                        value = validated.frequencyPenalty ?: 0f,
-                        valueRange = -2.0f..2.0f,
-                        onValueChange = { onChange(params.copy(frequencyPenalty = it)) },
-                        enabled = enabled
-                    )
-                }
-            }
-            if (caps.supportsPresencePenalty) {
-                val presOn = params.presencePenalty != null
-                AiChatToggleRow(
-                    title = "Penalización de presencia",
-                    checked = presOn,
-                    onCheckedChange = { onChange(params.copy(presencePenalty = if (it) 0.2f else null)) },
-                    enabled = enabled
-                )
-                if (presOn) {
-                    AiChatSliderRow(
-                        label = "Presencia",
-                        valueLabel = String.format(Locale.US, "%.2f", validated.presencePenalty ?: 0f),
-                        value = validated.presencePenalty ?: 0f,
-                        valueRange = -2.0f..2.0f,
-                        onValueChange = { onChange(params.copy(presencePenalty = it)) },
-                        enabled = enabled
-                    )
-                }
-            }
-        }
-
-        AiChatSectionCard(title = "Longitud y parada") {
             if (caps.supportsMaxOutputTokens) {
                 OutlinedTextField(
                     value = maxTokensText,
@@ -981,28 +1086,105 @@ fun AiChatGenerationParamsEditorContent(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            if (caps.supportsStopSequences) {
-                OutlinedTextField(
-                    value = stopText,
-                    onValueChange = { raw ->
-                        stopText = raw
-                        val list = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(caps.maxStopSequences)
-                        onChange(params.copy(stopSequences = list))
-                    },
-                    label = { Text("Secuencias de parada (una por línea, máx. ${caps.maxStopSequences})") },
-                    minLines = 2,
-                    maxLines = 4,
-                    enabled = enabled,
-                    colors = kuroTextFieldColors(kuro),
-                    modifier = Modifier.fillMaxWidth()
-                )
+        }
+
+        if (caps.supportsTopP || caps.supportsTopK || caps.supportsFrequencyPenalty || caps.supportsPresencePenalty || caps.supportsStopSequences) {
+            AiChatExpandableCard(
+                title = "Muestreo avanzado y parada",
+                subtitle = "Top P, Top K, penalizaciones y secuencias",
+                badge = if (hasAdvancedCustom) "Personalizado" else null,
+                initiallyExpanded = false
+            ) {
+                if (caps.supportsTopP) {
+                    AiChatSliderRow(
+                        label = "Top P",
+                        valueLabel = String.format(Locale.US, "%.2f", validated.topP),
+                        value = validated.topP,
+                        valueRange = 0.05f..1.0f,
+                        onValueChange = { onChange(params.copy(topP = it)) },
+                        enabled = enabled
+                    )
+                }
+                if (caps.supportsTopK) {
+                    val topKEnabled = params.topK != null
+                    AiChatToggleRow(
+                        title = "Enviar Top K",
+                        checked = topKEnabled,
+                        onCheckedChange = { onChange(params.copy(topK = if (it) 40 else null)) },
+                        enabled = enabled
+                    )
+                    if (topKEnabled) {
+                        AiChatSliderRow(
+                            label = "Top K",
+                            valueLabel = (validated.topK ?: 40).toString(),
+                            value = (validated.topK ?: 40).toFloat(),
+                            valueRange = 1f..caps.maxTopK.toFloat(),
+                            onValueChange = { onChange(params.copy(topK = it.roundToInt())) },
+                            enabled = enabled
+                        )
+                    }
+                }
+                if (caps.supportsFrequencyPenalty) {
+                    val freqOn = params.frequencyPenalty != null
+                    AiChatToggleRow(
+                        title = "Penalización de frecuencia",
+                        checked = freqOn,
+                        onCheckedChange = { onChange(params.copy(frequencyPenalty = if (it) 0.2f else null)) },
+                        enabled = enabled
+                    )
+                    if (freqOn) {
+                        AiChatSliderRow(
+                            label = "Frecuencia",
+                            valueLabel = String.format(Locale.US, "%.2f", validated.frequencyPenalty ?: 0f),
+                            value = validated.frequencyPenalty ?: 0f,
+                            valueRange = -2.0f..2.0f,
+                            onValueChange = { onChange(params.copy(frequencyPenalty = it)) },
+                            enabled = enabled
+                        )
+                    }
+                }
+                if (caps.supportsPresencePenalty) {
+                    val presOn = params.presencePenalty != null
+                    AiChatToggleRow(
+                        title = "Penalización de presencia",
+                        checked = presOn,
+                        onCheckedChange = { onChange(params.copy(presencePenalty = if (it) 0.2f else null)) },
+                        enabled = enabled
+                    )
+                    if (presOn) {
+                        AiChatSliderRow(
+                            label = "Presencia",
+                            valueLabel = String.format(Locale.US, "%.2f", validated.presencePenalty ?: 0f),
+                            value = validated.presencePenalty ?: 0f,
+                            valueRange = -2.0f..2.0f,
+                            onValueChange = { onChange(params.copy(presencePenalty = it)) },
+                            enabled = enabled
+                        )
+                    }
+                }
+                if (caps.supportsStopSequences) {
+                    OutlinedTextField(
+                        value = stopText,
+                        onValueChange = { raw ->
+                            stopText = raw
+                            val list = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(caps.maxStopSequences)
+                            onChange(params.copy(stopSequences = list))
+                        },
+                        label = { Text("Secuencias de parada (una por línea, máx. ${caps.maxStopSequences})") },
+                        minLines = 2,
+                        maxLines = 4,
+                        enabled = enabled,
+                        colors = kuroTextFieldColors(kuro),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 
-        OutlinedButton(onClick = onReset, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+        TextButton(onClick = onReset, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Restore, contentDescription = null, tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Restaurar parámetros")
+            Text("Restaurar parámetros", color = kuro.textSecondary)
         }
     }
 }

@@ -1211,8 +1211,9 @@ fun WebBrowserScreen(
                     currentCoroutineContext().ensureActive()
                     val needsInvisibleResolution = ch.images.any { img ->
                         !img.viewerPageUrl.isNullOrBlank() ||
+                            img.highResUrl.isNullOrBlank() ||
                             WebPageImageScanner.isLikelyThumbnailUrl(img.highResUrl ?: img.url) ||
-                            maxOf(img.width, img.height) < 850
+                            (maxOf(img.width, img.height) in 1..479)
                     }
                     val resolvedCh = if (needsInvisibleResolution) {
                         val draft = WebCaptureDraft(
@@ -7206,9 +7207,10 @@ private suspend fun resolveDraftViewerLinksInvisibly(
         !img.qualityReason.contains("ruido", ignoreCase = true) &&
             !img.qualityReason.contains("fuera del visor", ignoreCase = true) &&
             !img.qualityReason.equals("Resolución original verificada", ignoreCase = true) &&
-            (img.highResUrl.isNullOrBlank() ||
-                WebPageImageScanner.isLikelyThumbnailUrl(img.highResUrl) ||
-                maxOf(img.width, img.height) < 850)
+            (!img.viewerPageUrl.isNullOrBlank() ||
+                img.highResUrl.isNullOrBlank() ||
+                WebPageImageScanner.isLikelyThumbnailUrl(img.highResUrl ?: img.url) ||
+                (maxOf(img.width, img.height) in 1..479))
 
     runCatching { CookieManager.getInstance().flush() }
     val initialCookies = runCatching {

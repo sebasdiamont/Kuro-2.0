@@ -1166,73 +1166,88 @@ object WebSeriesCrawler {
         }.getOrDefault(emptyList())
 
     internal fun parseWebtoonsChapterImages(html: String, chapterUrl: String): List<ExtractedWebImage> {
-        val scopedHtml = extractBalancedBlockByMarker(html, listOf("_imageList", "viewer_img")) ?: html
         val imageTagRegex = Regex("""<img\b([^>]*)>""", RegexOption.IGNORE_CASE)
         val attrRegex = Regex("""([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
         val uiPlaceholderRe = Regex("""(?:blank\.|loading|spinner|loader|placeholder|watermark|btn_|/icon|/static/|\.svg(?:\?|$))""", RegexOption.IGNORE_CASE)
         val webtoonCdnRe = Regex("""(?:webtoon-phinf\.pstatic\.net|swebtoon-phinf\.pstatic\.net|phinf\.pstatic\.net|img\.webtoons\.com)""", RegexOption.IGNORE_CASE)
-        val seen = linkedSetOf<String>()
-        val discarded = mutableListOf<String>()
-        val result = buildList {
-            for (tag in imageTagRegex.findAll(scopedHtml)) {
-                val attrs = attrRegex.findAll(tag.groupValues[1])
-                    .associate { match ->
-                        match.groupValues[1].lowercase() to
-                            (match.groupValues[2].ifBlank { match.groupValues[3] })
-                    }
-                val classes = attrs["class"].orEmpty().split(Regex("""\s+"""))
-                val candidateAttrs = listOfNotNull(
-                    attrs["data-url"]?.takeIf { it.isNotBlank() },
-                    attrs["data-original"]?.takeIf { it.isNotBlank() },
-                    attrs["data-src"]?.takeIf { it.isNotBlank() },
-                    attrs["src"]?.takeIf { it.isNotBlank() }
-                )
-                val rawImageUrl = candidateAttrs.firstOrNull { !uiPlaceholderRe.containsMatchIn(it) }
-                    ?: candidateAttrs.firstOrNull()
-                if (rawImageUrl.isNullOrBlank()) continue
 
-                val hasWebtoonClass = "_images" in classes || "viewer_img" in classes
-                val isCdnUrl = webtoonCdnRe.containsMatchIn(rawImageUrl)
-                if (!hasWebtoonClass && !isCdnUrl) {
-                    if (discarded.size < 10) {
-                        discarded.add("[Sin clase _images ni CDN Webtoon] ${KuroDiagnostics.sanitizeUrl(rawImageUrl.take(90))}")
-                    }
-                    continue
-                }
-                if (uiPlaceholderRe.containsMatchIn(rawImageUrl)) {
-                    if (discarded.size < 10) {
-                        discarded.add("[Placeholder/UI Webtoon] ${KuroDiagnostics.sanitizeUrl(rawImageUrl.take(90))}")
-                    }
-                    continue
-                }
-                val imageUrl = resolveAbsUrl(chapterUrl, decodeHtmlEntitiesSafely(rawImageUrl)) ?: continue
-                if (!imageUrl.startsWith("https://", ignoreCase = true) && !imageUrl.startsWith("http://", ignoreCase = true)) {
-                    continue
-                }
-                if (!seen.add(imageUrl)) {
-                    if (discarded.size < 10) {
-                        discarded.add("[URL repetida HTML] ${KuroDiagnostics.sanitizeUrl(imageUrl.take(90))}")
-                    }
-                    continue
-                }
-                add(
-                    ExtractedWebImage(
-                        id = "webtoon_${size}",
-                        url = imageUrl,
-                        highResUrl = imageUrl,
-                        selected = true
+        fun scanFragment(fragmentHtml: String): List<ExtractedWebImage> {
+            val seen = linkedSetOf<String>()
+            val discarded = mutableListOf<String>()
+            val result = buildList {
+                for (tag in imageTagRegex.findAll(fragmentHtml)) {
+                    val attrs = attrRegex.findAll(tag.groupValues[1])
+                        .associate { match ->
+                            match.groupValues[1].lowercase() to
+                                (match.groupValues[2].ifBlank { match.groupValues[3] })
+                        }
+                    val classes = attrs["class"].orEmpty().split(Regex("""\s+"""))
+                    val candidateAttrs = listOfNotNull(
+                        attrs["data-url"]?.takeIf { it.isNotBlank() },
+                        attrs["data-original"]?.takeIf { it.isNotBlank() },
+                        attrs["data-full-url"]?.takeIf { it.isNotBlank() },
+                        attrs["data-src"]?.takeIf { it.isNotBlank() },
+                        attrs["data-lazy-src"]?.takeIf { it.isNotBlank() },
+                        attrs["src"]?.takeIf { it.isNotBlank() }
                     )
+                    val rawImageUrl = candidateAttrs.firstOrNull { !uiPlaceholderRe.containsMatchIn(it) }
+                        ?: candidateAttrs.firstOrNull()
+                    if (rawImageUrl.isNullOrBlank()) continue
+
+                    val hasWebtoonClass = "_images" in classes || "viewer_img" in classes
+                    val isCdnUrl = webtoonCdnRe.containsMatchIn(rawImageUrl)
+                    if (!hasWebtoonClass && !isCdnUrl) {
+                        if (discarded.size < 10) {
+                            discarded.add("[Sin clase _images ni CDN Webtoon] ${KuroDiagnostics.sanitizeUrl(rawImageUrl.take(90))}")
+                        }
+                        continue
+                    }
+                    if (uiPlaceholderRe.containsMatchIn(rawImageUrl)) {
+                        if (discarded.size < 10) {
+                            discarded.add("[Placeholder/UI Webtoon] ${KuroDiagnostics.sanitizeUrl(rawImageUrl.take(90))}")
+                        }
+                        continue
+                    }
+                    val imageUrl = resolveAbsUrl(chapterUrl, decodeHtmlEntitiesSafely(rawImageUrl)) ?: continue
+                    if (!imageUrl.startsWith("https://", ignoreCase = true) && !imageUrl.startsWith("http://", ignoreCase = true)) {
+                        continue
+                    }
+                    if (!seen.add(imageUrl)) {
+                        if (discarded.size < 10) {
+                            discarded.add("[URL repetida HTML] ${KuroDiagnostics.sanitizeUrl(imageUrl.take(90))}")
+                        }
+                        continue
+                    }
+                    add(
+                        ExtractedWebImage(
+                            id = "webtoon_${size}",
+                            url = imageUrl,
+                            highResUrl = imageUrl,
+                            selected = true
+                        )
+                    )
+                }
+            }
+            if (discarded.isNotEmpty()) {
+                KuroDiagnostics.record(
+                    operation = "image_filter",
+                    stage = "WEBTOON_HTML",
+                    message = "Webtoon HTML (${KuroDiagnostics.sanitizeUrl(chapterUrl)}): conservadas ${result.size}, descartadas: ${discarded.joinToString(" | ")}"
                 )
             }
+            return result
         }
-        if (discarded.isNotEmpty()) {
-            KuroDiagnostics.record(
-                operation = "image_filter",
-                stage = "WEBTOON_HTML",
-                message = "Webtoon HTML (${KuroDiagnostics.sanitizeUrl(chapterUrl)}): conservadas ${result.size}, descartadas: ${discarded.joinToString(" | ")}"
-            )
+
+        val scopedHtml = extractBalancedBlockByMarker(html, listOf("_imageList", "viewer_img"))
+        val scopedImages = if (scopedHtml != null) scanFragment(scopedHtml) else emptyList()
+        if (scopedImages.size >= 2 || scopedHtml == null) {
+            if (scopedImages.isNotEmpty()) return scopedImages
         }
-        return result
+
+        val strippedHtml = html
+            .replace(Regex("""<(script|style|noscript|header|nav|footer|aside)\b[^>]*>.*?</\1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+        val fallbackImages = scanFragment(strippedHtml)
+        return if (fallbackImages.size > scopedImages.size) fallbackImages else scopedImages
     }
 
     private fun httpGetWebtoonsText(
@@ -2342,33 +2357,57 @@ object WebSeriesCrawler {
 
     internal fun extractBalancedBlockByMarker(html: String, markers: List<String>): String? {
         for (marker in markers) {
-            val idx = html.indexOf(marker, ignoreCase = true)
-            if (idx < 0) continue
-            val tagOpen = html.lastIndexOf('<', idx)
-            if (tagOpen < 0) continue
-            val gt = html.indexOf('>', tagOpen)
-            if (gt < 0) continue
-            val tagName = html.substring(tagOpen + 1, gt).trim().substringBefore(' ').lowercase()
-            if (tagName.isBlank() || tagName.startsWith("/")) continue
-            val openTag = "<$tagName"
-            val closeTag = "</$tagName>"
-            var depth = 1
-            var cursor = gt + 1
-            while (depth > 0 && cursor < html.length) {
-                val nextOpen = html.indexOf(openTag, cursor, ignoreCase = true)
-                val nextClose = html.indexOf(closeTag, cursor, ignoreCase = true)
-                if (nextClose < 0) break
-                if (nextOpen in 0 until nextClose) {
-                    depth++
-                    cursor = nextOpen + openTag.length
-                } else {
-                    depth--
-                    if (depth == 0) {
-                        return html.substring(gt + 1, nextClose)
+            val markerPattern = Regex.escape(marker).replace("\\ ", "\\s+")
+            val attrRegex = Regex(
+                """<(div|article|section|main|ul|ol|blockquote|dl|tbody|table|p|span|form)\b[^>]*\b(?:id|class)\s*=\s*(?:"[^"]*(?<![a-z0-9.])$markerPattern(?![a-z0-9.])[^"]*"|'[^']*(?<![a-z0-9.])$markerPattern(?![a-z0-9.])[^']*')[^>]*>""",
+                setOf(RegexOption.IGNORE_CASE)
+            )
+            var bestCandidate: String? = null
+            var bestScore = -1
+            for (match in attrRegex.findAll(html)) {
+                val tagName = match.groupValues[1].lowercase(Locale.ROOT)
+                val bodyStart = match.range.last + 1
+                val openPrefix = "<$tagName"
+                val closeTag = "</$tagName>"
+                var depth = 1
+                var cursor = bodyStart
+                var extracted: String? = null
+                while (depth > 0 && cursor < html.length) {
+                    var nextOpen = html.indexOf(openPrefix, cursor, ignoreCase = true)
+                    while (nextOpen >= 0) {
+                        val afterIdx = nextOpen + openPrefix.length
+                        val nextCh = if (afterIdx < html.length) html[afterIdx] else '>'
+                        if (nextCh == '>' || nextCh == '/' || nextCh.isWhitespace()) break
+                        nextOpen = html.indexOf(openPrefix, afterIdx, ignoreCase = true)
                     }
-                    cursor = nextClose + closeTag.length
+                    val nextClose = html.indexOf(closeTag, cursor, ignoreCase = true)
+                    if (nextClose < 0) break
+                    if (nextOpen in 0 until nextClose) {
+                        depth++
+                        cursor = nextOpen + openPrefix.length
+                    } else {
+                        depth--
+                        if (depth == 0) {
+                            extracted = html.substring(bodyStart, nextClose)
+                            break
+                        }
+                        cursor = nextClose + closeTag.length
+                    }
+                }
+                if (!extracted.isNullOrBlank()) {
+                    val textLen = extracted.replace(Regex("""<[^>]+>"""), " ").trim().length
+                    val imgCount = Regex("""<img\b""", RegexOption.IGNORE_CASE).findAll(extracted).take(3).count()
+                    val score = if (imgCount > 0 && tagName != "p") textLen + (imgCount * 250) else textLen
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestCandidate = extracted
+                    }
+                    if (textLen >= 160 || extracted.contains("<a ", ignoreCase = true) || imgCount >= 2) {
+                        return extracted
+                    }
                 }
             }
+            if (bestCandidate != null) return bestCandidate
         }
         return null
     }
@@ -2727,43 +2766,16 @@ object WebSeriesCrawler {
     }
 
     fun parseGenericHtmlMangaImages(html: String, baseUrl: String): List<ExtractedWebImage> {
-        val scopedHtml = extractBalancedBlockByMarker(
+        val scopedBlock = extractBalancedBlockByMarker(
             html,
-            listOf("reading-content", "readerarea", "container-chapter-reader", "chapter-content", "page-break", "chapter_imgs", "images_list")
-        ) ?: html
+            listOf("reading-content", "readerarea", "container-chapter-reader", "chapter-content", "page-break", "chapter_imgs", "images_list", "reader-content", "comic-reader")
+        )
+        val strippedFullHtml by lazy {
+            html.replace(Regex("""<(script|style|noscript|header|nav|footer|aside)\b[^>]*>.*?</\1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), " ")
+        }
 
         val junkRe = Regex("""(logo|avatar|banner|icon|favicon|emoji|badge|thumb|spinner|loader|loading|blank|placeholder|ads?|doubleclick|patreon|discord|ko-fi)""", RegexOption.IGNORE_CASE)
         val imgExtRe = Regex("""\.(?:jpe?g|png|webp|avif)(?:\?|$)""", RegexOption.IGNORE_CASE)
-        val out = mutableListOf<ExtractedWebImage>()
-        val seen = linkedSetOf<String>()
-
-        fun addImgUrl(rawUrl: String?, extraCandidates: List<String> = emptyList()) {
-            val clean = rawUrl?.trim()?.replace("\\/", "/") ?: return
-            if (clean.isBlank() || clean.startsWith("data:image/svg", true)) return
-            val abs = if (clean.startsWith("data:image/", true)) clean else resolveAbsUrl(baseUrl, clean) ?: return
-            if (!abs.startsWith("data:image/", true) && junkRe.containsMatchIn(abs.substringAfterLast('/'))) return
-            val normExtras = extraCandidates.mapNotNull { cand ->
-                val c = cand.trim().replace("\\/", "/")
-                if (c.isBlank() || c.startsWith("data:image/svg", true)) null
-                else if (c.startsWith("data:image/", true)) c
-                else resolveAbsUrl(baseUrl, c)
-            }.distinct()
-            if (seen.add(abs)) {
-                val derived = WebMangaCreator.deriveFullResolutionCandidates(abs, includeSpeculative = false)
-                val allCands = (derived + normExtras + abs).distinct()
-                val preferred = allCands.firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) } ?: abs
-                out.add(
-                    ExtractedWebImage(
-                        id = "himg_${out.size}",
-                        url = preferred,
-                        highResUrl = preferred,
-                        selected = true,
-                        candidateUrls = allCands
-                    )
-                )
-            }
-        }
-
         val pictureRe = Regex("""<picture\b[^>]*>([\s\S]*?)</picture>""", RegexOption.IGNORE_CASE)
         val srcsetAttrRe = Regex("""\b(?:data-srcset|srcset)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
         val imgTagRe = Regex("""<img\b([^>]*)>""", RegexOption.IGNORE_CASE)
@@ -2773,81 +2785,147 @@ object WebSeriesCrawler {
             "data-lazy-src", "data-src", "data-cfsrc", "data-wpfc-original-src", "src"
         )
 
-        // Check <picture> blocks first so <source srcset / data-srcset> high-res wins over fallback <img>
-        val processedImgBlocks = hashSetOf<String>()
-        for (pm in pictureRe.findAll(scopedHtml)) {
-            val inner = pm.groupValues[1]
-            var bestPicUrl: String? = null
-            var bestPicScore = -1
-            val picCandidates = mutableListOf<String>()
-            for (sm in srcsetAttrRe.findAll(inner)) {
-                val picked = WebPageImageScanner.pickHighestResolutionFromSrcset(sm.groupValues[1], baseUrl)
-                if (picked != null) {
-                    picCandidates.add(picked.first)
-                    if (picked.second >= bestPicScore) {
-                        bestPicScore = picked.second
-                        bestPicUrl = picked.first
-                    }
+        fun scanHtmlFragment(targetHtml: String, strictReaderScope: Boolean): List<ExtractedWebImage> {
+            val out = mutableListOf<ExtractedWebImage>()
+            val seen = linkedSetOf<String>()
+
+            fun addImgUrl(rawUrl: String?, extraCandidates: List<String> = emptyList()) {
+                val decoded = decodeHtmlEntitiesSafely(rawUrl?.trim()?.replace("\\/", "/") ?: return)
+                if (decoded.isBlank() || decoded.startsWith("data:image/svg", true)) return
+                val abs = if (decoded.startsWith("data:image/", true)) decoded else resolveAbsUrl(baseUrl, decoded) ?: return
+                if (!abs.startsWith("data:image/", true) && junkRe.containsMatchIn(abs.substringAfterLast('/'))) return
+                val normExtras = extraCandidates.mapNotNull { cand ->
+                    val c = decodeHtmlEntitiesSafely(cand.trim().replace("\\/", "/"))
+                    if (c.isBlank() || c.startsWith("data:image/svg", true)) null
+                    else if (c.startsWith("data:image/", true)) c
+                    else resolveAbsUrl(baseUrl, c)
+                }.distinct()
+                if (seen.add(abs)) {
+                    val derived = WebMangaCreator.deriveFullResolutionCandidates(abs, includeSpeculative = false)
+                    val allCands = (derived + normExtras + abs).distinct()
+                    val preferred = allCands.firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) } ?: abs
+                    out.add(
+                        ExtractedWebImage(
+                            id = "himg_${out.size}",
+                            url = preferred,
+                            highResUrl = preferred,
+                            selected = true,
+                            candidateUrls = allCands
+                        )
+                    )
                 }
             }
-            val innerImg = imgTagRe.find(inner)
-            if (innerImg != null) processedImgBlocks.add(innerImg.value)
-            if (!bestPicUrl.isNullOrBlank()) {
-                addImgUrl(bestPicUrl, picCandidates)
+
+            // Check <picture> blocks first so <source srcset / data-srcset> high-res wins over fallback <img>
+            val processedImgBlocks = hashSetOf<String>()
+            for (pm in pictureRe.findAll(targetHtml)) {
+                val inner = pm.groupValues[1]
+                var bestPicUrl: String? = null
+                var bestPicScore = -1
+                val picCandidates = mutableListOf<String>()
+                for (sm in srcsetAttrRe.findAll(inner)) {
+                    val picked = WebPageImageScanner.pickHighestResolutionFromSrcset(sm.groupValues[1], baseUrl)
+                    if (picked != null) {
+                        picCandidates.add(picked.first)
+                        if (picked.second >= bestPicScore) {
+                            bestPicScore = picked.second
+                            bestPicUrl = picked.first
+                        }
+                    }
+                }
+                val innerImg = imgTagRe.find(inner)
+                if (innerImg != null) processedImgBlocks.add(innerImg.value)
+                if (!bestPicUrl.isNullOrBlank()) {
+                    addImgUrl(bestPicUrl, picCandidates)
+                }
             }
+
+            for (m in imgTagRe.findAll(targetHtml)) {
+                if (m.value in processedImgBlocks) continue
+                val attrs = m.groupValues[1]
+                val cands = mutableListOf<String>()
+                var explicitHiRes: String? = null
+                for (attr in listOf("data-full-url", "data-full", "data-orig-file", "data-original-src", "data-original", "data-hires", "data-hi-res", "data-raw-src")) {
+                    val am = Regex("""\b$attr=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)
+                    val cand = am?.groupValues?.getOrNull(1)?.trim()
+                    if (!cand.isNullOrBlank() && !cand.startsWith("data:image/svg", true) && !cand.contains("blank.", true)) {
+                        if (explicitHiRes == null) explicitHiRes = cand
+                        cands.add(cand)
+                    }
+                }
+                var srcsetBest: Pair<String, Int>? = null
+                for (sm in srcsetAttrRe.findAll(attrs)) {
+                    val picked = WebPageImageScanner.pickHighestResolutionFromSrcset(sm.groupValues[1], baseUrl)
+                    if (picked != null) {
+                        cands.add(picked.first)
+                        if (srcsetBest == null || picked.second >= srcsetBest.second) {
+                            srcsetBest = picked
+                        }
+                    }
+                }
+                var fallbackAttr: String? = null
+                for (attr in attrPriority) {
+                    val am = Regex("""\b$attr=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)
+                    val cand = am?.groupValues?.getOrNull(1)?.trim()
+                    if (!cand.isNullOrBlank() && !cand.startsWith("data:image/svg", true) && !cand.contains("blank.", true)) {
+                        if (fallbackAttr == null) fallbackAttr = cand
+                        cands.add(cand)
+                    }
+                }
+                val picked = explicitHiRes
+                    ?: srcsetBest?.first?.takeIf { !WebPageImageScanner.isLikelyThumbnailUrl(it) || fallbackAttr == null || WebPageImageScanner.isLikelyThumbnailUrl(fallbackAttr) }
+                    ?: fallbackAttr
+                val looksLikeChapterImage = picked != null && (
+                    imgExtRe.containsMatchIn(picked) ||
+                        picked.contains("image", true) ||
+                        picked.contains("wp-content/uploads", true) ||
+                        picked.startsWith("data:image/", true) ||
+                        (strictReaderScope && !picked.contains(".svg", true))
+                    )
+                if (looksLikeChapterImage) {
+                    addImgUrl(picked, cands)
+                }
+            }
+            return out
         }
 
-        for (m in imgTagRe.findAll(scopedHtml)) {
-            if (m.value in processedImgBlocks) continue
-            val attrs = m.groupValues[1]
-            val cands = mutableListOf<String>()
-            var explicitHiRes: String? = null
-            for (attr in listOf("data-full-url", "data-full", "data-orig-file", "data-original-src", "data-original", "data-hires", "data-hi-res", "data-raw-src")) {
-                val am = Regex("""\b$attr=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)
-                val cand = am?.groupValues?.getOrNull(1)?.trim()
-                if (!cand.isNullOrBlank() && !cand.startsWith("data:image/svg", true) && !cand.contains("blank.", true)) {
-                    if (explicitHiRes == null) explicitHiRes = cand
-                    cands.add(cand)
-                }
-            }
-            var srcsetBest: Pair<String, Int>? = null
-            for (sm in srcsetAttrRe.findAll(attrs)) {
-                val picked = WebPageImageScanner.pickHighestResolutionFromSrcset(sm.groupValues[1], baseUrl)
-                if (picked != null) {
-                    cands.add(picked.first)
-                    if (srcsetBest == null || picked.second >= srcsetBest.second) {
-                        srcsetBest = picked
-                    }
-                }
-            }
-            var fallbackAttr: String? = null
-            for (attr in attrPriority) {
-                val am = Regex("""\b$attr=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)
-                val cand = am?.groupValues?.getOrNull(1)?.trim()
-                if (!cand.isNullOrBlank() && !cand.startsWith("data:image/svg", true) && !cand.contains("blank.", true)) {
-                    if (fallbackAttr == null) fallbackAttr = cand
-                    cands.add(cand)
-                }
-            }
-            val picked = explicitHiRes
-                ?: srcsetBest?.first?.takeIf { !WebPageImageScanner.isLikelyThumbnailUrl(it) || fallbackAttr == null || WebPageImageScanner.isLikelyThumbnailUrl(fallbackAttr) }
-                ?: fallbackAttr
-            if (picked != null && (imgExtRe.containsMatchIn(picked) || picked.contains("image", true) || picked.contains("wp-content/uploads", true) || picked.startsWith("data:image/", true))) {
-                addImgUrl(picked, cands)
-            }
+        var out = if (scopedBlock != null) scanHtmlFragment(scopedBlock, strictReaderScope = true) else emptyList()
+        if (out.size < 2) {
+            val fallback = scanHtmlFragment(strippedFullHtml, strictReaderScope = false)
+            if (fallback.size > out.size) out = fallback
         }
 
         // Script array fallback (chapterImages, pageList, imageList)
         if (out.size < 2) {
+            val seen = out.mapTo(linkedSetOf()) { it.url }
             val jsArrRe = Regex("""(?:chapterImages|chapter_data|pageList|imageList|images_list)\s*[:=]\s*(\[[\s\S]*?\])""", RegexOption.IGNORE_CASE)
+            val added = out.toMutableList()
             jsArrRe.find(html)?.groupValues?.getOrNull(1)?.let { arrRaw ->
                 runCatching {
                     val arr = JSONArray(arrRaw.replace("\\/", "/"))
                     for (i in 0 until arr.length()) {
-                        addImgUrl(arr.optString(i))
+                        val clean = decodeHtmlEntitiesSafely(arr.optString(i).trim())
+                        if (clean.isBlank() || clean.startsWith("data:image/svg", true)) continue
+                        val abs = if (clean.startsWith("data:image/", true)) clean else resolveAbsUrl(baseUrl, clean) ?: continue
+                        if (!abs.startsWith("data:image/", true) && junkRe.containsMatchIn(abs.substringAfterLast('/'))) continue
+                        if (seen.add(abs)) {
+                            val derived = WebMangaCreator.deriveFullResolutionCandidates(abs, includeSpeculative = false)
+                            val allCands = (derived + abs).distinct()
+                            val preferred = allCands.firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) } ?: abs
+                            added.add(
+                                ExtractedWebImage(
+                                    id = "himg_${added.size}",
+                                    url = preferred,
+                                    highResUrl = preferred,
+                                    selected = true,
+                                    candidateUrls = allCands
+                                )
+                            )
+                        }
                     }
                 }
             }
+            out = added
         }
         return out
     }

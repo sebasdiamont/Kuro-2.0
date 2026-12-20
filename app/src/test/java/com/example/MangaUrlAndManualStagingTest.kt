@@ -195,6 +195,63 @@ class MangaUrlAndManualStagingTest {
     }
 
     @Test
+    fun parseWebtoonsChapterImages_ignoresCssStyleMentionsAndExtractsPanels() {
+        val html = """
+            <html>
+              <head>
+                <style>
+                  #_imageList { max-width: 800px; margin: 0 auto; }
+                  .viewer_img img { display: block; }
+                </style>
+              </head>
+              <body>
+                <div class="viewer_img" id="_imageList">
+                  <div>
+                    <img src="https://webtoon-phinf.pstatic.net/bg_transparency.png" data-url="https://webtoon-phinf.pstatic.net/001.jpg?type=q90&amp;sig=ok" class="_images" />
+                    <img data-url="https://webtoon-phinf.pstatic.net/002.jpg?type=q90" class="_images" />
+                  </div>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val images = WebSeriesCrawler.parseWebtoonsChapterImages(
+            html = html,
+            chapterUrl = "https://www.webtoons.com/es/fantasy/series/episode/viewer?title_no=7948&episode_no=5"
+        )
+
+        assertEquals(2, images.size)
+        assertEquals("https://webtoon-phinf.pstatic.net/001.jpg?type=q90&sig=ok", images[0].url)
+        assertEquals("https://webtoon-phinf.pstatic.net/002.jpg?type=q90", images[1].url)
+    }
+
+    @Test
+    fun parseGenericHtmlMangaImages_ignoresStyleTrapsAndDecodesEntities() {
+        val html = """
+            <html>
+              <head>
+                <style>.reading-content { width: 100%; }</style>
+              </head>
+              <body>
+                <div class="reading-content">
+                  <img data-src="https://cdn.example.com/ch10/01.webp?w=1200&amp;token=abc" />
+                  <img data-original="https://cdn.example.com/ch10/02.jpg" src="https://cdn.example.com/blank.gif" />
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val images = WebSeriesCrawler.parseGenericHtmlMangaImages(
+            html = html,
+            baseUrl = "https://scans.example.com/manga/obra/cap-10/"
+        )
+
+        assertEquals(2, images.size)
+        assertEquals("https://cdn.example.com/ch10/01.webp?w=1200&token=abc", images[0].url)
+        assertEquals("https://cdn.example.com/ch10/02.jpg", images[1].url)
+    }
+
+    @Test
     fun mangaGoogleSearchHelpersAndSingleChapterHtmlFallback_workAccurately() {
         assertEquals(
             "descargar manga de MangaDex gratis",

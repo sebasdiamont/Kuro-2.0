@@ -124,7 +124,7 @@ data class AutoMangaDownloaderUiState(
     val rangeFrom: String = "",
     val rangeTo: String = "",
     val isLoadingMorePages: Boolean = false,
-    val liveBrowserPilot: Boolean = true,
+    val liveBrowserPilot: Boolean = false,
     val openedFromCurrentPageUrl: String = "",
     val currentChapterMatchedCanonicalUrl: String? = null
 ) {
@@ -1271,7 +1271,7 @@ fun AutoMangaPipelineModal(
                                             selectedOrdered,
                                             state.direction,
                                             state.selectedSeriesId,
-                                            true
+                                            state.liveBrowserPilot
                                         )
                                     },
                                     colors = ButtonDefaults.buttonColors(

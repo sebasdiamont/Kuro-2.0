@@ -2874,7 +2874,8 @@ class BackgroundTaskManager(
                                         }.getOrNull()
                                         val finalW = measuredBounds?.first ?: img.width
                                         val finalH = measuredBounds?.second ?: img.height
-                                        val finalThumbWarn = finalW > 0 && finalH > 0 && (maxOf(finalW, finalH) < 550 || minOf(finalW, finalH) < 320)
+                                        val isWideStrip = finalW >= 440 && finalH >= 72
+                                        val finalThumbWarn = finalW > 0 && finalH > 0 && !isWideStrip && (maxOf(finalW, finalH) < 480 || minOf(finalW, finalH) < 260)
                                         ChapterImageDownloadDetail(
                                             imageIndex = imgIdx,
                                             fileName = diskFile.name,

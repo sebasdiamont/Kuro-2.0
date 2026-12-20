@@ -423,8 +423,8 @@ object WebMangaCreator {
         val maxDim = maxOf(w, h)
         val minDim = minOf(w, h)
         val isThumbUrl = WebPageImageScanner.isLikelyThumbnailUrl(usedUrl) || OriginalQualityOracle.isThumbSubdomainUrl(usedUrl)
-        val isWideDirectStrip = !isThumbUrl && w >= 600 && h >= 180
-        if (!isWideDirectStrip && (maxDim < 480 || (minDim < 180 && maxDim < 600))) return true
+        val isWideDirectStrip = !isThumbUrl && w >= 440 && h >= 72
+        if (!isWideDirectStrip && (maxDim < 440 || (minDim < 180 && maxDim < 600))) return true
         if (isThumbUrl && maxDim < 820) {
             return true
         }
@@ -3730,7 +3730,7 @@ object WebMangaCreator {
                 bestArea = area
                 bestPayload = candidatePayload
             }
-            return !isThumb && ((maxDim >= 640 && minDim >= 280) || (w >= 600 && h >= 180))
+            return !isThumb && ((maxDim >= 440 && minDim >= 220) || (w >= 440 && h >= 72))
         }
 
         fun testCandidateSpec(spec: CandidateSpec, maxRetries: Int): Boolean {
@@ -3788,6 +3788,7 @@ object WebMangaCreator {
             val currentMaxDim = currentBest?.let { maxOf(it.width, it.height) } ?: 0
             val currentMinDim = currentBest?.let { minOf(it.width, it.height) } ?: 0
             val isDirectCleanHit = !forceCheckAllCandidates &&
+                baseViewerUrl == null &&
                 !isBaseThumb &&
                 !isExplicitProxy &&
                 currentBest != null &&
@@ -3795,7 +3796,7 @@ object WebMangaCreator {
                 !WebPageImageScanner.isLikelyThumbnailUrl(currentBest.urlUsed) &&
                 !OriginalQualityOracle.isThumbSubdomainUrl(currentBest.urlUsed) &&
                 !isExplicitResizeProxyOrParam(currentBest.urlUsed) &&
-                ((currentMaxDim >= 640 && currentMinDim >= 280) || (currentBest.width >= 600 && currentBest.height >= 180))
+                ((currentMaxDim >= 440 && currentMinDim >= 220) || (currentBest.width >= 440 && currentBest.height >= 72))
             if (!forceCheckAllCandidates && !spec.isSpeculativeDerived && isDirectCleanHit) {
                 break
             }
