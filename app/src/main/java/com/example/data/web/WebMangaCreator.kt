@@ -1617,6 +1617,97 @@ object WebMangaCreator {
                     onProgress(savedNow, totalToDownload)
                 }
 
+                val prePipeSlots = collectFailedRescueSlots().filterNot {
+                    it.img.isCanvasDataUri || it.img.url.startsWith("file:", ignoreCase = true) ||
+                        it.img.url.startsWith("data:image/", ignoreCase = true)
+                }
+                if (prePipeSlots.isNotEmpty()) {
+                    val samplePreUrls = prePipeSlots.mapNotNull { it.img.highResUrl ?: it.img.url }
+                    val needsChromiumFirst = samplePreUrls.any {
+                        isCloudflareSensitiveGalleryHost(extractHostKey(it))
+                    } || prePipeSlots.any {
+                        val err = it.img.lastError.orEmpty()
+                        err.contains("403") || err.contains("429") || err.contains("503") ||
+                            err.contains("cloudflare", ignoreCase = true) || err.contains("html", ignoreCase = true)
+                    }
+                    if (needsChromiumFirst) {
+                        val pipeSlotByKey = LinkedHashMap<String, FailedRescueSlot>()
+                        val pipeGroups = LinkedHashMap<String, MutableList<Pair<String, List<String>>>>()
+                        for (slot in prePipeSlots) {
+                            val key = "${slot.chIdx}_${slot.imgIdx}"
+                            val cands = (
+                                listOfNotNull(
+                                    slot.img.highResUrl?.trim()?.takeIf { it.isNotBlank() },
+                                    slot.img.url.trim().takeIf { it.isNotBlank() }
+                                ) +
+                                    deriveFullResolutionCandidates(slot.img.highResUrl ?: slot.img.url, includeSpeculative = true) +
+                                    slot.img.candidateUrls
+                                )
+                                .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                                .distinct()
+                                .sortedBy { WebPageImageScanner.isLikelyThumbnailUrl(it) }
+                                .take(6)
+                            if (cands.isEmpty()) continue
+                            val primaryOrigin = runCatching {
+                                val u = URL(cands.first())
+                                "${u.protocol}://${u.authority}".lowercase()
+                            }.getOrDefault("")
+                            if (primaryOrigin.isBlank()) continue
+                            pipeSlotByKey[key] = slot
+                            val groupKey = "$primaryOrigin|${slot.stagedCh.pageUrl.trim()}"
+                            pipeGroups.getOrPut(groupKey) { mutableListOf() }.add(key to cands)
+                        }
+                        for ((groupKey, groupItems) in pipeGroups) {
+                            coroutineContext.ensureActive()
+                            val refPage = groupKey.substringAfter('|', "")
+                            val cdnOrigin = groupKey.substringBefore('|', "")
+                            val pageOrigin = runCatching {
+                                val u = URL(refPage)
+                                "${u.protocol}://${u.authority}".lowercase()
+                            }.getOrDefault("")
+                            val anchorToCdn = cdnOrigin.isNotBlank() && cdnOrigin != pageOrigin
+                            runCatching {
+                                ChromiumManifestAndPipeEngine.streamImagesDirectToCallbacksViaChromium(
+                                    context = context,
+                                    items = groupItems,
+                                    pageReferer = refPage,
+                                    anchorToCdnOrigin = anchorToCdn,
+                                    adGuardEnabled = true,
+                                    jsConcurrency = 20,
+                                    onImageFetched = { slotKey, fetched ->
+                                        val slot = pipeSlotByKey[slotKey] ?: return@streamImagesDirectToCallbacksViaChromium
+                                        val normalized = validateAndNormalizeImage(fetched.bytes, fetched.mimeType, fetched.urlUsed)
+                                        if (normalized != null) {
+                                            val (finalBytes, finalExt, dims) = normalized
+                                            if (isCloudflareSensitiveGalleryHost(extractHostKey(fetched.urlUsed))) {
+                                                recordPredictableGalleryPattern(fetched.urlUsed)
+                                            }
+                                            if (slot.img.url.isNotBlank() && !slot.img.url.equals(fetched.urlUsed, true)) {
+                                                OriginalQualityOracle.recordVerifiedPair(slot.img.url, fetched.urlUsed)
+                                            }
+                                            writeRescuedPayload(
+                                                slot,
+                                                VerifiedImagePayload(
+                                                    bytes = finalBytes,
+                                                    ext = finalExt,
+                                                    urlUsed = fetched.urlUsed,
+                                                    width = dims.first,
+                                                    height = dims.second,
+                                                    isThumbnailWarning = isLowResThumbnailDims(dims.first, dims.second, fetched.urlUsed, slot.img.width),
+                                                    candidatesTested = 2
+                                                )
+                                            )
+                                        }
+                                    },
+                                    onImageFailed = { _, _ -> }
+                                )
+                            }.onFailure { err ->
+                                if (err is kotlinx.coroutines.CancellationException) throw err
+                            }
+                        }
+                    }
+                }
+
                 val pass2Slots = collectFailedRescueSlots()
                 if (pass2Slots.isNotEmpty()) {
                     val sampleUrls = pass2Slots.mapNotNull { it.img.highResUrl ?: it.img.url }

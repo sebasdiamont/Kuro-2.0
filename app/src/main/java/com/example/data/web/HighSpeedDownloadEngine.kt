@@ -229,6 +229,7 @@ object HighSpeedDownloadEngine {
         val parent = destFile.parentFile ?: return
         runCatching { File(parent, "${destFile.name}.kuro.part").delete() }
         runCatching { File(parent, "${destFile.name}.kuro.part.meta").delete() }
+        TurboChunkMeshEngine.cleanupMeshArtifacts(destFile)
         runCatching { File(parent, "${destFile.name}.mux.tmp").delete() }
         runCatching { File(parent, "${destFile.name}.hls_stage").deleteRecursively() }
         runCatching {
@@ -587,9 +588,47 @@ object HighSpeedDownloadEngine {
             singlePartFile.length() > 0L &&
             !multiMetaFile.exists()
 
-        // YouTube CDN (googlevideo.com): use IPv4-aware BitChordHttp OkHttp with client headers
-        // and clen verification + clean Range resume if CDN closes socket early.
+        // YouTube CDN (googlevideo.com): NEW TurboChunkMeshEngine first (1 MB micro-chunks +
+        // .kuro.cmap bitmap + proactive mirror pre-warming + hedged tail racing + adaptive 2..4 workers).
+        // Cleanly falls back to downloadYoutubeCdnStreamToFile only if no .kuro.cmap mesh state exists.
+        val meshCmapFile = TurboChunkMeshEngine.bitmapFileFor(destFile)
         if (isYtCdn && targetUrl.contains("googlevideo.com", ignoreCase = true)) {
+            val ytClenHint = totalBytes.takeIf { it > 0L }
+                ?: targetUrl.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull()
+                ?: -1L
+            val hasResumableMesh = allowResumeFromPart && meshCmapFile.exists() && singlePartFile.exists()
+            if ((hasResumableMesh || (!hasResumableSinglePart && ytClenHint >= 4L * 1024L * 1024L)) && ytClenHint > 0L) {
+                val ytMeshResult = runCatching {
+                    TurboChunkMeshEngine.downloadSeekableMesh(
+                        urlStr = targetUrl,
+                        totalBytes = ytClenHint,
+                        destFile = destFile,
+                        initialCookies = effectiveCookies,
+                        userAgent = effectiveUa,
+                        referer = referer,
+                        extraHeaders = extraHeaders,
+                        hintMime = probe?.mimeType,
+                        hintDisposition = probe?.contentDisposition,
+                        isYouTubeCdn = true,
+                        isCancelled = isCancelled,
+                        isPaused = isPaused,
+                        allowResumeFromPart = allowResumeFromPart,
+                        validateMediaPayload = validateMediaPayload,
+                        onRefreshStreamUrl = onRefreshStreamUrl,
+                        onProgress = onProgress
+                    )
+                }
+                val ytOk = ytMeshResult.getOrNull()
+                if (ytOk != null) return@withContext ytOk
+                val ytErr = ytMeshResult.exceptionOrNull()
+                if (ytErr is DownloadPausedException || ytErr is CancellationException) throw ytErr
+                if (isOutOfSpaceError(ytErr)) {
+                    throw IOException("No hay espacio suficiente en el dispositivo para descargar este vídeo.", ytErr)
+                }
+                if (allowResumeFromPart && meshCmapFile.exists()) {
+                    throw (ytErr ?: IOException("No se pudo completar la malla de descarga de YouTube."))
+                }
+            }
             return@withContext downloadYoutubeCdnStreamToFile(
                 urlStr = targetUrl,
                 destFile = destFile,
@@ -628,6 +667,51 @@ object HighSpeedDownloadEngine {
             singlePartFile.exists() &&
             singlePartFile.length() > 0L &&
             multiMetaFile.exists()
+        val hasResumableDirectMesh = allowResumeFromPart &&
+            singlePartFile.exists() &&
+            singlePartFile.length() > 0L &&
+            meshCmapFile.exists()
+
+        // Direct seekable files >= 8 MB: try NEW TurboChunkMeshEngine first (work-stealing +
+        // .kuro.cmap bitmap + hedged tail racing + AIMD 8..32 HTTP/2 workers).
+        if ((hasResumableDirectMesh || (!hasResumableSinglePart && !hasResumableMultiPart)) &&
+            probe != null &&
+            probe.supportsRanges &&
+            totalBytes >= 8L * 1024L * 1024L &&
+            maxParallelSegments > 1
+        ) {
+            val meshResult = runCatching {
+                TurboChunkMeshEngine.downloadSeekableMesh(
+                    urlStr = targetUrl,
+                    totalBytes = totalBytes,
+                    destFile = destFile,
+                    initialCookies = effectiveCookies,
+                    userAgent = effectiveUa,
+                    referer = referer,
+                    extraHeaders = extraHeaders,
+                    hintMime = probe.mimeType,
+                    hintDisposition = probe.contentDisposition,
+                    isYouTubeCdn = false,
+                    maxWorkersOverride = maxParallelSegments.coerceIn(4, 32),
+                    isCancelled = isCancelled,
+                    isPaused = isPaused,
+                    allowResumeFromPart = allowResumeFromPart,
+                    validateMediaPayload = validateMediaPayload,
+                    onRefreshStreamUrl = onRefreshStreamUrl,
+                    onProgress = onProgress
+                )
+            }
+            val meshOk = meshResult.getOrNull()
+            if (meshOk != null) return@withContext meshOk
+            val meshErr = meshResult.exceptionOrNull()
+            if (meshErr is DownloadPausedException || meshErr is CancellationException) throw meshErr
+            if (isOutOfSpaceError(meshErr)) {
+                throw IOException("No hay espacio suficiente en el dispositivo para descargar este vídeo.", meshErr)
+            }
+            if (allowResumeFromPart && meshCmapFile.exists()) {
+                throw (meshErr ?: IOException("No se pudo completar la malla de fragmentos."))
+            }
+        }
 
         if ((!hasResumableSinglePart || hasResumableMultiPart) &&
             probe != null &&

@@ -7243,21 +7243,101 @@ private suspend fun resolveDraftViewerLinksInvisibly(
 
     var workingDraft = if (initialCookies.isNotBlank()) draft.copy(cookies = initialCookies) else draft
     var verifiedByProbeIds: Set<String> = emptySet()
-    if (directProbeItems.isNotEmpty()) {
-        val probeTotal = directProbeItems.size
-        onProgress(0, probeTotal)
-        val probedById = WebMangaCreator.probeDirectHighResCandidatesFast(
-            context = appContext,
-            items = directProbeItems,
-            pageReferer = liveUrl,
-            userAgent = workingDraft.userAgent,
-            cookies = workingDraft.cookies,
-            onProgress = { done, total ->
-                onProgress(done.coerceAtMost(total), total.coerceAtLeast(probeTotal))
-            }
+
+    // NEW Phase -1: One-Shot Chromium Gallery Manifest Harvesting (0-1 request inside live WebView)
+    // Extracts real original URLs from PerformanceResourceTiming, inline <script> JSON (media_id/pages),
+    // and page-1 viewer HTML without firing 100+ sequential OkHttp probes.
+    val manifest = runCatching {
+        com.example.data.web.ChromiumManifestAndPipeEngine.harvestGalleryManifestViaWebView(
+            webView = webView,
+            pageUrl = liveUrl
         )
+    }.getOrNull()
+    if (manifest != null) {
+        manifest.discoveredPairs.forEach { (low, hi) ->
+            com.example.data.web.OriginalQualityOracle.recordVerifiedPair(low, hi)
+        }
+        if (manifest.verifiedByPageNum.isNotEmpty()) {
+            val pageNumRe = Regex("""/(\d+)t?\.(?:jpe?g|png|webp|avif|gif)(?:[?#]|$)|/(\d+)/?$""", RegexOption.IGNORE_CASE)
+            val upgradedIds = hashSetOf<String>()
+            workingDraft = workingDraft.copy(
+                images = workingDraft.images.map { img ->
+                    val probeTarget = img.viewerPageUrl?.takeIf { it.isNotBlank() } ?: img.highResUrl ?: img.url
+                    val m = pageNumRe.find(probeTarget)
+                    val pNum = (m?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                        ?: m?.groupValues?.getOrNull(2)?.takeIf { it.isNotBlank() })?.toIntOrNull()
+                    val exactUrl = pNum?.let { manifest.verifiedByPageNum[it] } ?: return@map img
+                    upgradedIds.add(img.id)
+                    if (img.url.isNotBlank() && !img.url.equals(exactUrl, ignoreCase = true)) {
+                        com.example.data.web.OriginalQualityOracle.recordVerifiedPair(img.url, exactUrl)
+                    }
+                    img.copy(
+                        url = exactUrl,
+                        highResUrl = exactUrl,
+                        candidateUrls = (listOf(exactUrl) + img.candidateUrls).distinct(),
+                        isLowQuality = false,
+                        qualityReason = "Resolución original verificada"
+                    )
+                }
+            )
+            if (upgradedIds.isNotEmpty()) {
+                verifiedByProbeIds = verifiedByProbeIds + upgradedIds
+            }
+        }
+    }
+
+    val remainingProbeItems = directProbeItems.filter { it.first !in verifiedByProbeIds }
+    if (remainingProbeItems.isNotEmpty()) {
+        val probeTotal = remainingProbeItems.size
+        onProgress(0, probeTotal)
+        // NEW Phase 0A: Parallel Promise.any() HTTP/2 racing inside Chromium (real TLS + cf_clearance)
+        val chromiumRacedById = runCatching {
+            com.example.data.web.ChromiumManifestAndPipeEngine.raceOriginalCandidatesViaWebView(
+                webView = webView,
+                items = remainingProbeItems,
+                concurrency = 20,
+                onProgress = { done, total ->
+                    onProgress(done.coerceAtMost(total), total.coerceAtLeast(probeTotal))
+                }
+            )
+        }.getOrDefault(emptyMap())
+        if (chromiumRacedById.isNotEmpty()) {
+            verifiedByProbeIds = verifiedByProbeIds + chromiumRacedById.keys
+            workingDraft = workingDraft.copy(
+                images = workingDraft.images.map { img ->
+                    val verifiedUrl = chromiumRacedById[img.id] ?: return@map img
+                    if (img.url.isNotBlank() && !img.url.equals(verifiedUrl, ignoreCase = true)) {
+                        com.example.data.web.OriginalQualityOracle.recordVerifiedPair(img.url, verifiedUrl)
+                    }
+                    img.copy(
+                        url = verifiedUrl,
+                        highResUrl = verifiedUrl,
+                        candidateUrls = (listOf(verifiedUrl) + img.candidateUrls).distinct(),
+                        viewerPageUrl = img.viewerPageUrl,
+                        isLowQuality = false,
+                        qualityReason = "Resolución original verificada"
+                    )
+                }
+            )
+        }
+
+        // Phase 0B: OkHttp HEAD/Range companion only for leftovers Chromium didn't confirm (e.g. CORS-strict CDN)
+        val okHttpLeftovers = remainingProbeItems.filter { it.first !in verifiedByProbeIds }
+        val probedById = if (okHttpLeftovers.isNotEmpty()) {
+            WebMangaCreator.probeDirectHighResCandidatesFast(
+                context = appContext,
+                items = okHttpLeftovers,
+                pageReferer = liveUrl,
+                userAgent = workingDraft.userAgent,
+                cookies = workingDraft.cookies,
+                onProgress = { done, total ->
+                    val base = chromiumRacedById.size
+                    onProgress((base + done).coerceAtMost(probeTotal), maxOf(probeTotal, base + total))
+                }
+            )
+        } else emptyMap()
         if (probedById.isNotEmpty()) {
-            verifiedByProbeIds = probedById.keys
+            verifiedByProbeIds = verifiedByProbeIds + probedById.keys
             workingDraft = workingDraft.copy(
                 images = workingDraft.images.map { img ->
                     val verifiedUrl = probedById[img.id] ?: return@map img
