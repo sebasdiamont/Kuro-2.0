@@ -1277,6 +1277,11 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         activeCalls.remove(targetId)?.cancel()
         AiChatLocalModelEngine.cancelActiveGeneration(targetId)
         activeJobs.remove(targetId)?.cancel()
+        _uiState.update { current ->
+            current.copy(
+                streamingByConversation = current.streamingByConversation - targetId
+            )
+        }
     }
 
     private fun launchAssistantGeneration(
@@ -1309,13 +1314,14 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         val proxyPassword = vault.getProxyPassword()
 
         val job = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    streamingByConversation = it.streamingByConversation + (convId to AiChatStreamingState(convId)),
-                    lastPromptInspection = inspection,
-                    errorMessage = null
-                )
-            }
+            try {
+                _uiState.update {
+                    it.copy(
+                        streamingByConversation = it.streamingByConversation + (convId to AiChatStreamingState(convId)),
+                        lastPromptInspection = inspection,
+                        errorMessage = null
+                    )
+                }
 
             val result: AiChatCompletionResult = try {
                 if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
@@ -1490,6 +1496,12 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                     }
+                }
+            } finally {
+                activeCalls.remove(convId)
+                activeJobs.remove(convId)
+                _uiState.update { current ->
+                    current.copy(streamingByConversation = current.streamingByConversation - convId)
                 }
             }
         }

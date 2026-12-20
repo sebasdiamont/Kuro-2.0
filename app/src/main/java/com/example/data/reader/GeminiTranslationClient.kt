@@ -423,6 +423,7 @@ object GeminiTranslationClient {
         }
 
         val out = LinkedHashMap<String, String>()
+        val expectedList = expectedIds.toList()
 
         val rootObj = runCatching { JSONObject(cleaned) }.getOrNull()
         if (rootObj != null) {
@@ -431,24 +432,55 @@ object GeminiTranslationClient {
                 ?: rootObj.optJSONArray("segments")
             if (arr != null) {
                 extractFromJsonArray(arr, expectedIds, out)
-                if (out.isNotEmpty()) return out
             }
             // Fallback: map { "id": "translated" } directly
             val keys = rootObj.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
-                if (key in expectedIds) {
+                if (key in expectedIds || key.startsWith("p") || key.startsWith("b")) {
                     val value = rootObj.optString(key, "").trim()
                     if (value.isNotEmpty()) out[key] = value
                 }
             }
-            if (out.isNotEmpty()) return out
         }
 
         val rootArr = runCatching { JSONArray(cleaned) }.getOrNull()
         if (rootArr != null) {
             extractFromJsonArray(rootArr, expectedIds, out)
         }
+
+        // Positional fallback: if any expectedIds are still missing, map them sequentially by index
+        if (out.size < expectedIds.size && expectedList.isNotEmpty()) {
+            val allStrings = mutableListOf<String>()
+            if (rootArr != null) {
+                for (i in 0 until rootArr.length()) {
+                    val item = rootArr.opt(i)
+                    if (item is String && item.isNotBlank()) allStrings.add(item.trim())
+                    else if (item is JSONObject) {
+                        val txt = item.optString("translatedText")
+                            .ifBlank { item.optString("text") }
+                            .ifBlank { item.optString("translation") }
+                            .trim()
+                        if (txt.isNotBlank()) allStrings.add(txt)
+                    }
+                }
+            } else if (rootObj != null) {
+                val arr = rootObj.optJSONArray("translations") ?: rootObj.optJSONArray("items") ?: rootObj.optJSONArray("segments")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i)
+                        val txt = item?.optString("translatedText")?.ifBlank { item.optString("text") }?.trim().orEmpty()
+                        if (txt.isNotBlank()) allStrings.add(txt)
+                    }
+                }
+            }
+            expectedList.forEachIndexed { idx, id ->
+                if (out[id].isNullOrBlank() && idx < allStrings.size) {
+                    out[id] = allStrings[idx]
+                }
+            }
+        }
+
         return out
     }
 
