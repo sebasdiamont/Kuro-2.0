@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -304,7 +305,7 @@ object AiChatGgufEngine {
         timeoutMs: Long,
         timeoutMessage: String,
         onAbandoned: ((T) -> Unit)? = null,
-        block: () -> T
+        block: suspend () -> T
     ): T {
         if (!nativeCallInFlight.compareAndSet(false, true)) {
             throw IllegalStateException("El motor local sigue ocupado con la solicitud anterior.")
@@ -315,8 +316,8 @@ object AiChatGgufEngine {
             suspendCancellableCoroutine<Result<T>> { cont ->
                 nativeExecutor.execute {
                     val outcome = try {
-                        val value = block()
-                        if (abandoned.get() && onAbandoned != null) {
+                        val value = runBlocking { block() }
+                        if ((abandoned.get() || !cont.isActive) && onAbandoned != null) {
                             runCatching { onAbandoned(value) }
                         }
                         Result.success(value)
