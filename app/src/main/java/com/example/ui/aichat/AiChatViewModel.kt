@@ -263,16 +263,19 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         var updatedConfig = config
         if (activeChar != null) {
             val savedConvId = config.activeConversationByCharacter[activeChar.id]
-            activeConv = savedConvId?.let { store.loadConversation(it) }
+            val existingConv = savedConvId?.let { store.loadConversation(it) }
                 ?: summaries.firstOrNull { it.characterId == activeChar.id }?.let { store.loadConversation(it.id) }
-            if (activeConv == null) {
+            val resolvedConv = if (existingConv == null) {
                 val created = buildNewConversation(activeChar, config.resolveEffectiveUserName(null))
                 summaries = store.saveConversation(created)
-                activeConv = created
+                created
+            } else {
+                existingConv
             }
+            activeConv = resolvedConv
             updatedConfig = config.copy(
                 activeCharacterId = activeChar.id,
-                activeConversationByCharacter = config.activeConversationByCharacter + (activeChar.id to activeConv.id)
+                activeConversationByCharacter = config.activeConversationByCharacter + (activeChar.id to resolvedConv.id)
             )
             if (updatedConfig != rawConfig) {
                 store.saveConfig(updatedConfig)
@@ -348,15 +351,18 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val savedConvId = state.globalConfig.activeConversationByCharacter[characterId]
             var summaries = state.conversationSummaries
-            var conv = savedConvId?.let { store.loadConversation(it) }
+            val loadedConv = savedConvId?.let { store.loadConversation(it) }
                 ?: summaries.firstOrNull { it.characterId == characterId }?.let { store.loadConversation(it.id) }
-            if (conv == null) {
-                conv = buildNewConversation(target, state.globalConfig.userDisplayName)
-                summaries = store.saveConversation(conv)
+            val resolvedConv = if (loadedConv == null) {
+                val created = buildNewConversation(target, state.globalConfig.userDisplayName)
+                summaries = store.saveConversation(created)
+                created
+            } else {
+                loadedConv
             }
             val newConfig = state.globalConfig.copy(
                 activeCharacterId = characterId,
-                activeConversationByCharacter = state.globalConfig.activeConversationByCharacter + (characterId to conv.id)
+                activeConversationByCharacter = state.globalConfig.activeConversationByCharacter + (characterId to resolvedConv.id)
             )
             store.saveConfig(newConfig)
             _uiState.update {
@@ -364,7 +370,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                     globalConfig = newConfig,
                     activeCharacterId = characterId,
                     conversationSummaries = summaries,
-                    activeConversation = conv,
+                    activeConversation = resolvedConv,
                     errorMessage = null
                 )
             }
@@ -495,16 +501,20 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             var nextConv: AiChatConversation? = if (state.activeCharacterId == characterId) null else state.activeConversation
             if (state.activeCharacterId == characterId && nextChar != null) {
                 val savedId = state.globalConfig.activeConversationByCharacter[nextChar.id]
-                nextConv = savedId?.let { store.loadConversation(it) }
+                val existingNext = savedId?.let { store.loadConversation(it) }
                     ?: summaries.firstOrNull { it.characterId == nextChar.id }?.let { store.loadConversation(it.id) }
-                if (nextConv == null) {
-                    nextConv = buildNewConversation(nextChar, state.globalConfig.userDisplayName)
-                    summaries = store.saveConversation(nextConv)
+                nextConv = if (existingNext == null) {
+                    val created = buildNewConversation(nextChar, state.globalConfig.userDisplayName)
+                    summaries = store.saveConversation(created)
+                    created
+                } else {
+                    existingNext
                 }
             }
 
+            val finalNextConv = nextConv
             val updatedMap = state.globalConfig.activeConversationByCharacter - characterId +
-                (if (nextChar != null && nextConv != null) mapOf(nextChar.id to nextConv.id) else emptyMap())
+                (if (nextChar != null && finalNextConv != null) mapOf(nextChar.id to finalNextConv.id) else emptyMap())
             val newConfig = state.globalConfig.copy(
                 activeCharacterId = nextChar?.id,
                 activeConversationByCharacter = updatedMap
@@ -819,9 +829,10 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                     summaries = store.saveConversation(created)
                     created
                 }
+                val currentActiveConv = activeConv
                 if (charId != null) {
-                    val updatedMap = if (activeConv != null) {
-                        newConfig.activeConversationByCharacter + (charId to activeConv.id)
+                    val updatedMap = if (currentActiveConv != null) {
+                        newConfig.activeConversationByCharacter + (charId to currentActiveConv.id)
                     } else {
                         newConfig.activeConversationByCharacter - charId
                     }
@@ -852,9 +863,10 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             var activeConv: AiChatConversation? = null
             var newConfig = state.globalConfig.copy(activeConversationByCharacter = emptyMap())
             if (activeChar != null) {
-                activeConv = buildNewConversation(activeChar, state.globalConfig.userDisplayName)
-                summaries = store.saveConversation(activeConv)
-                newConfig = newConfig.copy(activeConversationByCharacter = mapOf(activeChar.id to activeConv.id))
+                val created = buildNewConversation(activeChar, state.globalConfig.userDisplayName)
+                summaries = store.saveConversation(created)
+                activeConv = created
+                newConfig = newConfig.copy(activeConversationByCharacter = mapOf(activeChar.id to created.id))
             }
             store.saveConfig(newConfig)
             _uiState.update {
@@ -1454,16 +1466,17 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 }
-            } finally {
-                activeCalls.remove(convId)
-                activeJobs.remove(convId)
-                _uiState.update { current ->
-                    current.copy(streamingByConversation = current.streamingByConversation - convId)
-                }
+            }
+        } finally {
+            activeCalls.remove(convId)
+            activeJobs.remove(convId)
+            _uiState.update { current ->
+                current.copy(streamingByConversation = current.streamingByConversation - convId)
             }
         }
-        activeJobs[convId] = job
     }
+    activeJobs[convId] = job
+}
 
     // -------------------------------------------------------------------------
     // Memory (strictly isolated per conversation, never alters history)

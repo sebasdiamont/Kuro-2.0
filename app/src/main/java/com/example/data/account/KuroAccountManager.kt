@@ -113,7 +113,13 @@ data class AccountTransparencySummary(
     val bookmarksCount: Int = 0,
     val webBookmarksCount: Int = 0,
     val snapshotSizeBytes: Long = 0L
-)
+) {
+    val activeEmail: String?
+        get() = email.ifBlank { null }
+
+    val activeDisplayName: String
+        get() = displayName
+}
 
 data class AccountSyncOutcome(
     val messageEs: String,
