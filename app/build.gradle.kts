@@ -16,8 +16,9 @@ android {
         versionCode = 1
         versionName = "3.0"
         val otpEndpointProp = (project.findProperty("KURO_EMAIL_OTP_ENDPOINT") as? String)
-            ?: System.getenv("KURO_EMAIL_OTP_ENDPOINT")
-            ?: ""
+            ?.takeIf { it.isNotBlank() }
+            ?: System.getenv("KURO_EMAIL_OTP_ENDPOINT")?.takeIf { it.isNotBlank() }
+            ?: "https://dry-darkness-a2de.sebasdiamont.workers.dev"
         val escapedOtpEndpoint = otpEndpointProp.trim().replace("\\", "\\\\").replace("\"", "\\\"")
         buildConfigField("String", "KURO_EMAIL_OTP_ENDPOINT", "\"$escapedOtpEndpoint\"")
         ndk {
