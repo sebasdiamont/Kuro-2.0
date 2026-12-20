@@ -87,6 +87,7 @@ data class KuroStrings(
     val markCompleted: String = if (isEnglish) "Mark as completed" else "Marcar como leído",
     val addToCollection: String = if (isEnglish) "Add to collection" else "Añadir a colección",
     val removeFromLibrary: String = if (isEnglish) "Remove from library" else "Eliminar de la biblioteca",
+    val isKuroEnglish: Boolean = isEnglish,
     val continueReading: String,
     val featuredReading: String,
     val viewLibrary: String,

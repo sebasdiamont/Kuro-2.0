@@ -218,6 +218,7 @@ import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.KuroStrings
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.isKuroEnglish
 import com.example.ui.theme.localizedLabel
 import com.example.ui.theme.t
 import kotlinx.coroutines.CoroutineScope
