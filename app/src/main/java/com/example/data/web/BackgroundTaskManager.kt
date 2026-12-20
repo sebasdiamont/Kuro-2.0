@@ -2201,18 +2201,19 @@ class BackgroundTaskManager(
         val totalChapters = preSuppliedChapters?.size ?: task.links.size.coerceAtLeast(1)
         val resourceProfile = AdaptiveResourceManager.recommendProfile(context, activeCount)
         val scanConc = when {
-            preSuppliedChapters != null && totalChapters > 1 -> totalChapters.coerceAtMost(8)
+            preSuppliedChapters != null && totalChapters > 1 -> totalChapters.coerceAtMost(12)
             totalChapters > 1 -> AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount)
-                .coerceIn(8, 12)
+                .coerceIn(10, 16)
                 .coerceAtMost(totalChapters)
             else -> 1
         }
         val maxDlConc = when {
-            resourceProfile.isLowRamDevice -> 20
-            totalChapters >= 30 -> 40
-            else -> 48
+            resourceProfile.isLowRamDevice -> 24
+            totalChapters >= 30 -> 56
+            else -> 64
         }
-        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(12, maxDlConc)
+        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(16, maxDlConc)
+        val webViewFallbackSem = Semaphore(4)
         val liveStepDetail = AtomicReference<String?>(null)
         val chapterStatesMap = ConcurrentHashMap<Int, ChapterTaskState>()
         val chapterSpeedTrackers = ConcurrentHashMap<Int, Pair<Long, Long>>()
@@ -2547,6 +2548,7 @@ class BackgroundTaskManager(
         val isCheckpointFlushRunning = AtomicBoolean(false)
         val lastLibrarySyncMono = AtomicLong(0L)
         val hasSyncedLibraryOnce = AtomicBoolean(false)
+        val isLibrarySyncRunning = AtomicBoolean(false)
 
         fun maybeFlushCheckpointAsync() {
             val nowMono = SystemClock.elapsedRealtime()
@@ -2616,16 +2618,22 @@ class BackgroundTaskManager(
                 val prevSync = lastLibrarySyncMono.get()
                 val shouldSyncLibrary = hasSyncedLibraryOnce.compareAndSet(false, true) ||
                     (nowMono - prevSync >= minSyncIntervalMs && lastLibrarySyncMono.compareAndSet(prevSync, nowMono))
-                if (shouldSyncLibrary) {
+                if (shouldSyncLibrary && isLibrarySyncRunning.compareAndSet(false, true)) {
                     lastLibrarySyncMono.set(nowMono)
-                    syncProgressiveMangaToLibrary()
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            syncProgressiveMangaToLibrary()
+                        } finally {
+                            isLibrarySyncRunning.set(false)
+                        }
+                    }
                 }
             }
             flushTaskChapterProgress(forcePersist = isTerminalInterrupt)
         }
 
         val scanChannel = Channel<Int>(Channel.UNLIMITED)
-        val pageChannel = Channel<QueuedPageTask>(capacity = 2048)
+        val pageChannel = Channel<QueuedPageTask>(capacity = 4096)
         val dlStartMono = SystemClock.elapsedRealtime()
 
         fun maybeCloseChannels(watcher: Job? = null) {
@@ -3029,14 +3037,21 @@ class BackgroundTaskManager(
                                             isTokenActive(taskId)
                                         ) {
                                             val viewerUrl = item.image.viewerPageUrl.trim()
-                                            val resolvedViewer = runCatching {
-                                                WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
-                                                    context = context,
-                                                    viewerUrl = viewerUrl,
-                                                    pageReferer = item.referer,
-                                                    adGuardEnabled = adGuardEnabled
-                                                )
-                                            }.getOrNull()
+                                            val resolvedViewer = webViewFallbackSem.withPermit {
+                                                if (isChapterPausedOrCancelled(item.chapterIdx) || !isTokenActive(taskId)) {
+                                                    null
+                                                } else {
+                                                    runCatching {
+                                                        WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
+                                                            context = context,
+                                                            viewerUrl = viewerUrl,
+                                                            pageReferer = item.referer,
+                                                            adGuardEnabled = adGuardEnabled,
+                                                            timeoutMs = 22_000L
+                                                        )
+                                                    }.getOrNull()
+                                                }
+                                            }
                                             if (resolvedViewer != null && resolvedViewer.imageUrl.isNotBlank()) {
                                                 val upgradedImg = item.image.copy(
                                                     url = resolvedViewer.imageUrl,
@@ -3070,14 +3085,20 @@ class BackgroundTaskManager(
                                                         .filter { !it.startsWith("data:", ignoreCase = true) }
                                                         .take(3)
                                                     val fetched = if (viewerCands.isNotEmpty()) {
-                                                        runCatching {
-                                                            WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
-                                                                context = context,
-                                                                candidateUrls = viewerCands,
-                                                                pageReferer = item.referer.trim().ifBlank { viewerUrl },
-                                                                adGuardEnabled = adGuardEnabled
-                                                            )
-                                                        }.getOrNull()
+                                                        webViewFallbackSem.withPermit {
+                                                            if (isChapterPausedOrCancelled(item.chapterIdx) || !isTokenActive(taskId)) {
+                                                                null
+                                                            } else {
+                                                                runCatching {
+                                                                    WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
+                                                                        context = context,
+                                                                        candidateUrls = viewerCands,
+                                                                        pageReferer = item.referer.trim().ifBlank { viewerUrl },
+                                                                        adGuardEnabled = adGuardEnabled
+                                                                    )
+                                                                }.getOrNull()
+                                                            }
+                                                        }
                                                     } else null
                                                     if (fetched != null) {
                                                         val saved = runCatching {
@@ -3157,14 +3178,20 @@ class BackgroundTaskManager(
                                                 item.image.viewerPageUrl?.trim().orEmpty()
                                             }
                                             val fetched = if (fallbackCandidates.isNotEmpty()) {
-                                                runCatching {
-                                                    WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
-                                                        context = context,
-                                                        candidateUrls = fallbackCandidates,
-                                                        pageReferer = webViewReferer,
-                                                        adGuardEnabled = adGuardEnabled
-                                                    )
-                                                }.getOrNull()
+                                                webViewFallbackSem.withPermit {
+                                                    if (isChapterPausedOrCancelled(item.chapterIdx) || !isTokenActive(taskId)) {
+                                                        null
+                                                    } else {
+                                                        runCatching {
+                                                            WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
+                                                                context = context,
+                                                                candidateUrls = fallbackCandidates,
+                                                                pageReferer = webViewReferer,
+                                                                adGuardEnabled = adGuardEnabled
+                                                            )
+                                                        }.getOrNull()
+                                                    }
+                                                }
                                             } else null
                                             if (fetched != null) {
                                                 val saved = runCatching {

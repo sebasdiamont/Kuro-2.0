@@ -86,16 +86,21 @@ object WebMangaCreator {
         maxRequestsPerHost = 512
     }
 
+    private val http1Dispatcher = Dispatcher().apply {
+        maxRequests = 256
+        maxRequestsPerHost = 64
+    }
+
     private val httpClient: OkHttpClient by lazy {
         HighSpeedDownloadEngine.configureUnlimitedNetworking()
         OkHttpClient.Builder()
             .dispatcher(httpDispatcher)
             .connectionPool(ConnectionPool(256, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .callTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(18, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -104,12 +109,13 @@ object WebMangaCreator {
 
     private val http1Client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dispatcher(http1Dispatcher)
             .protocols(listOf(Protocol.HTTP_1_1))
-            .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .callTimeout(25, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(128, 5, TimeUnit.MINUTES))
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(18, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -160,7 +166,7 @@ object WebMangaCreator {
 
     private fun hostStateFor(hostKey: String): HostTrafficState =
         hostTrafficStates.computeIfAbsent(hostKey) {
-            HostTrafficState(initialLimit = 20)
+            HostTrafficState(initialLimit = if (isCloudflareSensitiveGalleryHost(hostKey)) 16 else 32)
         }
 
     private fun recordHostOutcome(
@@ -174,7 +180,7 @@ object WebMangaCreator {
         val hostKey = extractHostKey(urlStr)
         if (hostKey.isBlank()) return
         val state = hostStateFor(hostKey)
-        val maxCap = if (isCloudflareSensitiveGalleryHost(hostKey)) 16 else 36
+        val maxCap = if (isCloudflareSensitiveGalleryHost(hostKey)) 20 else 64
         val nowMono = System.nanoTime() / 1_000_000L
         synchronized(state.lock) {
             when {
@@ -183,8 +189,8 @@ object WebMangaCreator {
                     state.consecutiveTransient = 0
                     state.consecutiveOk++
                     // AIMD additive increase: ramp healthy CDNs smoothly (capped lower on Cloudflare-sensitive galleries)
-                    if (state.consecutiveOk >= 6 && state.maxPermits < maxCap) {
-                        state.maxPermits = (state.maxPermits + 4).coerceAtMost(maxCap)
+                    if (state.consecutiveOk >= 4 && state.maxPermits < maxCap) {
+                        state.maxPermits = (state.maxPermits + 6).coerceAtMost(maxCap)
                         state.consecutiveOk = 0
                     }
                     state.lock.notifyAll()
@@ -193,10 +199,10 @@ object WebMangaCreator {
                     state.everRateLimited = true
                     state.consecutiveOk = 0
                     state.consecutiveTransient++
-                    state.maxPermits = (state.maxPermits / 2).coerceAtLeast(2)
-                    val baseWait = if (retryAfterMs > 0L) retryAfterMs else 1_200L
-                    val jitter = java.util.concurrent.ThreadLocalRandom.current().nextLong(150L, 650L)
-                    val cooldown = (baseWait + jitter).coerceIn(500L, 8_000L)
+                    state.maxPermits = (state.maxPermits / 2).coerceAtLeast(3)
+                    val baseWait = if (retryAfterMs > 0L) retryAfterMs else 900L
+                    val jitter = java.util.concurrent.ThreadLocalRandom.current().nextLong(120L, 450L)
+                    val cooldown = (baseWait + jitter).coerceIn(400L, 6_000L)
                     val targetUntil = nowMono + cooldown
                     if (targetUntil > state.cooldownUntilMonoMs) {
                         state.cooldownUntilMonoMs = targetUntil
@@ -206,10 +212,10 @@ object WebMangaCreator {
                 statusCode == 403 -> {
                     state.consecutiveOk = 0
                     state.consecutive403++
-                    if (state.consecutive403 >= 3) {
+                    if (state.consecutive403 >= 5) {
                         state.everRateLimited = true
-                        state.maxPermits = (state.maxPermits / 2).coerceAtLeast(3)
-                        val targetUntil = nowMono + java.util.concurrent.ThreadLocalRandom.current().nextLong(450L, 1_100L)
+                        state.maxPermits = (state.maxPermits / 2).coerceAtLeast(4)
+                        val targetUntil = nowMono + java.util.concurrent.ThreadLocalRandom.current().nextLong(350L, 850L)
                         if (targetUntil > state.cooldownUntilMonoMs) {
                             state.cooldownUntilMonoMs = targetUntil
                         }
@@ -1195,7 +1201,8 @@ object WebMangaCreator {
                                                         viewerUrl = viewerUrl,
                                                         pageReferer = chapterReferer,
                                                         adGuardEnabled = true,
-                                                        skipHttpBatch = true
+                                                        skipHttpBatch = true,
+                                                        timeoutMs = 22_000L
                                                     )
                                                 }.getOrNull()
                                             }
@@ -1716,7 +1723,7 @@ object WebMangaCreator {
                 if (pass2Slots.isNotEmpty()) {
                     val sampleUrls = pass2Slots.mapNotNull { it.img.highResUrl ?: it.img.url }
                     val isCfGalleryBatch = sampleUrls.any { isCloudflareSensitiveGalleryHost(extractHostKey(it)) }
-                    val settleMs = if (wasAnyHostRateLimited(sampleUrls)) 900L else 100L
+                    val settleMs = if (wasAnyHostRateLimited(sampleUrls)) 500L else 50L
                     resetHostTrafficBurstFlags(sampleUrls)
                     runCatching { android.webkit.CookieManager.getInstance()?.flush() }
                     sampleUrls.forEach { invalidateHostCookies(it) }
@@ -1725,7 +1732,7 @@ object WebMangaCreator {
                     onProgress(initialSaved, totalToDownload)
 
                     val pass2Calls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
-                    val pass2Sem = Semaphore(if (isCfGalleryBatch) 3 else 4)
+                    val pass2Sem = Semaphore(if (isCfGalleryBatch) 6 else 10)
                     val urlConn403Count = AtomicInteger(0)
                     coroutineScope {
                         val rescueJob = coroutineContext[Job]
@@ -1761,7 +1768,7 @@ object WebMangaCreator {
                                                 isCancelledOrPaused = isRescueCancelled,
                                                 activeCalls = pass2Calls,
                                                 forceCheckAllCandidates = true,
-                                                maxRetriesOverride = 3,
+                                                maxRetriesOverride = 2,
                                                 preferHttp1 = true
                                             )
                                             val payload = out.payload
@@ -1858,7 +1865,8 @@ object WebMangaCreator {
                                                         viewerUrl = vUrl,
                                                         pageReferer = chapterReferer,
                                                         adGuardEnabled = true,
-                                                        skipHttpBatch = false
+                                                        skipHttpBatch = false,
+                                                        timeoutMs = 25_000L
                                                     )
                                                 }.getOrNull()
                                                 if (resolved != null && resolved.imageUrl.isNotBlank()) {
@@ -2136,7 +2144,8 @@ object WebMangaCreator {
                                                         viewerUrl = vUrl,
                                                         pageReferer = chapterReferer,
                                                         adGuardEnabled = true,
-                                                        skipHttpBatch = false
+                                                        skipHttpBatch = false,
+                                                        timeoutMs = 25_000L
                                                     )
                                                 }.getOrNull()
                                                 if (hiddenRes != null && hiddenRes.imageUrl.isNotBlank()) {
@@ -3775,9 +3784,9 @@ object WebMangaCreator {
             val spec = candidatesToTest[i]
             if (spec.url in cacheEvaluatedUrls) continue
             val retriesForSpec = maxRetriesOverride ?: when {
-                bestPayload != null && !bestPayload!!.isThumbnailWarning -> 0
+                bestPayload != null -> 0
                 spec.isSpeculativeDerived -> 0
-                else -> 2
+                else -> 1
             }
             val isFullQualityHit = try {
                 testCandidateSpec(spec, maxRetries = retriesForSpec)
@@ -5152,18 +5161,14 @@ object WebMangaCreator {
 
             var redirectedNextUrl: String? = null
             var updatedCookies = effectiveCookies
+            var receivedSetCookies: List<String> = emptyList()
             val fetched: Triple<ByteArray, String, String>? = withHostConcurrencyPermit(currentUrl, isCancelledOrPaused) {
                 try {
                     executeCallInterruptibly(clientToUse, reqBuilder.build(), isCancelledOrPaused, activeCalls).use { resp ->
                         val code = resp.code
                         val setCookies = resp.headers("Set-Cookie")
                         if (setCookies.isNotEmpty()) {
-                            updatedCookies = mergeCookies(updatedCookies, setCookies)
-                            runCatching {
-                                val cm = android.webkit.CookieManager.getInstance()
-                                setCookies.forEach { hdr -> cm?.setCookie(currentUrl, hdr) }
-                            }
-                            invalidateHostCookies(currentUrl)
+                            receivedSetCookies = setCookies
                         }
                         if (code in 300..399) {
                             val loc = resp.header("Location")
@@ -5219,6 +5224,14 @@ object WebMangaCreator {
                     }
                     throw ioe
                 }
+            }
+            if (receivedSetCookies.isNotEmpty()) {
+                updatedCookies = mergeCookies(updatedCookies, receivedSetCookies)
+                runCatching {
+                    val cm = android.webkit.CookieManager.getInstance()
+                    receivedSetCookies.forEach { hdr -> cm?.setCookie(currentUrl, hdr) }
+                }
+                invalidateHostCookies(currentUrl)
             }
             effectiveCookies = updatedCookies
             if (fetched != null) return fetched

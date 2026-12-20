@@ -10,12 +10,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
 
 data class AiChatLocalMetrics(
     val tokensPerSecond: Double = 0.0,
@@ -33,7 +38,8 @@ data class AiChatLocalMetrics(
  *
  * Includes pre-flight GGUF integrity verification, expected catalog size checking,
  * RAM headroom protection (auto-stepping context down before failing gracefully
- * instead of triggering Android LMK instant app kill), and a native-crash sentinel
+ * instead of triggering Android LMK instant app kill), cancellable timeouts so slow
+ * or stuck native calls never freeze the chat forever, and a native-crash sentinel
  * file so even hard SIGSEGV/SIGABRT/LMK kills are diagnosed clearly on next launch.
  */
 object AiChatGgufEngine {
@@ -41,9 +47,16 @@ object AiChatGgufEngine {
     private const val CRASH_SENTINEL_NAME = "ai_chat_gguf_loading.flag"
     private const val MIN_VALID_GGUF_BYTES = 1024L * 1024L
     private const val RAM_HEADROOM_BYTES = 320L * 1024L * 1024L
+    private const val LOAD_TIMEOUT_MS = 90_000L
+    private const val COMPLETE_TIMEOUT_MS = 150_000L
 
     private val mutex = Mutex()
     private val cancelRequested = AtomicBoolean(false)
+    private val nativeCallInFlight = AtomicBoolean(false)
+    private val pendingReleaseAfterNative = AtomicBoolean(false)
+    private val nativeExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "KuroGgufNative").apply { isDaemon = true }
+    }
 
     @Volatile
     private var loadedModelId: String? = null
@@ -103,6 +116,12 @@ object AiChatGgufEngine {
     ): AiChatCompletionResult = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
 
+        if (nativeCallInFlight.get()) {
+            return@withContext AiChatCompletionResult.Failure(
+                "El motor local aún está cerrando la operación anterior. Espera unos segundos e inténtalo de nuevo."
+            )
+        }
+
         // 1. Strict file & GGUF header validation before invoking native C++ loader
         if (!modelFile.isFile || modelFile.length() < MIN_VALID_GGUF_BYTES) {
             return@withContext AiChatCompletionResult.Failure(
@@ -160,9 +179,17 @@ object AiChatGgufEngine {
         }
 
         val threads = resolveThreads(model)
-        val safePrompt = userPrompt.trim().ifEmpty { "Continúa la conversación de forma natural." }
-        val safeSystem = systemPrompt.trim().ifEmpty { "Eres un asistente útil. Responde de forma clara y natural." }
-        val safeMaxTokens = maxOutputTokens.coerceIn(32, (effectiveContextTokens / 2).coerceIn(32, 2048))
+        val rawSystem = systemPrompt.trim().ifEmpty { "Eres un asistente útil. Responde de forma clara y natural." }
+        val safeMaxTokens = maxOutputTokens.coerceIn(32, (effectiveContextTokens / 2).coerceIn(32, 1024))
+        // Clamp prompt to the EFFECTIVE context window (which may have been stepped down for RAM safety)
+        val inputBudgetTokens = (effectiveContextTokens - safeMaxTokens - 48).coerceAtLeast(128)
+        val safeSystem = trimToApproxTokens(rawSystem, (inputBudgetTokens / 2).coerceAtLeast(64))
+        val sysTokens = AiChatLocalModelValidator.estimateTokens(safeSystem)
+        val userBudgetTokens = (inputBudgetTokens - sysTokens).coerceAtLeast(64)
+        val safePrompt = trimTailToApproxTokens(
+            userPrompt.trim().ifEmpty { "Continúa la conversación de forma natural." },
+            userBudgetTokens
+        )
 
         activeConversationId = conversationId
         cancelRequested.set(false)
@@ -273,6 +300,57 @@ object AiChatGgufEngine {
         }
     }
 
+    private suspend fun <T> runNativeWithTimeout(
+        timeoutMs: Long,
+        timeoutMessage: String,
+        onAbandoned: ((T) -> Unit)? = null,
+        block: () -> T
+    ): T {
+        if (!nativeCallInFlight.compareAndSet(false, true)) {
+            throw IllegalStateException("El motor local sigue ocupado con la solicitud anterior.")
+        }
+        val abandoned = AtomicBoolean(false)
+        val resultRef = AtomicReference<Result<T>?>(null)
+        val completed = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Result<T>> { cont ->
+                nativeExecutor.execute {
+                    val outcome = try {
+                        val value = block()
+                        if (abandoned.get() && onAbandoned != null) {
+                            runCatching { onAbandoned(value) }
+                        }
+                        Result.success(value)
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    } finally {
+                        nativeCallInFlight.set(false)
+                        if (pendingReleaseAfterNative.getAndSet(false)) {
+                            runCatching { releaseAction?.invoke() }
+                            completeAction = null
+                            releaseAction = null
+                            loadedModelId = null
+                            loadedContextTokens = 0
+                            loadedThreads = 0
+                            _loadedBackendLabel.value = ""
+                        }
+                    }
+                    resultRef.set(outcome)
+                    if (cont.isActive) {
+                        cont.resume(outcome)
+                    }
+                }
+            }
+        }
+        if (completed == null) {
+            abandoned.set(true)
+            if (cancelRequested.get()) {
+                throw CancellationException("Generación local cancelada")
+            }
+            throw IllegalStateException(timeoutMessage)
+        }
+        return completed.getOrThrow()
+    }
+
     private suspend fun ensureLoadedLocked(
         appCtx: Context,
         model: AiChatLocalModel,
@@ -308,26 +386,37 @@ object AiChatGgufEngine {
             }
 
             val loadStart = System.currentTimeMillis()
-            val nativeModel = Llama.loadModel(
-                modelPath = modelFile.absolutePath,
-                config = LlamaConfig(
-                    contextSize = contextTokens,
-                    threads = threads
+            val nativeModel = runNativeWithTimeout(
+                timeoutMs = LOAD_TIMEOUT_MS,
+                timeoutMessage = "Tiempo de espera agotado al cargar «${model.displayName}» (${LOAD_TIMEOUT_MS / 1000}s). Prueba un modelo más ligero o reduce el contexto.",
+                onAbandoned = { lateModel -> runCatching { Llama.releaseModel(lateModel) } }
+            ) {
+                Llama.loadModel(
+                    modelPath = modelFile.absolutePath,
+                    config = LlamaConfig(
+                        contextSize = contextTokens,
+                        threads = threads
+                    )
                 )
-            )
+            }
             // Native load succeeded cleanly -> remove crash sentinel
             runCatching { sentinelFile.delete() }
             val loadElapsed = (System.currentTimeMillis() - loadStart).coerceAtLeast(1L)
 
             val runner: suspend (String, String, Int) -> Pair<String, Double> =
                 { prompt, sysPrompt, maxTok ->
-                    val res = Llama.complete(
-                        model = nativeModel,
-                        prompt = prompt,
-                        systemPrompt = sysPrompt,
-                        maxTokens = maxTok
-                    )
-                    res.text to res.tokensPerSecond.toDouble()
+                    runNativeWithTimeout(
+                        timeoutMs = COMPLETE_TIMEOUT_MS,
+                        timeoutMessage = "El modelo local tardó demasiado (${COMPLETE_TIMEOUT_MS / 1000}s) en responder. Prueba con un mensaje más corto o un modelo más pequeño (1B–2B)."
+                    ) {
+                        val res = Llama.complete(
+                            model = nativeModel,
+                            prompt = prompt,
+                            systemPrompt = sysPrompt,
+                            maxTokens = maxTok
+                        )
+                        res.text to res.tokensPerSecond.toDouble()
+                    }
                 }
             val releaser: () -> Unit = {
                 runCatching { Llama.releaseModel(nativeModel) }
@@ -358,6 +447,11 @@ object AiChatGgufEngine {
     }
 
     private fun closeLocked() {
+        if (nativeCallInFlight.get()) {
+            // Defer native free until the in-flight llama.cpp call unwinds so we never SIGSEGV
+            pendingReleaseAfterNative.set(true)
+            return
+        }
         val releaser = releaseAction
         completeAction = null
         releaseAction = null
@@ -401,6 +495,16 @@ object AiChatGgufEngine {
             if (availRamBytes >= needed) return ctx
         }
         return null
+    }
+
+    private fun trimToApproxTokens(text: String, maxTokens: Int): String {
+        val maxChars = (maxTokens * 3.2).toInt().coerceAtLeast(120)
+        return if (text.length <= maxChars) text else text.take(maxChars)
+    }
+
+    private fun trimTailToApproxTokens(text: String, maxTokens: Int): String {
+        val maxChars = (maxTokens * 3.2).toInt().coerceAtLeast(160)
+        return if (text.length <= maxChars) text else text.takeLast(maxChars)
     }
 
     private fun resolveThreads(model: AiChatLocalModel): Int {

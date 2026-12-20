@@ -5020,7 +5020,8 @@ object WebSeriesCrawler {
         viewerUrl: String,
         pageReferer: String,
         adGuardEnabled: Boolean,
-        skipHttpBatch: Boolean = false
+        skipHttpBatch: Boolean = false,
+        timeoutMs: Long = OFFSCREEN_SCRIPT_TIMEOUT_MS
     ): ResolvedViewerImage? {
         val cleanUrl = viewerUrl.trim()
         if (cleanUrl.isBlank()) return null
@@ -5089,7 +5090,7 @@ object WebSeriesCrawler {
             }
         }
 
-        return withTimeoutOrNull(OFFSCREEN_SCRIPT_TIMEOUT_MS) {
+        return withTimeoutOrNull(timeoutMs.coerceAtLeast(5_000L)) {
             deferred.await()
         }
     }

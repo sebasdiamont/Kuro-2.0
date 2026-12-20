@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import androidx.documentfile.provider.DocumentFile
+import com.example.BuildConfig
 import com.example.data.local.KuroDatabase
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.toDomain
@@ -27,10 +28,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
+import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -98,6 +105,21 @@ data class KuroAccountSnapshot(
     val webBookmarks: List<WebBookmark>? = null
 )
 
+enum class VerificationPurpose(val wireValue: String) {
+    SIGN_UP("signup"),
+    SIGN_IN("signin"),
+    SWITCH("switch")
+}
+
+data class PendingSignInVerification(
+    val purpose: VerificationPurpose,
+    val email: String,
+    val maskedEmail: String,
+    val expiresAtMs: Long,
+    val resendAvailableAtMs: Long,
+    val attemptsRemaining: Int
+)
+
 data class AccountTransparencySummary(
     val isSignedIn: Boolean = false,
     val email: String = "",
@@ -112,7 +134,10 @@ data class AccountTransparencySummary(
     val collectionsCount: Int = 0,
     val bookmarksCount: Int = 0,
     val webBookmarksCount: Int = 0,
-    val snapshotSizeBytes: Long = 0L
+    val snapshotSizeBytes: Long = 0L,
+    val verificationServerUrl: String = "",
+    val verificationServerConfigured: Boolean = false,
+    val pendingSignIn: PendingSignInVerification? = null
 ) {
     val activeEmail: String?
         get() = email.ifBlank { null }
@@ -127,6 +152,15 @@ data class AccountSyncOutcome(
     val restoredProgressCount: Int = 0,
     val syncedToFolder: Boolean = false
 )
+
+sealed class SignInStepResult {
+    data class Verified(val outcome: AccountSyncOutcome) : SignInStepResult()
+    data class VerificationRequired(
+        val verification: PendingSignInVerification,
+        val messageEs: String,
+        val messageEn: String
+    ) : SignInStepResult()
+}
 
 class KuroAccountManager(
     private val context: Context,
@@ -147,8 +181,91 @@ class KuroAccountManager(
         File(accountsDir, "registry.json")
     }
 
+    @Serializable
+    private data class OtpRequestPayload(
+        val email: String,
+        val purpose: String,
+        val language: String
+    )
+
+    @Serializable
+    private data class OtpVerifyPayload(
+        val email: String,
+        val purpose: String,
+        val code: String
+    )
+
+    @Serializable
+    private data class OtpServerResponse(
+        val ok: Boolean = false,
+        val verified: Boolean = false,
+        val expiresInSec: Long? = null,
+        val resendAfterSec: Long? = null,
+        val attemptsRemaining: Int? = null,
+        val error: String? = null
+    )
+
+    private data class InternalOtpChallenge(
+        val purpose: VerificationPurpose,
+        val accountId: String,
+        val email: String,
+        val displayNameOverride: String?,
+        val syncPrefsOverride: AccountSyncPreferences?,
+        val newAccountSaltBase64: String? = null,
+        val newAccountHashBase64: String? = null,
+        val expiresAtMs: Long,
+        val resendAvailableAtMs: Long,
+        val attemptsRemaining: Int
+    )
+
+    private val prefs by lazy {
+        context.getSharedPreferences(OTP_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    private val otpHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    @Volatile
+    private var activeChallenge: InternalOtpChallenge? = null
+
     private val _state = MutableStateFlow(AccountTransparencySummary())
     val state: StateFlow<AccountTransparencySummary> = _state.asStateFlow()
+
+    fun getConfiguredVerificationEndpoint(): String {
+        val saved = prefs.getString(KEY_OTP_ENDPOINT, "").orEmpty().trim()
+        if (saved.isNotEmpty()) return normalizeHttpsEndpoint(saved).orEmpty()
+        val builtIn = BuildConfig.KURO_EMAIL_OTP_ENDPOINT.trim()
+        return if (builtIn.isNotEmpty()) normalizeHttpsEndpoint(builtIn).orEmpty() else ""
+    }
+
+    suspend fun saveVerificationEndpoint(rawUrl: String, isEnglish: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) {
+            prefs.edit().remove(KEY_OTP_ENDPOINT).apply()
+            synchronized(lock) { activeChallenge = null }
+            refreshState()
+            return@withContext Result.success("")
+        }
+        val normalized = normalizeHttpsEndpoint(trimmed)
+            ?: return@withContext Result.failure(
+                IllegalArgumentException(
+                    if (isEnglish) "Enter a valid HTTPS server URL (e.g. https://kuro-otp.yourname.workers.dev)."
+                    else "Ingresa una URL HTTPS válida (por ej. https://kuro-otp.tunombre.workers.dev)."
+                )
+            )
+        prefs.edit().putString(KEY_OTP_ENDPOINT, normalized).apply()
+        synchronized(lock) { activeChallenge = null }
+        refreshState()
+        Result.success(normalized)
+    }
 
     suspend fun refreshState() = withContext(Dispatchers.IO) {
         val reg = readRegistry()
@@ -165,6 +282,17 @@ class KuroAccountManager(
         val bookBmsCount = bookNotesStore.getAllBookmarks().size
         val settings = runCatching { settingsStore.getSettings() }.getOrDefault(AppSettings())
 
+        val pendingSummary = synchronized(lock) {
+            val ch = activeChallenge
+            if (ch != null && System.currentTimeMillis() > ch.expiresAtMs) {
+                activeChallenge = null
+                null
+            } else {
+                ch?.toPublic()
+            }
+        }
+        val endpoint = getConfiguredVerificationEndpoint()
+
         _state.value = AccountTransparencySummary(
             isSignedIn = active != null,
             email = active?.email.orEmpty(),
@@ -179,7 +307,10 @@ class KuroAccountManager(
             collectionsCount = cols.size,
             bookmarksCount = bms.size + bookNotesCount + bookBmsCount,
             webBookmarksCount = settings.webBookmarks.size,
-            snapshotSizeBytes = snapBytes
+            snapshotSizeBytes = snapBytes,
+            verificationServerUrl = endpoint,
+            verificationServerConfigured = endpoint.isNotEmpty(),
+            pendingSignIn = if (active == null) pendingSummary else null
         )
     }
 
@@ -189,14 +320,14 @@ class KuroAccountManager(
         return android.util.Patterns.EMAIL_ADDRESS.matcher(trimmed).matches()
     }
 
-    suspend fun createOrSignInAccount(
+    suspend fun beginCreateOrSignIn(
         emailInput: String,
         passwordInput: String,
         displayNameInput: String,
         createNewIfMissing: Boolean,
         initialPrefs: AccountSyncPreferences? = null,
         isEnglish: Boolean = false
-    ): Result<AccountSyncOutcome> = withContext(Dispatchers.IO) {
+    ): Result<SignInStepResult> = withContext(Dispatchers.IO) {
         val cleanEmail = emailInput.trim().lowercase(Locale.ROOT)
         if (!isValidEmail(cleanEmail)) {
             return@withContext Result.failure(
@@ -213,6 +344,9 @@ class KuroAccountManager(
             )
         }
 
+        val endpoint = requireConfiguredEndpoint(isEnglish)
+            .getOrElse { return@withContext Result.failure(it) }
+
         val existing = synchronized(lock) {
             val reg = readRegistry()
             reg.accounts.firstOrNull { it.email.equals(cleanEmail, ignoreCase = true) }
@@ -227,21 +361,22 @@ class KuroAccountManager(
                     )
                 )
             }
-            val updated = existing.copy(
-                displayName = displayNameInput.trim().ifBlank { existing.displayName },
-                syncPrefs = initialPrefs ?: existing.syncPrefs
+            val serverResp = requestRemoteOtp(endpoint, existing.email, VerificationPurpose.SIGN_IN, isEnglish)
+                .getOrElse { return@withContext Result.failure(it) }
+            val challenge = storeRemoteChallenge(
+                purpose = VerificationPurpose.SIGN_IN,
+                accountId = existing.accountId,
+                email = existing.email,
+                displayNameOverride = displayNameInput.trim().takeIf { it.isNotBlank() },
+                syncPrefsOverride = initialPrefs,
+                serverResp = serverResp
             )
-            synchronized(lock) {
-                val reg = readRegistry()
-                val nextList = reg.accounts.map { if (it.accountId == updated.accountId) updated else it }
-                writeRegistry(reg.copy(activeAccountId = updated.accountId, accounts = nextList))
-            }
-            val outcome = syncNowInternal(updated, pullFromLinkedFolderFirst = true)
             refreshState()
             return@withContext Result.success(
-                outcome.copy(
-                    messageEs = "Sesión iniciada como ${updated.email}",
-                    messageEn = "Signed in as ${updated.email}"
+                SignInStepResult.VerificationRequired(
+                    verification = challenge.toPublic(),
+                    messageEs = "Enviamos un código de 6 dígitos al correo ${challenge.toPublic().maskedEmail}",
+                    messageEn = "We sent a 6-digit code to ${challenge.toPublic().maskedEmail}"
                 )
             )
         }
@@ -258,39 +393,36 @@ class KuroAccountManager(
             )
         }
 
+        // Account creation MUST also verify email ownership via the HTTPS server before saving the profile
+        val serverResp = requestRemoteOtp(endpoint, cleanEmail, VerificationPurpose.SIGN_UP, isEnglish)
+            .getOrElse { return@withContext Result.failure(it) }
         val salt = generateSalt()
-        val hash = hashPassword(passwordInput, salt)
-        val accountId = sha256Hex(cleanEmail).take(16)
-        val cleanName = displayNameInput.trim().ifBlank { cleanEmail.substringBefore("@") }
-        val newRecord = StoredAccountRecord(
-            accountId = accountId,
+        val passwordHash = hashPassword(passwordInput, salt)
+        val challenge = storeRemoteChallenge(
+            purpose = VerificationPurpose.SIGN_UP,
+            accountId = sha256Hex(cleanEmail).take(16),
             email = cleanEmail,
-            displayName = cleanName,
-            passwordSaltBase64 = Base64.encodeToString(salt, Base64.NO_WRAP),
-            passwordHashBase64 = hash,
-            createdAtMs = System.currentTimeMillis(),
-            syncPrefs = initialPrefs ?: AccountSyncPreferences()
+            displayNameOverride = displayNameInput.trim().ifBlank { cleanEmail.substringBefore("@") },
+            syncPrefsOverride = initialPrefs ?: AccountSyncPreferences(),
+            newAccountSaltBase64 = Base64.encodeToString(salt, Base64.NO_WRAP),
+            newAccountHashBase64 = passwordHash,
+            serverResp = serverResp
         )
-        synchronized(lock) {
-            val reg = readRegistry()
-            val filtered = reg.accounts.filterNot { it.accountId == newRecord.accountId }
-            writeRegistry(reg.copy(activeAccountId = newRecord.accountId, accounts = listOf(newRecord) + filtered))
-        }
-        val outcome = syncNowInternal(newRecord, pullFromLinkedFolderFirst = false)
         refreshState()
         Result.success(
-            outcome.copy(
-                messageEs = "Cuenta creada y sincronizada: ${newRecord.email}",
-                messageEn = "Account created and synced: ${newRecord.email}"
+            SignInStepResult.VerificationRequired(
+                verification = challenge.toPublic(),
+                messageEs = "Enviamos un código de 6 dígitos al correo ${challenge.toPublic().maskedEmail} para confirmar tu cuenta",
+                messageEn = "We sent a 6-digit code to ${challenge.toPublic().maskedEmail} to verify your new account"
             )
         )
     }
 
-    suspend fun switchSavedAccount(
+    suspend fun beginSwitchSavedAccount(
         accountId: String,
         passwordInput: String,
         isEnglish: Boolean = false
-    ): Result<AccountSyncOutcome> = withContext(Dispatchers.IO) {
+    ): Result<SignInStepResult> = withContext(Dispatchers.IO) {
         val target = synchronized(lock) {
             readRegistry().accounts.firstOrNull { it.accountId == accountId }
         } ?: return@withContext Result.failure(
@@ -302,13 +434,188 @@ class KuroAccountManager(
                 IllegalArgumentException(if (isEnglish) "Incorrect password." else "Contraseña incorrecta.")
             )
         }
-        synchronized(lock) {
-            val reg = readRegistry()
-            writeRegistry(reg.copy(activeAccountId = target.accountId))
-        }
-        val outcome = syncNowInternal(target, pullFromLinkedFolderFirst = true)
+
+        val endpoint = requireConfiguredEndpoint(isEnglish)
+            .getOrElse { return@withContext Result.failure(it) }
+        val serverResp = requestRemoteOtp(endpoint, target.email, VerificationPurpose.SWITCH, isEnglish)
+            .getOrElse { return@withContext Result.failure(it) }
+        val challenge = storeRemoteChallenge(
+            purpose = VerificationPurpose.SWITCH,
+            accountId = target.accountId,
+            email = target.email,
+            displayNameOverride = null,
+            syncPrefsOverride = null,
+            serverResp = serverResp
+        )
         refreshState()
-        Result.success(outcome)
+        Result.success(
+            SignInStepResult.VerificationRequired(
+                verification = challenge.toPublic(),
+                messageEs = "Enviamos un código de 6 dígitos al correo ${challenge.toPublic().maskedEmail}",
+                messageEn = "We sent a 6-digit code to ${challenge.toPublic().maskedEmail}"
+            )
+        )
+    }
+
+    suspend fun verifySignInCode(
+        codeInput: String,
+        isEnglish: Boolean = false
+    ): Result<AccountSyncOutcome> = withContext(Dispatchers.IO) {
+        val cleanCode = codeInput.filter { it.isDigit() }
+        if (cleanCode.length != OTP_LENGTH) {
+            return@withContext Result.failure(
+                IllegalArgumentException(
+                    if (isEnglish) "Enter the 6-digit verification code from your email." else "Ingresa el código de 6 dígitos que llegó a tu correo."
+                )
+            )
+        }
+
+        val endpoint = requireConfiguredEndpoint(isEnglish)
+            .getOrElse { return@withContext Result.failure(it) }
+
+        val now = System.currentTimeMillis()
+        val challenge = synchronized(lock) {
+            val ch = activeChallenge ?: return@withContext Result.failure(
+                IllegalArgumentException(
+                    if (isEnglish) "No pending verification code. Request a new one." else "No hay ningún código pendiente. Solicita uno nuevo."
+                )
+            )
+            if (now > ch.expiresAtMs) {
+                activeChallenge = null
+                refreshStateUnsafe()
+                return@withContext Result.failure(
+                    IllegalArgumentException(
+                        if (isEnglish) "The verification code expired. Request a new one." else "El código expiró. Solicita uno nuevo."
+                    )
+                )
+            }
+            ch
+        }
+
+        val verifyResult = verifyRemoteOtp(endpoint, challenge.email, challenge.purpose, cleanCode, isEnglish)
+        if (verifyResult.isFailure) {
+            val nextAttempts = synchronized(lock) {
+                val cur = activeChallenge
+                if (cur != null && cur.email == challenge.email && cur.purpose == challenge.purpose) {
+                    val serverAttempts = (verifyResult.exceptionOrNull() as? OtpServerException)?.attemptsRemaining
+                    val remaining = serverAttempts ?: (cur.attemptsRemaining - 1).coerceAtLeast(0)
+                    activeChallenge = if (remaining == 0) null else cur.copy(attemptsRemaining = remaining)
+                    refreshStateUnsafe()
+                    remaining
+                } else {
+                    0
+                }
+            }
+            val rawMsg = verifyResult.exceptionOrNull()?.message
+            val finalMsg = rawMsg?.takeIf { it.isNotBlank() } ?: if (nextAttempts == 0) {
+                if (isEnglish) "Too many failed attempts. Request a new code."
+                else "Demasiados intentos fallidos. Solicita un nuevo código."
+            } else {
+                if (isEnglish) "Incorrect code. $nextAttempts attempt(s) left."
+                else "Código incorrecto. Te quedan $nextAttempts intento(s)."
+            }
+            return@withContext Result.failure(IllegalArgumentException(finalMsg))
+        }
+
+        // Single-use invalidation after server confirmed inbox ownership
+        synchronized(lock) { activeChallenge = null }
+
+        if (challenge.purpose == VerificationPurpose.SIGN_UP) {
+            val saltB64 = challenge.newAccountSaltBase64
+            val hashB64 = challenge.newAccountHashBase64
+            if (saltB64.isNullOrBlank() || hashB64.isNullOrBlank()) {
+                refreshState()
+                return@withContext Result.failure(
+                    IllegalStateException(if (isEnglish) "Account setup state lost. Try again." else "Se perdió el registro pendiente. Intenta de nuevo.")
+                )
+            }
+            val newRecord = StoredAccountRecord(
+                accountId = challenge.accountId,
+                email = challenge.email,
+                displayName = challenge.displayNameOverride.orEmpty().ifBlank { challenge.email.substringBefore("@") },
+                passwordSaltBase64 = saltB64,
+                passwordHashBase64 = hashB64,
+                createdAtMs = System.currentTimeMillis(),
+                syncPrefs = challenge.syncPrefsOverride ?: AccountSyncPreferences()
+            )
+            synchronized(lock) {
+                val reg = readRegistry()
+                val filtered = reg.accounts.filterNot { it.accountId == newRecord.accountId }
+                writeRegistry(reg.copy(activeAccountId = newRecord.accountId, accounts = listOf(newRecord) + filtered))
+            }
+            val outcome = syncNowInternal(newRecord, pullFromLinkedFolderFirst = false)
+            refreshState()
+            return@withContext Result.success(
+                outcome.copy(
+                    messageEs = "Correo verificado y cuenta creada: ${newRecord.email}",
+                    messageEn = "Email verified & account created: ${newRecord.email}"
+                )
+            )
+        }
+
+        val updatedRecord = synchronized(lock) {
+            val reg = readRegistry()
+            val existing = reg.accounts.firstOrNull { it.accountId == challenge.accountId }
+                ?: return@withContext Result.failure(
+                    IllegalArgumentException(if (isEnglish) "Account not found." else "Cuenta no encontrada.")
+                )
+            val updated = existing.copy(
+                displayName = challenge.displayNameOverride ?: existing.displayName,
+                syncPrefs = challenge.syncPrefsOverride ?: existing.syncPrefs
+            )
+            val nextList = reg.accounts.map { if (it.accountId == updated.accountId) updated else it }
+            writeRegistry(reg.copy(activeAccountId = updated.accountId, accounts = nextList))
+            updated
+        }
+
+        val outcome = syncNowInternal(updatedRecord, pullFromLinkedFolderFirst = true)
+        refreshState()
+        Result.success(
+            outcome.copy(
+                messageEs = "Correo verificado e inicio de sesión completado: ${updatedRecord.email}",
+                messageEn = "Email verified & signed in as ${updatedRecord.email}"
+            )
+        )
+    }
+
+    suspend fun resendSignInCode(isEnglish: Boolean = false): Result<PendingSignInVerification> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val prev = synchronized(lock) { activeChallenge }
+            ?: return@withContext Result.failure(
+                IllegalArgumentException(
+                    if (isEnglish) "No pending verification request." else "No hay ninguna verificación pendiente."
+                )
+            )
+        val remainingSec = ((prev.resendAvailableAtMs - now + 999L) / 1000L).coerceAtLeast(0L)
+        if (remainingSec > 0L) {
+            return@withContext Result.failure(
+                IllegalArgumentException(
+                    if (isEnglish) "Wait ${remainingSec}s before requesting another code."
+                    else "Espera ${remainingSec}s antes de pedir otro código."
+                )
+            )
+        }
+        val endpoint = requireConfiguredEndpoint(isEnglish)
+            .getOrElse { return@withContext Result.failure(it) }
+        val serverResp = requestRemoteOtp(endpoint, prev.email, prev.purpose, isEnglish)
+            .getOrElse { return@withContext Result.failure(it) }
+        val fresh = storeRemoteChallenge(
+            purpose = prev.purpose,
+            accountId = prev.accountId,
+            email = prev.email,
+            displayNameOverride = prev.displayNameOverride,
+            syncPrefsOverride = prev.syncPrefsOverride,
+            newAccountSaltBase64 = prev.newAccountSaltBase64,
+            newAccountHashBase64 = prev.newAccountHashBase64,
+            serverResp = serverResp
+        )
+        refreshState()
+        Result.success(fresh.toPublic())
+    }
+
+    suspend fun cancelPendingSignIn() = withContext(Dispatchers.IO) {
+        synchronized(lock) { activeChallenge = null }
+        refreshState()
     }
 
     suspend fun signOut() = withContext(Dispatchers.IO) {
@@ -317,6 +624,7 @@ class KuroAccountManager(
             runCatching { syncNowInternal(active, pullFromLinkedFolderFirst = false) }
         }
         synchronized(lock) {
+            activeChallenge = null
             val reg = readRegistry()
             writeRegistry(reg.copy(activeAccountId = null))
         }
@@ -326,6 +634,7 @@ class KuroAccountManager(
     suspend fun deleteActiveAccount(): Result<Unit> = withContext(Dispatchers.IO) {
         val active = activeAccount() ?: return@withContext Result.success(Unit)
         synchronized(lock) {
+            activeChallenge = null
             val reg = readRegistry()
             val remaining = reg.accounts.filterNot { it.accountId == active.accountId }
             writeRegistry(reg.copy(activeAccountId = null, accounts = remaining))
@@ -743,5 +1052,183 @@ class KuroAccountManager(
     private fun sha256Hex(value: String): String {
         val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private class OtpServerException(
+        override val message: String,
+        val attemptsRemaining: Int? = null
+    ) : RuntimeException(message)
+
+    private fun requireConfiguredEndpoint(isEnglish: Boolean): Result<String> {
+        val endpoint = getConfiguredVerificationEndpoint()
+        if (endpoint.isEmpty()) {
+            return Result.failure(
+                IllegalStateException(
+                    if (isEnglish) {
+                        "Email verification server is not configured yet. Set an HTTPS verification endpoint below so codes are sent exclusively to the email owner's inbox."
+                    } else {
+                        "Aún no hay un servidor de verificación de correo configurado. Configura una URL HTTPS abajo para que el código llegue exclusivamente al correo del dueño."
+                    }
+                )
+            )
+        }
+        return Result.success(endpoint)
+    }
+
+    private fun normalizeHttpsEndpoint(raw: String): String? {
+        val cleaned = raw.trim().trimEnd('/')
+        if (cleaned.isEmpty() || cleaned.length > 260 || cleaned.any { it.isWhitespace() }) return null
+        val parsed = runCatching { URI(cleaned) }.getOrNull() ?: return null
+        if (!"https".equals(parsed.scheme, ignoreCase = true)) return null
+        if (parsed.host.isNullOrBlank()) return null
+        if (!parsed.userInfo.isNullOrBlank()) return null
+        if (!parsed.query.isNullOrBlank() || !parsed.fragment.isNullOrBlank()) return null
+        return cleaned
+    }
+
+    private fun requestRemoteOtp(
+        endpoint: String,
+        email: String,
+        purpose: VerificationPurpose,
+        isEnglish: Boolean
+    ): Result<OtpServerResponse> {
+        val bodyJson = json.encodeToString(
+            OtpRequestPayload(
+                email = email,
+                purpose = purpose.wireValue,
+                language = if (isEnglish) "en" else "es"
+            )
+        )
+        return postOtpJson("$endpoint/request-code", bodyJson, isEnglish)
+    }
+
+    private fun verifyRemoteOtp(
+        endpoint: String,
+        email: String,
+        purpose: VerificationPurpose,
+        code: String,
+        isEnglish: Boolean
+    ): Result<OtpServerResponse> {
+        val bodyJson = json.encodeToString(
+            OtpVerifyPayload(
+                email = email,
+                purpose = purpose.wireValue,
+                code = code
+            )
+        )
+        val res = postOtpJson("$endpoint/verify-code", bodyJson, isEnglish)
+            .getOrElse { return Result.failure(it) }
+        if (!res.verified) {
+            return Result.failure(
+                OtpServerException(
+                    res.error?.takeIf { it.isNotBlank() }
+                        ?: if (isEnglish) "Incorrect or expired verification code." else "Código incorrecto o expirado.",
+                    attemptsRemaining = res.attemptsRemaining
+                )
+            )
+        }
+        return Result.success(res)
+    }
+
+    private fun postOtpJson(
+        url: String,
+        bodyJson: String,
+        isEnglish: Boolean
+    ): Result<OtpServerResponse> {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                .header("Accept", "application/json")
+                .build()
+            otpHttpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val parsed = runCatching { json.decodeFromString<OtpServerResponse>(raw) }.getOrNull()
+                if (!resp.isSuccessful) {
+                    val serverMsg = parsed?.error?.takeIf { it.isNotBlank() }
+                    val fallback = when (resp.code) {
+                        429 -> if (isEnglish) "Too many requests. Wait a moment before trying again."
+                        else "Demasiadas solicitudes. Espera un momento antes de intentar de nuevo."
+                        400, 401, 403 -> if (isEnglish) "Invalid or expired code." else "Código inválido o expirado."
+                        else -> if (isEnglish) "Verification server error (HTTP ${resp.code})."
+                        else "Error del servidor de verificación (HTTP ${resp.code})."
+                    }
+                    throw OtpServerException(serverMsg ?: fallback, attemptsRemaining = parsed?.attemptsRemaining)
+                }
+                parsed ?: throw OtpServerException(
+                    if (isEnglish) "Invalid response from verification server." else "Respuesta inválida del servidor de verificación."
+                )
+            }
+        }.recoverCatching { err ->
+            if (err is OtpServerException) throw err
+            throw IllegalStateException(
+                if (isEnglish) "Could not reach the email verification server. Check your connection and HTTPS URL."
+                else "No se pudo conectar con el servidor de verificación de correo. Revisa tu conexión y la URL HTTPS."
+            )
+        }
+    }
+
+    private fun storeRemoteChallenge(
+        purpose: VerificationPurpose,
+        accountId: String,
+        email: String,
+        displayNameOverride: String?,
+        syncPrefsOverride: AccountSyncPreferences?,
+        newAccountSaltBase64: String? = null,
+        newAccountHashBase64: String? = null,
+        serverResp: OtpServerResponse
+    ): InternalOtpChallenge {
+        val now = System.currentTimeMillis()
+        val ttlMs = (serverResp.expiresInSec ?: 600L).coerceIn(60L, 1_800L) * 1000L
+        val resendMs = (serverResp.resendAfterSec ?: 30L).coerceIn(10L, 300L) * 1000L
+        val attempts = (serverResp.attemptsRemaining ?: OTP_MAX_ATTEMPTS).coerceIn(1, 10)
+        val challenge = InternalOtpChallenge(
+            purpose = purpose,
+            accountId = accountId,
+            email = email,
+            displayNameOverride = displayNameOverride,
+            syncPrefsOverride = syncPrefsOverride,
+            newAccountSaltBase64 = newAccountSaltBase64,
+            newAccountHashBase64 = newAccountHashBase64,
+            expiresAtMs = now + ttlMs,
+            resendAvailableAtMs = now + resendMs,
+            attemptsRemaining = attempts
+        )
+        synchronized(lock) {
+            activeChallenge = challenge
+        }
+        return challenge
+    }
+
+    private fun InternalOtpChallenge.toPublic(): PendingSignInVerification =
+        PendingSignInVerification(
+            purpose = purpose,
+            email = email,
+            maskedEmail = maskEmail(email),
+            expiresAtMs = expiresAtMs,
+            resendAvailableAtMs = resendAvailableAtMs,
+            attemptsRemaining = attemptsRemaining
+        )
+
+    private fun refreshStateUnsafe() {
+        val cur = _state.value
+        _state.value = cur.copy(pendingSignIn = if (cur.isSignedIn) null else activeChallenge?.toPublic())
+    }
+
+    private fun maskEmail(email: String): String {
+        val at = email.indexOf('@')
+        if (at <= 1) return email
+        val local = email.substring(0, at)
+        val domain = email.substring(at)
+        val visible = local.take(2)
+        return "$visible***$domain"
+    }
+
+    companion object {
+        private const val OTP_LENGTH = 6
+        private const val OTP_MAX_ATTEMPTS = 5
+        private const val OTP_PREFS_NAME = "kuro_email_otp_prefs"
+        private const val KEY_OTP_ENDPOINT = "otp_endpoint_url"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

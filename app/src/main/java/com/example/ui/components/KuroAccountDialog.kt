@@ -57,7 +57,9 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -76,9 +78,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.account.AccountSyncPreferences
 import com.example.data.account.AccountTransparencySummary
+import com.example.data.account.VerificationPurpose
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -91,6 +95,9 @@ fun KuroAccountModalDialog(
     onClearError: () -> Unit = {},
     onSignInOrCreate: (email: String, password: String, displayName: String, createIfMissing: Boolean, prefs: AccountSyncPreferences) -> Unit,
     onSwitchAccount: (accountId: String, password: String) -> Unit,
+    onVerifySignInCode: (code: String) -> Unit = {},
+    onResendSignInCode: () -> Unit = {},
+    onCancelPendingSignIn: () -> Unit = {},
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit,
     onUpdateSyncPrefs: (AccountSyncPreferences) -> Unit,
@@ -99,6 +106,7 @@ fun KuroAccountModalDialog(
     onUnlinkSyncFolder: () -> Unit,
     onExportAccountFile: (Uri) -> Unit,
     onImportAccountFile: (Uri, email: String, password: String) -> Unit,
+    onSaveVerificationEndpoint: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -190,6 +198,9 @@ fun KuroAccountModalDialog(
                         onClearError = onClearError,
                         onSignInOrCreate = onSignInOrCreate,
                         onSwitchAccount = onSwitchAccount,
+                        onVerifySignInCode = onVerifySignInCode,
+                        onResendSignInCode = onResendSignInCode,
+                        onCancelPendingSignIn = onCancelPendingSignIn,
                         onSignOut = onSignOut,
                         onDeleteAccount = onDeleteAccount,
                         onUpdateSyncPrefs = onUpdateSyncPrefs,
@@ -197,7 +208,8 @@ fun KuroAccountModalDialog(
                         onLinkSyncFolder = onLinkSyncFolder,
                         onUnlinkSyncFolder = onUnlinkSyncFolder,
                         onExportAccountFile = onExportAccountFile,
-                        onImportAccountFile = onImportAccountFile
+                        onImportAccountFile = onImportAccountFile,
+                        onSaveVerificationEndpoint = onSaveVerificationEndpoint
                     )
                 }
             }
@@ -214,6 +226,9 @@ fun KuroAccountManagerContent(
     onClearError: () -> Unit = {},
     onSignInOrCreate: (email: String, password: String, displayName: String, createIfMissing: Boolean, prefs: AccountSyncPreferences) -> Unit,
     onSwitchAccount: (accountId: String, password: String) -> Unit,
+    onVerifySignInCode: (code: String) -> Unit = {},
+    onResendSignInCode: () -> Unit = {},
+    onCancelPendingSignIn: () -> Unit = {},
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit,
     onUpdateSyncPrefs: (AccountSyncPreferences) -> Unit,
@@ -222,6 +237,7 @@ fun KuroAccountManagerContent(
     onUnlinkSyncFolder: () -> Unit,
     onExportAccountFile: (Uri) -> Unit,
     onImportAccountFile: (Uri, email: String, password: String) -> Unit,
+    onSaveVerificationEndpoint: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -548,8 +564,160 @@ fun KuroAccountManagerContent(
                     color = kuro.danger
                 )
             }
+        } else if (accountState.pendingSignIn != null) {
+            val pending = requireNotNull(accountState.pendingSignIn)
+            var otpDraft by remember(pending.expiresAtMs, pending.email) { mutableStateOf("") }
+            var nowMs by remember(pending.resendAvailableAtMs, pending.expiresAtMs) {
+                mutableLongStateOf(System.currentTimeMillis())
+            }
+            LaunchedEffect(pending.resendAvailableAtMs, pending.expiresAtMs) {
+                while (true) {
+                    nowMs = System.currentTimeMillis()
+                    if (nowMs >= pending.resendAvailableAtMs && nowMs >= pending.expiresAtMs) break
+                    delay(1_000L)
+                }
+            }
+            val resendLeftSec = ((pending.resendAvailableAtMs - nowMs + 999L) / 1000L).coerceAtLeast(0L)
+            val expiresLeftMin = ((pending.expiresAtMs - nowMs) / 60_000L).coerceAtLeast(0L)
+
+            Surface(
+                color = kuro.bgElevated,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.2.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+                    .testTag("account_otp_card")
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Email, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = if (pending.purpose == VerificationPurpose.SIGN_UP) {
+                                if (en) "Confirm your email to create account" else "Confirma tu correo para crear la cuenta"
+                            } else {
+                                if (en) "Verify your sign-in code" else "Verifica tu código de acceso"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary
+                        )
+                    }
+                    Text(
+                        text = if (pending.purpose == VerificationPurpose.SIGN_UP) {
+                            if (en) {
+                                "We sent a 6-digit verification code strictly to ${pending.maskedEmail}. Check your inbox (and spam folder) to finish creating your account."
+                            } else {
+                                "Enviamos un código de 6 dígitos exclusivamente a ${pending.maskedEmail}. Revisa tu bandeja de entrada (y spam) para terminar de crear tu cuenta."
+                            }
+                        } else {
+                            if (en) {
+                                "We sent a 6-digit verification code strictly to ${pending.maskedEmail}. Check your inbox (and spam folder) to continue signing in."
+                            } else {
+                                "Enviamos un código de 6 dígitos exclusivamente a ${pending.maskedEmail}. Revisa tu bandeja de entrada (y spam) para continuar."
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                    Text(
+                        text = if (en) {
+                            "Expires in ~${expiresLeftMin} min · ${pending.attemptsRemaining} attempt(s) left"
+                        } else {
+                            "Expira en ~${expiresLeftMin} min · ${pending.attemptsRemaining} intento(s) disponible(s)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textMuted
+                    )
+
+                    OutlinedTextField(
+                        value = otpDraft,
+                        onValueChange = { raw ->
+                            val digitsOnly = raw.filter { it.isDigit() }.take(6)
+                            otpDraft = digitsOnly
+                            onClearError()
+                        },
+                        label = { Text(if (en) "6-digit code" else "Código de 6 dígitos") },
+                        placeholder = { Text("123456") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth().testTag("account_otp_input")
+                    )
+
+                    if (!authError.isNullOrBlank()) {
+                        Text(
+                            text = authError,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = kuro.danger,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+
+                    Button(
+                        enabled = !isBusy && otpDraft.length == 6,
+                        onClick = { onVerifySignInCode(otpDraft) },
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("account_otp_verify_btn")
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = if (pending.purpose == VerificationPurpose.SIGN_UP) {
+                                if (en) "Verify & create account" else "Verificar y crear cuenta"
+                            } else {
+                                if (en) "Verify and sign in" else "Verificar e iniciar sesión"
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        TextButton(
+                            enabled = !isBusy && resendLeftSec == 0L,
+                            onClick = {
+                                otpDraft = ""
+                                onResendSignInCode()
+                            }
+                        ) {
+                            Text(
+                                text = if (resendLeftSec > 0L) {
+                                    if (en) "Resend in ${resendLeftSec}s" else "Reenviar en ${resendLeftSec}s"
+                                } else {
+                                    if (en) "Resend code" else "Reenviar código"
+                                },
+                                color = if (resendLeftSec == 0L) kuro.accent else kuro.textMuted
+                            )
+                        }
+                        TextButton(
+                            enabled = !isBusy,
+                            onClick = onCancelPendingSignIn
+                        ) {
+                            Text(if (en) "Cancel" else "Cancelar", color = kuro.textSecondary)
+                        }
+                    }
+                }
+            }
         } else {
             // Signed-Out Sign In / Create Account Flow
+            EmailVerificationServerCard(
+                currentUrl = accountState.verificationServerUrl,
+                isConfigured = accountState.verificationServerConfigured,
+                isBusy = isBusy,
+                onSaveEndpoint = onSaveVerificationEndpoint
+            )
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
@@ -822,6 +990,135 @@ fun KuroAccountManagerContent(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun EmailVerificationServerCard(
+    currentUrl: String,
+    isConfigured: Boolean,
+    isBusy: Boolean,
+    onSaveEndpoint: (String) -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val en = LocalKuroStrings.current.isEnglish
+    var expanded by remember(isConfigured) { mutableStateOf(!isConfigured) }
+    var urlDraft by remember(currentUrl) { mutableStateOf(currentUrl) }
+
+    Surface(
+        color = kuro.bgElevated,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                1.dp,
+                if (isConfigured) kuro.success.copy(alpha = 0.4f) else kuro.accent.copy(alpha = 0.5f),
+                RoundedCornerShape(16.dp)
+            )
+            .testTag("account_otp_server_card")
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (isConfigured) Icons.Default.CloudDone else Icons.Default.Email,
+                        contentDescription = null,
+                        tint = if (isConfigured) kuro.success else kuro.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column {
+                        Text(
+                            text = if (en) "Email verification server (HTTPS)" else "Servidor de verificación de correo (HTTPS)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary
+                        )
+                        Text(
+                            text = if (isConfigured) {
+                                if (en) "Connected · codes go strictly to the email inbox" else "Conectado · el código llega solo al correo"
+                            } else {
+                                if (en) "Required to create accounts and sign in" else "Necesario para crear cuenta e iniciar sesión"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isConfigured) kuro.success else kuro.textSecondary
+                        )
+                    }
+                }
+                Text(
+                    text = if (expanded) {
+                        if (en) "Hide" else "Ocultar"
+                    } else {
+                        if (en) "Change" else "Cambiar"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = kuro.accent
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (en) {
+                            "Paste only your public HTTPS Worker URL (see docs/EMAIL_OTP_SETUP.md). Never paste API keys or passwords here."
+                        } else {
+                            "Solo pega la URL HTTPS pública del Worker (mira docs/EMAIL_OTP_SETUP.md). Nunca pegues claves API ni contraseñas aquí."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                    OutlinedTextField(
+                        value = urlDraft,
+                        onValueChange = { urlDraft = it },
+                        label = { Text(if (en) "HTTPS endpoint URL" else "URL HTTPS del servidor") },
+                        placeholder = { Text("https://kuro-otp.example.workers.dev") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        modifier = Modifier.fillMaxWidth().testTag("account_otp_server_input")
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            enabled = !isBusy && urlDraft.isNotBlank(),
+                            onClick = { onSaveEndpoint(urlDraft) },
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("account_otp_server_save_btn")
+                        ) {
+                            Text(if (en) "Save server" else "Guardar servidor", maxLines = 1, softWrap = false)
+                        }
+                        if (isConfigured) {
+                            OutlinedButton(
+                                enabled = !isBusy,
+                                onClick = {
+                                    urlDraft = ""
+                                    onSaveEndpoint("")
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.heightIn(min = 44.dp)
+                            ) {
+                                Text(if (en) "Remove" else "Quitar", color = kuro.danger, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

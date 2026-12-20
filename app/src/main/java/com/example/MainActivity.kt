@@ -542,6 +542,9 @@ fun KuroLibraryApp(
                 onClearAccountAuthError = viewModel::clearAccountAuthError,
                 onSignInOrCreateAccount = viewModel::signInOrCreateAccount,
                 onSwitchAccount = viewModel::switchSavedAccount,
+                onVerifySignInCode = viewModel::verifySignInCode,
+                onResendSignInCode = viewModel::resendSignInCode,
+                onCancelPendingSignIn = viewModel::cancelPendingSignIn,
                 onSignOutAccount = viewModel::signOutAccount,
                 onDeleteAccount = viewModel::deleteActiveAccount,
                 onUpdateAccountSyncPrefs = viewModel::updateAccountSyncPrefs,
@@ -550,6 +553,7 @@ fun KuroLibraryApp(
                 onUnlinkAccountSyncFolder = viewModel::unlinkAccountSyncFolder,
                 onExportAccountSnapshot = viewModel::exportAccountSnapshot,
                 onImportAccountSnapshot = viewModel::importAccountSnapshot,
+                onSaveAccountVerificationEndpoint = viewModel::saveAccountVerificationEndpoint,
                 onFinish = viewModel::completeOnboarding
             )
             return@KuroTheme
@@ -1290,6 +1294,9 @@ fun KuroLibraryApp(
                                                     onClearAccountAuthError = viewModel::clearAccountAuthError,
                                                     onSignInOrCreateAccount = viewModel::signInOrCreateAccount,
                                                     onSwitchAccount = viewModel::switchSavedAccount,
+                                                    onVerifySignInCode = viewModel::verifySignInCode,
+                                                    onResendSignInCode = viewModel::resendSignInCode,
+                                                    onCancelPendingSignIn = viewModel::cancelPendingSignIn,
                                                     onSignOutAccount = viewModel::signOutAccount,
                                                     onDeleteAccount = viewModel::deleteActiveAccount,
                                                     onUpdateAccountSyncPrefs = viewModel::updateAccountSyncPrefs,
@@ -1297,7 +1304,8 @@ fun KuroLibraryApp(
                                                     onLinkAccountSyncFolder = viewModel::linkAccountSyncFolder,
                                                     onUnlinkAccountSyncFolder = viewModel::unlinkAccountSyncFolder,
                                                     onExportAccountSnapshot = viewModel::exportAccountSnapshot,
-                                                    onImportAccountSnapshot = viewModel::importAccountSnapshot
+                                                    onImportAccountSnapshot = viewModel::importAccountSnapshot,
+                                                    onSaveAccountVerificationEndpoint = viewModel::saveAccountVerificationEndpoint
                                                 )
                                             }
                                         }

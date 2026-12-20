@@ -986,8 +986,9 @@ fun AiChatScreen(
                                         .clip(CircleShape)
                                         .clickable {
                                             val payload = composerText
-                                            composerText = ""
-                                            aiChatViewModel.sendMessage(payload, allowEmpty = true)
+                                            if (aiChatViewModel.sendMessage(payload, allowEmpty = true)) {
+                                                composerText = ""
+                                            }
                                         }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
@@ -1672,6 +1673,15 @@ private fun AiChatStreamingBubble(
         ),
         label = "dot_alpha"
     )
+    var elapsedSeconds by remember(streaming.conversationId, streaming.startedAtMs) {
+        mutableIntStateOf(((System.currentTimeMillis() - streaming.startedAtMs) / 1000L).toInt().coerceAtLeast(0))
+    }
+    LaunchedEffect(streaming.conversationId, streaming.startedAtMs, streaming.partialText.isEmpty()) {
+        while (streaming.partialText.isEmpty()) {
+            elapsedSeconds = ((System.currentTimeMillis() - streaming.startedAtMs) / 1000L).toInt().coerceAtLeast(0)
+            delay(1_000L)
+        }
+    }
     Row(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1711,10 +1721,16 @@ private fun AiChatStreamingBubble(
                                     .background(kuro.accentSecondary)
                             )
                         }
-                        if (isLoadingModel) {
+                        val statusLabel = when {
+                            isLoadingModel && elapsedSeconds >= 1 -> "Cargando modelo… (${elapsedSeconds}s)"
+                            isLoadingModel -> "Cargando modelo…"
+                            elapsedSeconds >= 2 -> "Generando respuesta… (${elapsedSeconds}s)"
+                            else -> null
+                        }
+                        if (statusLabel != null) {
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "Cargando modelo…",
+                                text = statusLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.textMuted
                             )

@@ -885,15 +885,15 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
     // Messaging & streaming
     // -------------------------------------------------------------------------
 
-    fun sendMessage(rawText: String, allowEmpty: Boolean = false) {
+    fun sendMessage(rawText: String, allowEmpty: Boolean = false): Boolean {
         val text = rawText.trim()
         val state = _uiState.value
-        val character = state.activeCharacter ?: return
-        val conversation = state.activeConversation ?: return
-        if (state.streamingByConversation.containsKey(conversation.id)) return
+        val character = state.activeCharacter ?: return false
+        val conversation = state.activeConversation ?: return false
+        if (state.streamingByConversation.containsKey(conversation.id)) return false
 
         if (text.isEmpty()) {
-            if (!allowEmpty) return
+            if (!allowEmpty) return false
             val lastMsg = conversation.messages.lastOrNull()
             if (lastMsg?.isError == true) {
                 retryFailedTurn(lastMsg.id)
@@ -910,7 +910,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                     syntheticTrailingUserPrompt = trailingPrompt
                 )
             }
-            return
+            return true
         }
 
         val now = System.currentTimeMillis()
@@ -937,17 +937,23 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             messages = cleanedPrevious + userMsg
         )
 
-        viewModelScope.launch {
-            val summaries = store.saveConversation(updatedConv)
-            _uiState.update {
-                it.copy(
-                    conversationSummaries = summaries,
-                    activeConversation = if (it.activeConversation?.id == updatedConv.id) updatedConv else it.activeConversation,
-                    errorMessage = null
-                )
-            }
-            launchAssistantGeneration(character, updatedConv)
+        // Update UI optimistically so the user sees their message immediately even if disk I/O is slow
+        _uiState.update {
+            it.copy(
+                activeConversation = if (it.activeConversation?.id == updatedConv.id) updatedConv else it.activeConversation,
+                errorMessage = null
+            )
         }
+        viewModelScope.launch {
+            val savedSummaries = runCatching { store.saveConversation(updatedConv) }.getOrNull()
+            if (savedSummaries != null) {
+                _uiState.update {
+                    it.copy(conversationSummaries = savedSummaries)
+                }
+            }
+        }
+        launchAssistantGeneration(character, updatedConv)
+        return true
     }
 
     fun retryFailedTurn(errorMessageId: String? = null) {
@@ -1406,7 +1412,11 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             when (result) {
                 is AiChatCompletionResult.Success -> {
                     val savedConv = persistSwipeOrAppend(convId, latestConv, targetSwipeMessageId, result.text, now)
-                    maybeAutoSummarize(character, savedConv, effective)
+                    if (effective.provider.format != AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                        viewModelScope.launch {
+                            runCatching { maybeAutoSummarize(character, savedConv, effective) }
+                        }
+                    }
                 }
 
                 is AiChatCompletionResult.Cancelled -> {

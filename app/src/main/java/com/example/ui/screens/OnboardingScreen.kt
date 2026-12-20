@@ -121,6 +121,9 @@ fun OnboardingScreen(
     onClearAccountAuthError: () -> Unit = {},
     onSignInOrCreateAccount: (String, String, String, Boolean, AccountSyncPreferences) -> Unit = { _, _, _, _, _ -> },
     onSwitchAccount: (String, String) -> Unit = { _, _ -> },
+    onVerifySignInCode: (String) -> Unit = {},
+    onResendSignInCode: () -> Unit = {},
+    onCancelPendingSignIn: () -> Unit = {},
     onSignOutAccount: () -> Unit = {},
     onDeleteAccount: () -> Unit = {},
     onUpdateAccountSyncPrefs: (AccountSyncPreferences) -> Unit = {},
@@ -129,6 +132,7 @@ fun OnboardingScreen(
     onUnlinkAccountSyncFolder: () -> Unit = {},
     onExportAccountSnapshot: (Uri) -> Unit = {},
     onImportAccountSnapshot: (Uri, String, String) -> Unit = { _, _, _ -> },
+    onSaveAccountVerificationEndpoint: (String) -> Unit = {},
     onFinish: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -916,6 +920,9 @@ fun OnboardingScreen(
             onClearError = onClearAccountAuthError,
             onSignInOrCreate = onSignInOrCreateAccount,
             onSwitchAccount = onSwitchAccount,
+            onVerifySignInCode = onVerifySignInCode,
+            onResendSignInCode = onResendSignInCode,
+            onCancelPendingSignIn = onCancelPendingSignIn,
             onSignOut = onSignOutAccount,
             onDeleteAccount = onDeleteAccount,
             onUpdateSyncPrefs = onUpdateAccountSyncPrefs,
@@ -924,6 +931,7 @@ fun OnboardingScreen(
             onUnlinkSyncFolder = onUnlinkAccountSyncFolder,
             onExportAccountFile = onExportAccountSnapshot,
             onImportAccountFile = onImportAccountSnapshot,
+            onSaveVerificationEndpoint = onSaveAccountVerificationEndpoint,
             onDismiss = { showAccountDialog = false }
         )
     }

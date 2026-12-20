@@ -829,15 +829,22 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             _accountBusy.value = true
             _accountAuthError.value = null
             val en = isAppEnglish()
-            accountManager.createOrSignInAccount(
+            accountManager.beginCreateOrSignIn(
                 emailInput = email,
                 passwordInput = password,
                 displayNameInput = displayName,
                 createNewIfMissing = createIfMissing,
                 initialPrefs = prefs,
                 isEnglish = en
-            ).onSuccess { outcome ->
-                showSnackbar(if (en) outcome.messageEn else outcome.messageEs)
+            ).onSuccess { step ->
+                when (step) {
+                    is com.example.data.account.SignInStepResult.Verified -> {
+                        showSnackbar(if (en) step.outcome.messageEn else step.outcome.messageEs)
+                    }
+                    is com.example.data.account.SignInStepResult.VerificationRequired -> {
+                        showSnackbar(if (en) step.messageEn else step.messageEs)
+                    }
+                }
             }.onFailure { err ->
                 _accountAuthError.value = err.message
             }
@@ -850,14 +857,82 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             _accountBusy.value = true
             _accountAuthError.value = null
             val en = isAppEnglish()
-            accountManager.switchSavedAccount(accountId, password, isEnglish = en)
-                .onSuccess { outcome ->
-                    showSnackbar(if (en) outcome.messageEn else outcome.messageEs)
+            accountManager.beginSwitchSavedAccount(accountId, password, isEnglish = en)
+                .onSuccess { step ->
+                    when (step) {
+                        is com.example.data.account.SignInStepResult.Verified -> {
+                            showSnackbar(if (en) step.outcome.messageEn else step.outcome.messageEs)
+                        }
+                        is com.example.data.account.SignInStepResult.VerificationRequired -> {
+                            showSnackbar(if (en) step.messageEn else step.messageEs)
+                        }
+                    }
                 }.onFailure { err ->
                     _accountAuthError.value = err.message
                     showSnackbar(err.message ?: if (en) "Sign-in failed" else "Error al iniciar sesión")
                 }
             _accountBusy.value = false
+        }
+    }
+
+    fun verifySignInCode(code: String) {
+        viewModelScope.launch {
+            _accountBusy.value = true
+            _accountAuthError.value = null
+            val en = isAppEnglish()
+            accountManager.verifySignInCode(code, isEnglish = en)
+                .onSuccess { outcome ->
+                    showSnackbar(if (en) outcome.messageEn else outcome.messageEs)
+                }.onFailure { err ->
+                    _accountAuthError.value = err.message
+                }
+            _accountBusy.value = false
+        }
+    }
+
+    fun resendSignInCode() {
+        viewModelScope.launch {
+            _accountBusy.value = true
+            _accountAuthError.value = null
+            val en = isAppEnglish()
+            accountManager.resendSignInCode(isEnglish = en)
+                .onSuccess { pending ->
+                    showSnackbar(
+                        if (en) "New verification code sent to ${pending.maskedEmail}"
+                        else "Enviamos un nuevo código a ${pending.maskedEmail}"
+                    )
+                }.onFailure { err ->
+                    _accountAuthError.value = err.message
+                }
+            _accountBusy.value = false
+        }
+    }
+
+    fun saveAccountVerificationEndpoint(url: String) {
+        viewModelScope.launch {
+            _accountBusy.value = true
+            _accountAuthError.value = null
+            val en = isAppEnglish()
+            accountManager.saveVerificationEndpoint(url, isEnglish = en)
+                .onSuccess { saved ->
+                    showSnackbar(
+                        if (saved.isBlank()) {
+                            if (en) "Verification server URL cleared" else "URL del servidor de verificación quitada"
+                        } else {
+                            if (en) "Verification server saved" else "Servidor de verificación guardado"
+                        }
+                    )
+                }.onFailure { err ->
+                    _accountAuthError.value = err.message
+                }
+            _accountBusy.value = false
+        }
+    }
+
+    fun cancelPendingSignIn() {
+        viewModelScope.launch {
+            _accountAuthError.value = null
+            accountManager.cancelPendingSignIn()
         }
     }
 

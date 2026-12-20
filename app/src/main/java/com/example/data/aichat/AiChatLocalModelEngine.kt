@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,9 +26,12 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Collections
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -42,10 +46,18 @@ import kotlin.coroutines.resumeWithException
  */
 object AiChatLocalModelEngine {
 
+    private const val GPU_INIT_TIMEOUT_MS = 25_000L
+    private const val CPU_INIT_TIMEOUT_MS = 60_000L
+    private const val STALL_TIMEOUT_MS = 45_000L
+    private const val TOTAL_GEN_TIMEOUT_MS = 180_000L
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val engineMutex = Mutex()
     private val failedGpuModelIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private val nativeLogConfigured = AtomicBoolean(false)
+    private val initExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "KuroLiteRtInit").apply { isDaemon = true }
+    }
 
     @Volatile
     private var loadedEngine: Engine? = null
@@ -124,7 +136,11 @@ object AiChatLocalModelEngine {
             engineMutex.withLock { closeEngineLocked() }
             runCatching { LocalProseTranslationManager.unloadModel() }
             _loadedModelId.value = model.id
-            _isLoadingModel.value = true
+            val mirrorJob = scope.launch {
+                AiChatGgufEngine.isLoading.collect { loading ->
+                    _isLoadingModel.value = loading
+                }
+            }
             val ggufRes = try {
                 AiChatGgufEngine.generate(
                     context = appCtx,
@@ -144,6 +160,7 @@ object AiChatLocalModelEngine {
                     "No se pudo iniciar el motor local GGUF para «${model.displayName}»: ${t.message?.take(180).orEmpty()}"
                 )
             } finally {
+                mirrorJob.cancel()
                 _isLoadingModel.value = false
             }
             _loadedBackendLabel.value = runCatching { AiChatGgufEngine.loadedBackendLabel.value }.getOrDefault("")
@@ -332,7 +349,13 @@ object AiChatLocalModelEngine {
                             cacheDir = cacheDir
                         )
                     )
-                    gpuEngine.initialize()
+                    val targetGpu = gpuEngine
+                    val gpuOk = runInitWithTimeout(GPU_INIT_TIMEOUT_MS) {
+                        targetGpu.initialize()
+                    }
+                    if (!gpuOk) {
+                        throw IllegalStateException("GPU OpenCL tardó más de ${GPU_INIT_TIMEOUT_MS / 1000}s al inicializar.")
+                    }
                     loadedEngine = gpuEngine
                     loadedModelKey = model.id
                     loadedUsingGpu = true
@@ -357,7 +380,12 @@ object AiChatLocalModelEngine {
                 )
             )
             try {
-                cpuEngine.initialize()
+                val cpuOk = runInitWithTimeout(CPU_INIT_TIMEOUT_MS) {
+                    cpuEngine.initialize()
+                }
+                if (!cpuOk) {
+                    throw IllegalStateException("Tiempo de espera agotado al inicializar «${model.displayName}» en CPU (${CPU_INIT_TIMEOUT_MS / 1000}s).")
+                }
             } catch (t: Throwable) {
                 runCatching { cpuEngine.close() }
                 throw t
@@ -372,6 +400,19 @@ object AiChatLocalModelEngine {
         } finally {
             _isLoadingModel.value = false
         }
+    }
+
+    private suspend fun runInitWithTimeout(timeoutMs: Long, block: () -> Unit): Boolean {
+        val outcome = withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Result<Unit>> { cont ->
+                initExecutor.execute {
+                    val res = runCatching { block() }
+                    if (cont.isActive) cont.resume(res)
+                }
+            }
+        } ?: return false
+        outcome.getOrThrow()
+        return true
     }
 
     private suspend fun runConversationLocked(
@@ -403,15 +444,43 @@ object AiChatLocalModelEngine {
             suspendCancellableCoroutine { cont ->
                 val finished = AtomicBoolean(false)
                 val errorRef = AtomicReference<Throwable?>(null)
+                val startedAtMs = System.currentTimeMillis()
+                val lastActivityAtMs = AtomicLong(startedAtMs)
+
+                val watchdogJob = scope.launch {
+                    while (!finished.get()) {
+                        delay(2_000L)
+                        if (finished.get()) break
+                        val now = System.currentTimeMillis()
+                        val stalled = (now - lastActivityAtMs.get()) >= STALL_TIMEOUT_MS
+                        val expired = (now - startedAtMs) >= TOTAL_GEN_TIMEOUT_MS
+                        if (stalled || expired) {
+                            if (finished.compareAndSet(false, true)) {
+                                runCatching { conversation.cancelProcess() }
+                                val msg = if (stalled) {
+                                    "El modelo local dejó de responder durante ${STALL_TIMEOUT_MS / 1000}s. Prueba un modelo más ligero o vuelve a intentar."
+                                } else {
+                                    "La generación local superó el límite de ${TOTAL_GEN_TIMEOUT_MS / 1000}s."
+                                }
+                                if (cont.isActive) {
+                                    cont.resumeWithException(IllegalStateException(msg))
+                                }
+                            }
+                            break
+                        }
+                    }
+                }
 
                 cont.invokeOnCancellation {
                     finished.set(true)
+                    watchdogJob.cancel()
                     runCatching { conversation.cancelProcess() }
                 }
 
                 val callback = object : MessageCallback {
                     override fun onMessage(message: Message) {
                         if (finished.get()) return
+                        lastActivityAtMs.set(System.currentTimeMillis())
                         val piece = message.toString()
                         if (piece.isNotEmpty()) {
                             synchronized(accumulated) { accumulated.append(piece) }
@@ -423,6 +492,7 @@ object AiChatLocalModelEngine {
 
                     override fun onDone() {
                         if (!finished.compareAndSet(false, true)) return
+                        watchdogJob.cancel()
                         val err = errorRef.get()
                         if (err != null) {
                             if (cont.isActive) cont.resumeWithException(err)
@@ -435,6 +505,7 @@ object AiChatLocalModelEngine {
                     override fun onError(throwable: Throwable) {
                         errorRef.compareAndSet(null, throwable)
                         if (!finished.compareAndSet(false, true)) return
+                        watchdogJob.cancel()
                         if (cont.isActive) cont.resumeWithException(throwable)
                     }
                 }
@@ -446,8 +517,9 @@ object AiChatLocalModelEngine {
                         maxOutputToken = maxOutputTokens
                     )
                 } catch (t: Throwable) {
-                    if (finished.compareAndSet(false, true) && cont.isActive) {
-                        cont.resumeWithException(t)
+                    if (finished.compareAndSet(false, true)) {
+                        watchdogJob.cancel()
+                        if (cont.isActive) cont.resumeWithException(t)
                     }
                 }
             }

@@ -395,6 +395,9 @@ fun SettingsScreen(
     onClearAccountAuthError: () -> Unit = {},
     onSignInOrCreateAccount: (String, String, String, Boolean, AccountSyncPreferences) -> Unit = { _, _, _, _, _ -> },
     onSwitchAccount: (String, String) -> Unit = { _, _ -> },
+    onVerifySignInCode: (String) -> Unit = {},
+    onResendSignInCode: () -> Unit = {},
+    onCancelPendingSignIn: () -> Unit = {},
     onSignOutAccount: () -> Unit = {},
     onDeleteAccount: () -> Unit = {},
     onUpdateAccountSyncPrefs: (AccountSyncPreferences) -> Unit = {},
@@ -403,6 +406,7 @@ fun SettingsScreen(
     onUnlinkAccountSyncFolder: () -> Unit = {},
     onExportAccountSnapshot: (Uri) -> Unit = {},
     onImportAccountSnapshot: (Uri, String, String) -> Unit = { _, _, _ -> },
+    onSaveAccountVerificationEndpoint: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -983,6 +987,9 @@ fun SettingsScreen(
                                     onClearError = onClearAccountAuthError,
                                     onSignInOrCreate = onSignInOrCreateAccount,
                                     onSwitchAccount = onSwitchAccount,
+                                    onVerifySignInCode = onVerifySignInCode,
+                                    onResendSignInCode = onResendSignInCode,
+                                    onCancelPendingSignIn = onCancelPendingSignIn,
                                     onSignOut = onSignOutAccount,
                                     onDeleteAccount = onDeleteAccount,
                                     onUpdateSyncPrefs = onUpdateAccountSyncPrefs,
@@ -990,7 +997,8 @@ fun SettingsScreen(
                                     onLinkSyncFolder = onLinkAccountSyncFolder,
                                     onUnlinkSyncFolder = onUnlinkAccountSyncFolder,
                                     onExportAccountFile = onExportAccountSnapshot,
-                                    onImportAccountFile = onImportAccountSnapshot
+                                    onImportAccountFile = onImportAccountSnapshot,
+                                    onSaveVerificationEndpoint = onSaveAccountVerificationEndpoint
                                 )
                             }
                         }

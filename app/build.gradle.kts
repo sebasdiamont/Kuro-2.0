@@ -15,6 +15,11 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "3.0"
+        val otpEndpointProp = (project.findProperty("KURO_EMAIL_OTP_ENDPOINT") as? String)
+            ?: System.getenv("KURO_EMAIL_OTP_ENDPOINT")
+            ?: ""
+        val escapedOtpEndpoint = otpEndpointProp.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "KURO_EMAIL_OTP_ENDPOINT", "\"$escapedOtpEndpoint\"")
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -84,6 +89,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
