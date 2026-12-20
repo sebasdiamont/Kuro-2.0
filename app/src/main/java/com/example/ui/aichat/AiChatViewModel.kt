@@ -1391,59 +1391,16 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             val now = System.currentTimeMillis()
             val latestConv = store.loadConversation(convId) ?: baseConversation
 
-            suspend fun persistSwipeOrAppend(replyText: String, clearTranslation: Boolean = true): AiChatConversation {
-                val swipeIdx = if (targetSwipeMessageId != null) {
-                    latestConv.messages.indexOfFirst { it.id == targetSwipeMessageId }
-                } else -1
-
-                val nextMessages = if (swipeIdx >= 0) {
-                    val oldMsg = latestConv.messages[swipeIdx]
-                    val newSwipes = oldMsg.resolvedSwipes + replyText
-                    val updatedMsg = oldMsg.copy(
-                        content = replyText,
-                        swipes = newSwipes,
-                        activeSwipeIndex = newSwipes.lastIndex,
-                        isError = false
-                    )
-                    latestConv.messages.mapIndexed { i, m -> if (i == swipeIdx) updatedMsg else m }
-                } else {
-                    val assistantMsg = AiChatMessage(
-                        id = newId("msg"),
-                        role = "assistant",
-                        content = replyText,
-                        createdAtMs = now,
-                        swipes = listOf(replyText),
-                        activeSwipeIndex = 0
-                    )
-                    latestConv.messages + assistantMsg
-                }
-                val savedConv = latestConv.copy(updatedAtMs = now, messages = nextMessages)
-                val summaries = store.saveConversation(savedConv)
-                _uiState.update { current ->
-                    current.copy(
-                        conversationSummaries = summaries,
-                        activeConversation = if (current.activeConversation?.id == convId) savedConv else current.activeConversation,
-                        streamingByConversation = current.streamingByConversation - convId,
-                        translationsByMessageId = if (clearTranslation && targetSwipeMessageId != null) {
-                            current.translationsByMessageId - targetSwipeMessageId
-                        } else {
-                            current.translationsByMessageId
-                        }
-                    )
-                }
-                return savedConv
-            }
-
             when (result) {
                 is AiChatCompletionResult.Success -> {
-                    val savedConv = persistSwipeOrAppend(result.text)
+                    val savedConv = persistSwipeOrAppend(convId, latestConv, targetSwipeMessageId, result.text, now)
                     maybeAutoSummarize(character, savedConv, effective)
                 }
 
                 is AiChatCompletionResult.Cancelled -> {
                     val partial = result.partialText.trimEnd()
                     if (partial.isNotEmpty()) {
-                        persistSwipeOrAppend(partial)
+                        persistSwipeOrAppend(convId, latestConv, targetSwipeMessageId, partial, now)
                     } else {
                         _uiState.update { it.copy(streamingByConversation = it.streamingByConversation - convId) }
                     }
@@ -1453,7 +1410,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                     val partial = result.partialText.trimEnd()
                     if (targetSwipeMessageId != null) {
                         if (partial.isNotEmpty()) {
-                            persistSwipeOrAppend(partial)
+                            persistSwipeOrAppend(convId, latestConv, targetSwipeMessageId, partial, now)
                         } else {
                             _uiState.update {
                                 it.copy(
@@ -2475,6 +2432,56 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+
+    private suspend fun persistSwipeOrAppend(
+        convId: String,
+        latestConv: AiChatConversation,
+        targetSwipeMessageId: String?,
+        replyText: String,
+        now: Long,
+        clearTranslation: Boolean = true
+    ): AiChatConversation {
+        val swipeIdx = if (targetSwipeMessageId != null) {
+            latestConv.messages.indexOfFirst { it.id == targetSwipeMessageId }
+        } else -1
+
+        val nextMessages = if (swipeIdx >= 0) {
+            val oldMsg = latestConv.messages[swipeIdx]
+            val newSwipes = oldMsg.resolvedSwipes + replyText
+            val updatedMsg = oldMsg.copy(
+                content = replyText,
+                swipes = newSwipes,
+                activeSwipeIndex = newSwipes.lastIndex,
+                isError = false
+            )
+            latestConv.messages.mapIndexed { i, m -> if (i == swipeIdx) updatedMsg else m }
+        } else {
+            val assistantMsg = AiChatMessage(
+                id = newId("msg"),
+                role = "assistant",
+                content = replyText,
+                createdAtMs = now,
+                swipes = listOf(replyText),
+                activeSwipeIndex = 0
+            )
+            latestConv.messages + assistantMsg
+        }
+        val savedConv = latestConv.copy(updatedAtMs = now, messages = nextMessages)
+        val summaries = store.saveConversation(savedConv)
+        _uiState.update { current ->
+            current.copy(
+                conversationSummaries = summaries,
+                activeConversation = if (current.activeConversation?.id == convId) savedConv else current.activeConversation,
+                streamingByConversation = current.streamingByConversation - convId,
+                translationsByMessageId = if (clearTranslation && targetSwipeMessageId != null) {
+                    current.translationsByMessageId - targetSwipeMessageId
+                } else {
+                    current.translationsByMessageId
+                }
+            )
+        }
+        return savedConv
+    }
 
     private fun buildNewConversation(character: AiChatCharacter, userName: String): AiChatConversation {
         val now = System.currentTimeMillis()
