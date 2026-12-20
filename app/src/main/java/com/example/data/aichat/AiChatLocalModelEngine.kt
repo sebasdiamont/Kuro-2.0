@@ -127,6 +127,7 @@ object AiChatLocalModelEngine {
             _isLoadingModel.value = true
             val ggufRes = try {
                 AiChatGgufEngine.generate(
+                    context = appCtx,
                     conversationId = conversationId,
                     model = model,
                     modelFile = modelFile,
@@ -136,11 +137,17 @@ object AiChatLocalModelEngine {
                     stream = stream,
                     onDelta = onDelta
                 )
+            } catch (ce: CancellationException) {
+                AiChatCompletionResult.Cancelled("")
+            } catch (t: Throwable) {
+                AiChatCompletionResult.Failure(
+                    "No se pudo iniciar el motor local GGUF para «${model.displayName}»: ${t.message?.take(180).orEmpty()}"
+                )
             } finally {
                 _isLoadingModel.value = false
             }
-            _loadedBackendLabel.value = AiChatGgufEngine.loadedBackendLabel.value
-            _metrics.value = AiChatGgufEngine.metrics.value
+            _loadedBackendLabel.value = runCatching { AiChatGgufEngine.loadedBackendLabel.value }.getOrDefault("")
+            runCatching { _metrics.value = AiChatGgufEngine.metrics.value }
             if (_loadedBackendLabel.value.isBlank()) {
                 _loadedModelId.value = null
             }

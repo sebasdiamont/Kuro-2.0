@@ -47,6 +47,10 @@
 -keep class com.google.ai.edge.litertlm.** { *; }
 -dontwarn com.google.ai.edge.litertlm.**
 
+# llama-android (on-device GGUF llama.cpp JNI engine)
+-keep class dev.ffmpegkit.llama.** { *; }
+-dontwarn dev.ffmpegkit.llama.**
+
 # BitChord YouTube Music stack (InnerTubeX, NewPipeExtractor, Rhino, QuackJS, QuickJS, Ktor)
 -keep class org.mozilla.javascript.** { *; }
 -keep class org.mozilla.classfile.** { *; }

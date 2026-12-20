@@ -1,5 +1,6 @@
 package com.example.data.aichat
 
+import android.app.ActivityManager
 import android.content.Context
 import com.example.data.reader.LocalProseModelCatalog
 import dev.ffmpegkit.llama.Llama
@@ -13,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class AiChatLocalMetrics(
@@ -29,10 +31,16 @@ data class AiChatLocalMetrics(
  * Native `llama.cpp` runner for quantized `.gguf` models powered by
  * `dev.ffmpegkit-maintained:llama-android` (prebuilt `arm64-v8a` AAR).
  *
- * Captures the loaded native model handle in typed closures so no internal
- * library handle class name is coupled directly outside this class.
+ * Includes pre-flight GGUF integrity verification, expected catalog size checking,
+ * RAM headroom protection (auto-stepping context down before failing gracefully
+ * instead of triggering Android LMK instant app kill), and a native-crash sentinel
+ * file so even hard SIGSEGV/SIGABRT/LMK kills are diagnosed clearly on next launch.
  */
 object AiChatGgufEngine {
+
+    private const val CRASH_SENTINEL_NAME = "ai_chat_gguf_loading.flag"
+    private const val MIN_VALID_GGUF_BYTES = 1024L * 1024L
+    private const val RAM_HEADROOM_BYTES = 320L * 1024L * 1024L
 
     private val mutex = Mutex()
     private val cancelRequested = AtomicBoolean(false)
@@ -70,7 +78,20 @@ object AiChatGgufEngine {
         }
     }
 
+    /**
+     * Checks whether the previous app session died natively (SIGSEGV/SIGABRT/LMK) while
+     * loading a GGUF model and clears the sentinel so the app never loops silently.
+     */
+    fun consumePreviousNativeCrash(context: Context): String? = runCatching {
+        val flag = File(context.applicationContext.filesDir, CRASH_SENTINEL_NAME)
+        if (!flag.isFile) return null
+        val content = flag.readText(Charsets.UTF_8).trim()
+        flag.delete()
+        if (content.isBlank()) null else content
+    }.getOrNull()
+
     suspend fun generate(
+        context: Context,
         conversationId: String,
         model: AiChatLocalModel,
         modelFile: File,
@@ -80,14 +101,68 @@ object AiChatGgufEngine {
         stream: Boolean,
         onDelta: (String) -> Unit
     ): AiChatCompletionResult = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+
+        // 1. Strict file & GGUF header validation before invoking native C++ loader
+        if (!modelFile.isFile || modelFile.length() < MIN_VALID_GGUF_BYTES) {
+            return@withContext AiChatCompletionResult.Failure(
+                "El archivo «${model.fileName}» está incompleto o vacío. Descárgalo o impórtalo de nuevo."
+            )
+        }
+        val catalogSpec = AiChatUncensoredCatalog.findById(model.repoCatalogId)
+        if (catalogSpec != null && catalogSpec.sizeBytes > 0L) {
+            val minExpected = (catalogSpec.sizeBytes * 0.96).toLong()
+            if (modelFile.length() < minExpected) {
+                val gotMb = modelFile.length() / (1024L * 1024L)
+                val expMb = catalogSpec.sizeBytes / (1024L * 1024L)
+                return@withContext AiChatCompletionResult.Failure(
+                    "La descarga de «${model.displayName}» está incompleta ($gotMb MB de $expMb MB). Elimínalo y vuelve a descargarlo para evitar cierres."
+                )
+            }
+        }
         if (!GgufMetadataParser.hasGgufMagic(modelFile)) {
             return@withContext AiChatCompletionResult.Failure(
                 "El archivo «${model.fileName}» no tiene una cabecera GGUF válida o está dañado."
             )
         }
+        val parsedMeta = GgufMetadataParser.parse(modelFile)
+        if (parsedMeta != null && (!parsedMeta.isValid || parsedMeta.tensorCount <= 0L)) {
+            return@withContext AiChatCompletionResult.Failure(
+                "Los metadatos GGUF de «${model.displayName}» están corruptos o vacíos. Descárgalo de nuevo."
+            )
+        }
+        val detectedArch = parsedMeta?.architecture?.ifBlank { model.architecture }.orEmpty()
 
-        val contextTokens = AiChatLocalModelValidator.clampContextTokens(model.contextTokens)
+        // 2. RAM headroom pre-flight check to prevent Android LMK / native bad_alloc kills
+        val requestedCtx = AiChatLocalModelValidator.clampContextTokens(model.contextTokens)
+        var availRamBytes = readAvailableRamBytes(appCtx)
+        var effectiveContextTokens = chooseSafeContextTokens(
+            requestedCtx = requestedCtx,
+            modelSizeBytes = modelFile.length(),
+            availRamBytes = availRamBytes
+        )
+        if (effectiveContextTokens == null || effectiveContextTokens < requestedCtx) {
+            runCatching { System.gc() }
+            availRamBytes = readAvailableRamBytes(appCtx)
+            effectiveContextTokens = chooseSafeContextTokens(
+                requestedCtx = requestedCtx,
+                modelSizeBytes = modelFile.length(),
+                availRamBytes = availRamBytes
+            )
+        }
+        if (effectiveContextTokens == null) {
+            val minNeededBytes = (modelFile.length() * 1.12) + (90L * 1024L * 1024L) + RAM_HEADROOM_BYTES
+            val needGb = String.format(Locale.US, "%.1f", minNeededBytes / (1024.0 * 1024.0 * 1024.0))
+            val freeGb = String.format(Locale.US, "%.1f", availRamBytes / (1024.0 * 1024.0 * 1024.0))
+            return@withContext AiChatCompletionResult.Failure(
+                "RAM libre insuficiente para cargar «${model.displayName}» (tienes ~$freeGb GB libres y este modelo requiere ~$needGb GB). Cierra otras apps o usa un modelo más ligero (p. ej. Gemma 2 2B, Qwen 2.5 1.5B o Llama 3.2 1B)."
+            )
+        }
+
         val threads = resolveThreads(model)
+        val safePrompt = userPrompt.trim().ifEmpty { "Continúa la conversación de forma natural." }
+        val safeSystem = systemPrompt.trim().ifEmpty { "Eres un asistente útil. Responde de forma clara y natural." }
+        val safeMaxTokens = maxOutputTokens.coerceIn(32, (effectiveContextTokens / 2).coerceIn(32, 2048))
 
         activeConversationId = conversationId
         cancelRequested.set(false)
@@ -95,14 +170,21 @@ object AiChatGgufEngine {
 
         return@withContext try {
             val runner = mutex.withLock {
-                ensureLoadedLocked(model, modelFile, contextTokens, threads)
+                ensureLoadedLocked(
+                    appCtx = appCtx,
+                    model = model,
+                    modelFile = modelFile,
+                    contextTokens = effectiveContextTokens,
+                    threads = threads,
+                    arch = detectedArch
+                )
             }
             if (cancelRequested.get()) {
                 return@withContext AiChatCompletionResult.Cancelled("")
             }
 
             val startMs = System.currentTimeMillis()
-            val (rawText, reportedTps) = runner(userPrompt, systemPrompt, maxOutputTokens.coerceIn(32, 4096))
+            val (rawText, reportedTps) = runner(safePrompt, safeSystem, safeMaxTokens)
             val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
 
             if (cancelRequested.get()) {
@@ -112,7 +194,7 @@ object AiChatGgufEngine {
             val finalText = rawText.trim()
             if (finalText.isEmpty()) {
                 return@withContext AiChatCompletionResult.Failure(
-                    "El modelo GGUF «${model.displayName}» finalizó sin devolver texto."
+                    "El modelo «${model.displayName}» finalizó sin devolver texto. Pulsa Reintentar o prueba con otra indicación."
                 )
             }
 
@@ -128,7 +210,7 @@ object AiChatGgufEngine {
                 generatedTokens = tokenEstimate,
                 elapsedMs = elapsedMs,
                 loadProgress = 1f,
-                backendEngine = "llama.cpp (GGUF)",
+                backendEngine = "llama.cpp CPU ($effectiveContextTokens ctx)",
                 lastUpdatedMs = System.currentTimeMillis()
             )
 
@@ -142,18 +224,33 @@ object AiChatGgufEngine {
         } catch (_: OutOfMemoryError) {
             runCatching { unload() }
             AiChatCompletionResult.Failure(
-                "Memoria RAM insuficiente para cargar el modelo GGUF «${model.displayName}». Prueba una cuantización más ligera (Q4_K_M / Q3_K_M) o reduce el contexto."
+                "Memoria RAM insuficiente para ejecutar «${model.displayName}». Prueba un modelo más ligero (Gemma 2 2B / Qwen 2.5 1.5B)."
+            )
+        } catch (t: UnsatisfiedLinkError) {
+            runCatching { unload() }
+            AiChatCompletionResult.Failure(
+                "El motor nativo llama.cpp no es compatible con la arquitectura de este dispositivo (${t.message?.take(120).orEmpty()})."
+            )
+        } catch (t: NoClassDefFoundError) {
+            runCatching { unload() }
+            AiChatCompletionResult.Failure(
+                "No se pudo inicializar el motor llama.cpp en esta compilación (${t.message?.take(120).orEmpty()})."
             )
         } catch (t: Throwable) {
             if (cancelRequested.get()) {
                 return@withContext AiChatCompletionResult.Cancelled(synchronized(accumulated) { accumulated.toString() })
             }
             val msg = t.message?.takeIf { it.isNotBlank() }.orEmpty()
+            val archHint = if (detectedArch.contains("gemma4", ignoreCase = true) ||
+                msg.contains("unknown model architecture", ignoreCase = true)
+            ) {
+                " Es posible que esta versión de llama.cpp no soporte la arquitectura «$detectedArch». Prueba Gemma 2 2B, Llama 3.2, Dolphin o Phi-3.5."
+            } else ""
             AiChatCompletionResult.Failure(
                 if (msg.isNotEmpty()) {
-                    "Error al ejecutar GGUF «${model.displayName}»: ${msg.take(220)}"
+                    "Error al ejecutar «${model.displayName}»: ${msg.take(220)}$archHint"
                 } else {
-                    "Error al ejecutar el modelo GGUF «${model.displayName}»."
+                    "Error al ejecutar el modelo «${model.displayName}».$archHint"
                 }
             )
         } finally {
@@ -177,10 +274,12 @@ object AiChatGgufEngine {
     }
 
     private suspend fun ensureLoadedLocked(
+        appCtx: Context,
         model: AiChatLocalModel,
         modelFile: File,
         contextTokens: Int,
-        threads: Int
+        threads: Int,
+        arch: String
     ): suspend (String, String, Int) -> Pair<String, Double> {
         val existing = completeAction
         if (existing != null &&
@@ -196,8 +295,18 @@ object AiChatGgufEngine {
             loadProgress = 0.15f,
             backendEngine = "llama.cpp (GGUF)"
         )
+        val sentinelFile = File(appCtx.filesDir, CRASH_SENTINEL_NAME)
         try {
             closeLocked()
+            // Reclaim Java/translator buffers before asking native llama.cpp for mmap/KV memory
+            runCatching { System.gc() }
+
+            // Record sentinel right before native load so a SIGSEGV/LMK kill is diagnosable on next launch
+            runCatching {
+                val archNote = if (arch.isNotBlank()) " [$arch]" else ""
+                sentinelFile.writeText("${model.displayName}$archNote", Charsets.UTF_8)
+            }
+
             val loadStart = System.currentTimeMillis()
             val nativeModel = Llama.loadModel(
                 modelPath = modelFile.absolutePath,
@@ -206,6 +315,8 @@ object AiChatGgufEngine {
                     threads = threads
                 )
             )
+            // Native load succeeded cleanly -> remove crash sentinel
+            runCatching { sentinelFile.delete() }
             val loadElapsed = (System.currentTimeMillis() - loadStart).coerceAtLeast(1L)
 
             val runner: suspend (String, String, Int) -> Pair<String, Double> =
@@ -227,7 +338,7 @@ object AiChatGgufEngine {
             loadedModelId = model.id
             loadedContextTokens = contextTokens
             loadedThreads = threads
-            val label = "llama.cpp CPU ($threads hilos)"
+            val label = "llama.cpp CPU ($threads hilos · $contextTokens ctx)"
             _loadedBackendLabel.value = label
             _metrics.value = _metrics.value.copy(
                 modelLoadMs = loadElapsed,
@@ -237,6 +348,8 @@ object AiChatGgufEngine {
             )
             return runner
         } catch (t: Throwable) {
+            // Kotlin exception caught cleanly -> clear sentinel so we don't report a phantom native crash
+            runCatching { sentinelFile.delete() }
             closeLocked()
             throw t
         } finally {
@@ -255,10 +368,46 @@ object AiChatGgufEngine {
         releaser?.invoke()
     }
 
+    private fun readAvailableRamBytes(appCtx: Context): Long = runCatching {
+        val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return Long.MAX_VALUE
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        info.availMem
+    }.getOrDefault(Long.MAX_VALUE)
+
+    /**
+     * Picks the largest context window that fits comfortably inside available RAM without
+     * risking an Android LMK / native bad_alloc process kill. Returns null if even 512 ctx
+     * exceeds available headroom.
+     */
+    private fun chooseSafeContextTokens(
+        requestedCtx: Int,
+        modelSizeBytes: Long,
+        availRamBytes: Long
+    ): Int? {
+        if (availRamBytes == Long.MAX_VALUE || availRamBytes <= 0L) return requestedCtx
+        val candidates = listOf(requestedCtx, 2048, 1024, 512)
+            .filter { it <= requestedCtx }
+            .distinct()
+        for (ctx in candidates) {
+            val kvEstimateBytes = when {
+                ctx >= 4096 -> 520L * 1024L * 1024L
+                ctx >= 2048 -> 280L * 1024L * 1024L
+                ctx >= 1024 -> 150L * 1024L * 1024L
+                else -> 90L * 1024L * 1024L
+            }
+            val needed = (modelSizeBytes * 1.12).toLong() + kvEstimateBytes + RAM_HEADROOM_BYTES
+            if (availRamBytes >= needed) return ctx
+        }
+        return null
+    }
+
     private fun resolveThreads(model: AiChatLocalModel): Int {
         val configured = model.cpuThreads
-        if (configured in 1..16) return configured
+        if (configured in 1..8) return configured
         return LocalProseModelCatalog.optimalCpuThreads(Runtime.getRuntime().availableProcessors())
+            .coerceIn(2, 4)
     }
 
     private fun emitChunkedText(text: String, onDelta: (String) -> Unit) {

@@ -84,6 +84,12 @@ object BackupExportManager {
         prettyPrint = true
     }
 
+    private val compactJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        prettyPrint = false
+    }
+
     private fun nowIso(): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).format(Date())
 
     private fun sanitizeFileName(raw: String, fallback: String = "kuro_item"): String {
@@ -114,6 +120,37 @@ object BackupExportManager {
         zos.closeEntry()
     }
 
+    private fun putFileLossless(zos: ZipOutputStream, entryPath: String, file: File) {
+        val ext = entryPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val entry = ZipEntry(entryPath)
+        val buf = ByteArray(128 * 1024)
+        if (ext in precompressedZipExts && file.length() > 0L) {
+            val crc = CRC32()
+            file.inputStream().use { inp ->
+                var n = inp.read(buf)
+                while (n >= 0) {
+                    if (n > 0) crc.update(buf, 0, n)
+                    n = inp.read(buf)
+                }
+            }
+            entry.method = ZipEntry.STORED
+            entry.size = file.length()
+            entry.compressedSize = file.length()
+            entry.crc = crc.value
+        } else {
+            entry.method = ZipEntry.DEFLATED
+        }
+        zos.putNextEntry(entry)
+        file.inputStream().use { inp ->
+            var n = inp.read(buf)
+            while (n >= 0) {
+                if (n > 0) zos.write(buf, 0, n)
+                n = inp.read(buf)
+            }
+        }
+        zos.closeEntry()
+    }
+
     suspend fun exportKuroBackupToUri(
         context: Context,
         destUri: Uri,
@@ -137,16 +174,15 @@ object BackupExportManager {
 
         context.contentResolver.openOutputStream(destUri)?.use { rawOut ->
             ZipOutputStream(BufferedOutputStream(rawOut, 2 * 1024 * 1024)).use { zos ->
-                zos.setLevel(Deflater.BEST_SPEED)
+                zos.setLevel(Deflater.BEST_COMPRESSION)
                 selectedMangas.forEachIndexed { idx, manga ->
                     onProgress("Respaldando (${idx + 1}/${selectedMangas.size}): ${manga.title}")
 
-                    // Cover bytes
+                    // Cover bytes (stored losslessly without wasting CPU/bytes re-deflating images)
                     val coverFile = manga.coverPath.takeIf { it.isNotBlank() }?.let { File(it) }
                     if (coverFile != null && coverFile.exists() && coverFile.isFile) {
-                        zos.putNextEntry(ZipEntry("covers/${manga.id}_cover.jpg"))
-                        coverFile.inputStream().use { it.copyTo(zos) }
-                        zos.closeEntry()
+                        val coverExt = coverFile.extension.lowercase(Locale.ROOT).ifBlank { "jpg" }
+                        putFileLossless(zos, "covers/${manga.id}_cover.$coverExt", coverFile)
                     }
 
                     // Internal or referenced media lossless copy
@@ -157,9 +193,7 @@ object BackupExportManager {
                                 val files = FileParserService.collectOrderedFolderImages(dir)
                                 files.forEach { f ->
                                     val rel = runCatching { f.relativeTo(dir).invariantSeparatorsPath }.getOrDefault(f.name)
-                                    zos.putNextEntry(ZipEntry("manga_folders/${manga.id}/$rel"))
-                                    f.inputStream().use { it.copyTo(zos) }
-                                    zos.closeEntry()
+                                    putFileLossless(zos, "manga_folders/${manga.id}/$rel", f)
                                 }
                                 fileEntries.add(BackupFileEntry(manga.id, "folder:${manga.id}", files.sumOf { it.length() }))
                             } else if (!manga.fileUri.isNullOrBlank()) {
@@ -186,9 +220,7 @@ object BackupExportManager {
                             val safeName = "${manga.id}_${manga.originalFilename.replace(Regex("[^a-zA-Z0-9._-]"), "_")}"
                             val internal = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.isFile }
                             if (internal != null) {
-                                zos.putNextEntry(ZipEntry("manga_files/$safeName"))
-                                internal.inputStream().use { it.copyTo(zos) }
-                                zos.closeEntry()
+                                putFileLossless(zos, "manga_files/$safeName", internal)
                                 fileEntries.add(BackupFileEntry(manga.id, safeName, internal.length()))
                             } else if (!manga.fileUri.isNullOrBlank()) {
                                 runCatching {
@@ -229,7 +261,7 @@ object BackupExportManager {
 
                 onProgress("Guardando manifiesto .kurobackup...")
                 zos.putNextEntry(ZipEntry("manifest.json"))
-                zos.write(json.encodeToString(payload).toByteArray(Charsets.UTF_8))
+                zos.write(compactJson.encodeToString(payload).toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
             }
         } ?: throw IllegalStateException("No se pudo escribir el archivo .kurobackup.")

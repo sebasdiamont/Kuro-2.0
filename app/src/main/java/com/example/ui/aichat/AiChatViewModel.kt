@@ -23,6 +23,7 @@ import com.example.data.aichat.AiChatGlobalConfig
 import com.example.data.aichat.AiChatLinkImportOutcome
 import com.example.data.aichat.AiChatLinkImportResult
 import com.example.data.aichat.AiChatLinkImporter
+import com.example.data.aichat.AiChatGgufEngine
 import com.example.data.aichat.AiChatLocalApiServerStatus
 import com.example.data.aichat.AiChatLocalMetrics
 import com.example.data.aichat.AiChatLocalModel
@@ -281,6 +282,13 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         val hints = computeKeyHints(updatedConfig.normalizedProviders())
         val bytes = store.estimateStorageBytes()
 
+        val previousCrashModel = runCatching {
+            AiChatGgufEngine.consumePreviousNativeCrash(getApplication())
+        }.getOrNull()
+        val crashDiagnostic = previousCrashModel?.let { crashedLabel ->
+            "El cierre anterior ocurrió al cargar «$crashedLabel». Suele deberse a memoria RAM insuficiente, descarga incompleta o una arquitectura no compatible con esta versión de llama.cpp (prueba Gemma 2 2B, Llama 3.2 1B o Qwen 2.5 1.5B)."
+        }
+
         _uiState.value = AiChatUiState(
             isLoaded = true,
             globalConfig = updatedConfig,
@@ -290,7 +298,8 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             activeConversation = activeConv,
             keyHintsByProviderId = hints,
             hasProxyPassword = vault.hasProxyPassword(),
-            storageBytes = bytes
+            storageBytes = bytes,
+            errorMessage = crashDiagnostic
         )
         if (updatedConfig.localApiServerEnabled) {
             AiChatLocalOpenAiServer.start(
@@ -864,13 +873,33 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
     // Messaging & streaming
     // -------------------------------------------------------------------------
 
-    fun sendMessage(rawText: String) {
+    fun sendMessage(rawText: String, allowEmpty: Boolean = false) {
         val text = rawText.trim()
-        if (text.isEmpty()) return
         val state = _uiState.value
         val character = state.activeCharacter ?: return
         val conversation = state.activeConversation ?: return
         if (state.streamingByConversation.containsKey(conversation.id)) return
+
+        if (text.isEmpty()) {
+            if (!allowEmpty) return
+            val lastMsg = conversation.messages.lastOrNull()
+            if (lastMsg?.isError == true) {
+                retryFailedTurn(lastMsg.id)
+            } else {
+                // Empty send triggers a natural reply / continuation without polluting chat with a blank user bubble
+                val trailingPrompt = if (lastMsg?.role == "assistant" && !lastMsg.isError && lastMsg.content.isNotBlank()) {
+                    "Continúa la respuesta o la escena de forma natural desde el punto exacto donde lo dejaste, manteniendo el mismo tono y estilo."
+                } else {
+                    null
+                }
+                launchAssistantGeneration(
+                    character = character,
+                    baseConversation = conversation,
+                    syntheticTrailingUserPrompt = trailingPrompt
+                )
+            }
+            return
+        }
 
         val now = System.currentTimeMillis()
         val userMsg = AiChatMessage(
@@ -885,10 +914,15 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             conversation.title
         }
+        val cleanedPrevious = if (conversation.messages.lastOrNull()?.isError == true) {
+            conversation.messages.dropLast(1)
+        } else {
+            conversation.messages
+        }
         val updatedConv = conversation.copy(
             title = autoTitle,
             updatedAtMs = now,
-            messages = conversation.messages + userMsg
+            messages = cleanedPrevious + userMsg
         )
 
         viewModelScope.launch {
@@ -902,6 +936,56 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             }
             launchAssistantGeneration(character, updatedConv)
         }
+    }
+
+    fun retryFailedTurn(errorMessageId: String? = null) {
+        val state = _uiState.value
+        val character = state.activeCharacter ?: return
+        val conversation = state.activeConversation ?: return
+        if (state.streamingByConversation.containsKey(conversation.id)) return
+
+        val cleanedMessages = if (errorMessageId != null) {
+            conversation.messages.filterNot { it.id == errorMessageId }
+        } else {
+            val lastErrIdx = conversation.messages.indexOfLast { it.isError }
+            if (lastErrIdx >= 0) conversation.messages.filterIndexed { i, _ -> i != lastErrIdx } else conversation.messages
+        }
+        val cleanedConv = conversation.copy(
+            updatedAtMs = System.currentTimeMillis(),
+            messages = cleanedMessages
+        )
+        viewModelScope.launch {
+            val summaries = store.saveConversation(cleanedConv)
+            _uiState.update {
+                it.copy(
+                    conversationSummaries = summaries,
+                    activeConversation = if (it.activeConversation?.id == cleanedConv.id) cleanedConv else it.activeConversation,
+                    errorMessage = null
+                )
+            }
+            launchAssistantGeneration(character, cleanedConv)
+        }
+    }
+
+    fun continueLastAssistantMessage(targetMessageId: String? = null) {
+        val state = _uiState.value
+        val character = state.activeCharacter ?: return
+        val conversation = state.activeConversation ?: return
+        if (state.streamingByConversation.containsKey(conversation.id)) return
+
+        val msgs = conversation.messages
+        val baseMsgs = if (targetMessageId != null) {
+            val idx = msgs.indexOfFirst { it.id == targetMessageId }
+            if (idx >= 0) msgs.subList(0, idx + 1) else msgs
+        } else {
+            msgs.filterNot { it.isError }
+        }
+        val baseConv = conversation.copy(messages = baseMsgs)
+        launchAssistantGeneration(
+            character = character,
+            baseConversation = baseConv,
+            syntheticTrailingUserPrompt = "Continúa exactamente donde terminaste en tu último mensaje, sin repetir lo anterior ni añadir introducciones."
+        )
     }
 
     fun switchMessageSwipe(messageId: String, delta: Int, syncSwipes: List<String>? = null) {
@@ -950,15 +1034,17 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         val targetIdx = if (targetMessageId != null) {
             msgs.indexOfFirst { it.id == targetMessageId }
         } else {
-            msgs.indexOfLast { it.role == "assistant" && !it.isGreeting && !it.isError }
+            msgs.indexOfLast { it.role == "assistant" && !it.isGreeting }
         }
         if (targetIdx < 0) {
-            if (msgs.any { it.role == "user" }) {
-                launchAssistantGeneration(character, conversation)
-            }
+            launchAssistantGeneration(character, conversation)
             return
         }
         val targetMsg = msgs[targetIdx]
+        if (targetMsg.isError) {
+            retryFailedTurn(targetMsg.id)
+            return
+        }
         val promptConversation = conversation.copy(
             messages = msgs.subList(0, targetIdx)
         )
@@ -1196,7 +1282,8 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
     private fun launchAssistantGeneration(
         character: AiChatCharacter,
         baseConversation: AiChatConversation,
-        targetSwipeMessageId: String? = null
+        targetSwipeMessageId: String? = null,
+        syntheticTrailingUserPrompt: String? = null
     ) {
         val convId = baseConversation.id
         val stateSnapshot = _uiState.value
@@ -1215,7 +1302,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             activePersona = activePersona,
             promptControl = global.promptControl,
             localModel = localModel,
-            draftMessage = null
+            draftMessage = syntheticTrailingUserPrompt
         )
         val builtPrompt = inspection.builtPrompt
         val apiKey = vault.getApiKey(effective.provider.id)
@@ -1230,21 +1317,45 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
-            val result = if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
-                if (localModel == null) {
-                    AiChatCompletionResult.Failure(
-                        "No hay ningún modelo privado local seleccionado. Importa un archivo de modelo en Ajustes generales → Modelos locales."
-                    )
+            val result: AiChatCompletionResult = try {
+                if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                    if (localModel == null) {
+                        AiChatCompletionResult.Failure(
+                            "No hay ningún modelo local seleccionado. Descarga o importa un modelo en Modelos locales."
+                        )
+                    } else {
+                        AiChatLocalModelEngine.generateStream(
+                            context = getApplication(),
+                            conversationId = convId,
+                            model = localModel,
+                            prompt = builtPrompt,
+                            charName = character.name,
+                            userName = effectiveUserName,
+                            params = effective.generationParams,
+                            stream = effective.appearance.streamingEnabled,
+                            onDelta = { delta ->
+                                _uiState.update { current ->
+                                    val existing = current.streamingByConversation[convId] ?: return@update current
+                                    current.copy(
+                                        streamingByConversation = current.streamingByConversation +
+                                            (convId to existing.copy(partialText = existing.partialText + delta))
+                                    )
+                                }
+                            }
+                        )
+                    }
                 } else {
-                    AiChatLocalModelEngine.generateStream(
+                    AiChatApiClient.streamOrSendChat(
                         context = getApplication(),
-                        conversationId = convId,
-                        model = localModel,
+                        provider = effective.provider,
+                        modelId = effective.modelId,
+                        apiKey = apiKey,
+                        proxyConfig = global.proxy,
+                        proxyPassword = proxyPassword,
                         prompt = builtPrompt,
-                        charName = character.name,
-                        userName = effectiveUserName,
                         params = effective.generationParams,
                         stream = effective.appearance.streamingEnabled,
+                        onCallCreated = { call -> activeCalls[convId] = call },
                         onDelta = { delta ->
                             _uiState.update { current ->
                                 val existing = current.streamingByConversation[convId] ?: return@update current
@@ -1256,27 +1367,15 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     )
                 }
-            } else {
-                AiChatApiClient.streamOrSendChat(
-                    context = getApplication(),
-                    provider = effective.provider,
-                    modelId = effective.modelId,
-                    apiKey = apiKey,
-                    proxyConfig = global.proxy,
-                    proxyPassword = proxyPassword,
-                    prompt = builtPrompt,
-                    params = effective.generationParams,
-                    stream = effective.appearance.streamingEnabled,
-                    onCallCreated = { call -> activeCalls[convId] = call },
-                    onDelta = { delta ->
-                        _uiState.update { current ->
-                            val existing = current.streamingByConversation[convId] ?: return@update current
-                            current.copy(
-                                streamingByConversation = current.streamingByConversation +
-                                    (convId to existing.copy(partialText = existing.partialText + delta))
-                            )
-                        }
-                    }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                AiChatCompletionResult.Cancelled(
+                    _uiState.value.streamingByConversation[convId]?.partialText.orEmpty()
+                )
+            } catch (t: Throwable) {
+                AiChatCompletionResult.Failure(
+                    message = t.message?.takeIf { it.isNotBlank() }?.take(220)
+                        ?: "No se pudo completar la respuesta. Pulsa Reintentar.",
+                    partialText = _uiState.value.streamingByConversation[convId]?.partialText.orEmpty()
                 )
             }
 
@@ -1386,7 +1485,8 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                                 conversationSummaries = summaries,
                                 activeConversation = if (current.activeConversation?.id == convId) savedConv else current.activeConversation,
                                 streamingByConversation = current.streamingByConversation - convId,
-                                errorMessage = result.message
+                                // Error is rendered cleanly inline inside the chat card with Retry/Dismiss
+                                errorMessage = null
                             )
                         }
                     }
