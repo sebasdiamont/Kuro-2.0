@@ -1243,13 +1243,19 @@ object WebSeriesCrawler {
         accept: String
     ): String? {
         val cookieHeader = webtoonsCookieHeader(cookies, locale)
+        val headers = buildMap {
+            if (!accept.contains("text/html", ignoreCase = true)) {
+                put("X-Requested-With", "XMLHttpRequest")
+            }
+            put("Accept", accept)
+        }
         repeat(2) { attempt ->
             try {
                 return httpGetText(
                     targetUrl = targetUrl,
                     cookies = cookieHeader,
                     referer = referer,
-                    additionalHeaders = mapOf("X-Requested-With" to "XMLHttpRequest", "Accept" to accept)
+                    additionalHeaders = headers
                 )
             } catch (e: SocketException) {
                 if (attempt == 1) throw e

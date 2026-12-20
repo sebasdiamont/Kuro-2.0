@@ -443,8 +443,13 @@ object OriginalQualityOracle {
         val isExplicitThumb = metric.isThumbnailFlagged ||
             WebPageImageScanner.isLikelyThumbnailUrl(metric.urlUsed) ||
             isThumbSubdomainUrl(metric.urlUsed)
+        val isFullWidthStrip = !isExplicitThumb &&
+            baseline.hasHighResConsensus &&
+            metric.width >= 500 &&
+            metric.height >= 180 &&
+            metric.width >= (baseline.medianShortSide * 0.85f).toInt()
 
-        if (metric.longSide < 480) {
+        if (!isFullWidthStrip && metric.longSide < 480) {
             return PageQualityVerdict(
                 needsRescue = true,
                 reason = "Resolución muy baja (${metric.width}x${metric.height})"
@@ -457,13 +462,13 @@ object OriginalQualityOracle {
             )
         }
         if (baseline.hasHighResConsensus) {
-            if (metric.longSide < (baseline.medianLongSide * 0.65f).toInt()) {
+            if (!isFullWidthStrip && metric.longSide < (baseline.medianLongSide * 0.65f).toInt()) {
                 return PageQualityVerdict(
                     needsRescue = true,
                     reason = "Inferior a mediana del capítulo (${metric.longSide}px vs ${baseline.medianLongSide}px)"
                 )
             }
-            if (baseline.medianArea > 0L && metric.area < (baseline.medianArea * 0.42f).toLong()) {
+            if (!isFullWidthStrip && baseline.medianArea > 0L && metric.area < (baseline.medianArea * 0.42f).toLong()) {
                 return PageQualityVerdict(
                     needsRescue = true,
                     reason = "Área inferior a la del capítulo (${metric.width}x${metric.height})"

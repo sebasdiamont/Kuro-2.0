@@ -92,10 +92,10 @@ object WebMangaCreator {
             .dispatcher(httpDispatcher)
             .connectionPool(ConnectionPool(256, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(25, TimeUnit.SECONDS)
-            .callTimeout(50, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -106,10 +106,10 @@ object WebMangaCreator {
         OkHttpClient.Builder()
             .protocols(listOf(Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(25, TimeUnit.SECONDS)
-            .callTimeout(50, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -160,7 +160,7 @@ object WebMangaCreator {
 
     private fun hostStateFor(hostKey: String): HostTrafficState =
         hostTrafficStates.computeIfAbsent(hostKey) {
-            HostTrafficState(initialLimit = 10)
+            HostTrafficState(initialLimit = 20)
         }
 
     private fun recordHostOutcome(
@@ -174,7 +174,7 @@ object WebMangaCreator {
         val hostKey = extractHostKey(urlStr)
         if (hostKey.isBlank()) return
         val state = hostStateFor(hostKey)
-        val maxCap = if (isCloudflareSensitiveGalleryHost(hostKey)) 16 else 28
+        val maxCap = if (isCloudflareSensitiveGalleryHost(hostKey)) 16 else 36
         val nowMono = System.nanoTime() / 1_000_000L
         synchronized(state.lock) {
             when {
@@ -183,8 +183,8 @@ object WebMangaCreator {
                     state.consecutiveTransient = 0
                     state.consecutiveOk++
                     // AIMD additive increase: ramp healthy CDNs smoothly (capped lower on Cloudflare-sensitive galleries)
-                    if (state.consecutiveOk >= 8 && state.maxPermits < maxCap) {
-                        state.maxPermits = (state.maxPermits + 2).coerceAtMost(maxCap)
+                    if (state.consecutiveOk >= 6 && state.maxPermits < maxCap) {
+                        state.maxPermits = (state.maxPermits + 4).coerceAtMost(maxCap)
                         state.consecutiveOk = 0
                     }
                     state.lock.notifyAll()
@@ -422,8 +422,10 @@ object WebMangaCreator {
     ): Boolean {
         val maxDim = maxOf(w, h)
         val minDim = minOf(w, h)
-        if (maxDim < 480 || (minDim < 180 && maxDim < 600)) return true
-        if ((WebPageImageScanner.isLikelyThumbnailUrl(usedUrl) || OriginalQualityOracle.isThumbSubdomainUrl(usedUrl)) && maxDim < 820) {
+        val isThumbUrl = WebPageImageScanner.isLikelyThumbnailUrl(usedUrl) || OriginalQualityOracle.isThumbSubdomainUrl(usedUrl)
+        val isWideDirectStrip = !isThumbUrl && w >= 600 && h >= 180
+        if (!isWideDirectStrip && (maxDim < 480 || (minDim < 180 && maxDim < 600))) return true
+        if (isThumbUrl && maxDim < 820) {
             return true
         }
         if (domWidth >= 600 && w in 1 until ((domWidth * 0.72f).toInt())) return true
@@ -1164,7 +1166,9 @@ object WebMangaCreator {
                                         val shouldTryViewerInPass1 = if (out.payload == null) {
                                             !hasVerifiedDirectHighUrl
                                         } else {
-                                            out.payload.isThumbnailWarning || maxOf(out.payload.width, out.payload.height) < 600
+                                            val isValidWideStrip = !out.payload.isThumbnailWarning &&
+                                                out.payload.width >= 600 && out.payload.height >= 180
+                                            out.payload.isThumbnailWarning || (!isValidWideStrip && maxOf(out.payload.width, out.payload.height) < 600)
                                         }
                                         if (!task.img.isCanvasDataUri && !isCancelledCheck() &&
                                             !task.img.viewerPageUrl.isNullOrBlank() &&
@@ -1712,7 +1716,7 @@ object WebMangaCreator {
                 if (pass2Slots.isNotEmpty()) {
                     val sampleUrls = pass2Slots.mapNotNull { it.img.highResUrl ?: it.img.url }
                     val isCfGalleryBatch = sampleUrls.any { isCloudflareSensitiveGalleryHost(extractHostKey(it)) }
-                    val settleMs = if (wasAnyHostRateLimited(sampleUrls)) 1200L else 400L
+                    val settleMs = if (wasAnyHostRateLimited(sampleUrls)) 900L else 100L
                     resetHostTrafficBurstFlags(sampleUrls)
                     runCatching { android.webkit.CookieManager.getInstance()?.flush() }
                     sampleUrls.forEach { invalidateHostCookies(it) }
@@ -2048,6 +2052,13 @@ object WebMangaCreator {
                             if (origImg.isCanvasDataUri || origImg.url.startsWith("file:", ignoreCase = true) ||
                                 origImg.url.startsWith("data:image/", ignoreCase = true)
                             ) continue
+                            val usedHost = extractHostKey(metric.urlUsed)
+                            val isDirectWebtoonStrip = !meta.isThumbnailWarning &&
+                                meta.width >= 600 &&
+                                (usedHost.contains("pstatic.net") || usedHost.contains("webtoons.com")) &&
+                                !WebPageImageScanner.isLikelyThumbnailUrl(metric.urlUsed) &&
+                                !OriginalQualityOracle.isThumbSubdomainUrl(metric.urlUsed)
+                            if (isDirectWebtoonStrip) continue
                             rescueTasks.add(
                                 RescueTask(
                                     chIdx = chIdx,
@@ -3605,10 +3616,17 @@ object WebMangaCreator {
             }
         }
 
+        val baseHighIsThumb = !baseHighResUrl.isNullOrBlank() && (
+            WebPageImageScanner.isLikelyThumbnailUrl(baseHighResUrl) ||
+                OriginalQualityOracle.isThumbSubdomainUrl(baseHighResUrl)
+            )
+        val hasCleanExplicitHighRes = !baseHighResUrl.isNullOrBlank() &&
+            !baseHighIsThumb &&
+            !isExplicitResizeProxyOrParam(baseHighResUrl)
+
         // 1. Explicit high-res URL from DOM (data-full, data-original, srcset max, <a href="...jpg">)
         if (!baseHighResUrl.isNullOrBlank()) {
             addSpec(baseHighResUrl, referer, isUpgrade = true)
-            val baseHighIsThumb = WebPageImageScanner.isLikelyThumbnailUrl(baseHighResUrl) || OriginalQualityOracle.isThumbSubdomainUrl(baseHighResUrl)
             if (!skipSpeculativeForHost || baseHighIsThumb || isPredictableGalleryHost || forceCheckAllCandidates) {
                 deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = forceCheckAllCandidates).forEach {
                     addSpec(it, referer, isUpgrade = true, isSpeculative = !forceCheckAllCandidates)
@@ -3633,7 +3651,8 @@ object WebMangaCreator {
             if (normCand.isNotBlank() && !normCand.equals(baseImageUrl, ignoreCase = true)) {
                 val candIsThumb = WebPageImageScanner.isLikelyThumbnailUrl(normCand)
                 if (!candIsThumb) {
-                    addSpec(normCand, referer, isUpgrade = true)
+                    val markSpeculative = !forceCheckAllCandidates && hasCleanExplicitHighRes
+                    addSpec(normCand, referer, isUpgrade = true, isSpeculative = markSpeculative)
                     if (!skipSpeculativeForHost) {
                         deriveFullResolutionCandidates(normCand, includeSpeculative = false).forEach {
                             addSpec(it, referer, isUpgrade = true, isSpeculative = true)
@@ -3696,6 +3715,7 @@ object WebMangaCreator {
             }
             val area = w.toLong() * h.toLong()
             val maxDim = maxOf(w, h)
+            val minDim = minOf(w, h)
             val isThumb = isLowResThumbnailDims(w, h, finalUrl, image.width)
             val candidatePayload = VerifiedImagePayload(
                 bytes = finalBytes,
@@ -3710,7 +3730,7 @@ object WebMangaCreator {
                 bestArea = area
                 bestPayload = candidatePayload
             }
-            return !isThumb && maxDim >= 850
+            return !isThumb && ((maxDim >= 640 && minDim >= 280) || (w >= 600 && h >= 180))
         }
 
         fun testCandidateSpec(spec: CandidateSpec, maxRetries: Int): Boolean {
@@ -3729,7 +3749,8 @@ object WebMangaCreator {
                     isCancelledOrPaused = isCancelledOrPaused,
                     maxRetries = maxRetries,
                     activeCalls = activeCalls,
-                    preferHttp1 = preferHttp1
+                    preferHttp1 = preferHttp1,
+                    skipHostPenalty = spec.isSpeculativeDerived
                 )
             }
             val rawOutcome = attempt.getOrNull()
@@ -3746,7 +3767,7 @@ object WebMangaCreator {
             return acceptCandidateOutcome(rawOutcome.first, rawOutcome.second, rawOutcome.third, spec)
         }
 
-        // Phase 1: Single unified network pass — keep testing while upgrades remain unless genuine high-res (>=850/1100px) is secured
+        // Phase 1: Direct-original fast path — stop immediately once a verified non-thumbnail original is secured
         for (i in candidatesToTest.indices) {
             if (isCancelledOrPaused()) {
                 return FetchAttemptResult(error = "Pausado")
@@ -3765,16 +3786,29 @@ object WebMangaCreator {
             }
             val currentBest = bestPayload
             val currentMaxDim = currentBest?.let { maxOf(it.width, it.height) } ?: 0
+            val currentMinDim = currentBest?.let { minOf(it.width, it.height) } ?: 0
+            val isDirectCleanHit = !forceCheckAllCandidates &&
+                !isBaseThumb &&
+                !isExplicitProxy &&
+                currentBest != null &&
+                !currentBest.isThumbnailWarning &&
+                !WebPageImageScanner.isLikelyThumbnailUrl(currentBest.urlUsed) &&
+                !OriginalQualityOracle.isThumbSubdomainUrl(currentBest.urlUsed) &&
+                !isExplicitResizeProxyOrParam(currentBest.urlUsed) &&
+                ((currentMaxDim >= 640 && currentMinDim >= 280) || (currentBest.width >= 600 && currentBest.height >= 180))
+            if (!forceCheckAllCandidates && !spec.isSpeculativeDerived && isDirectCleanHit) {
+                break
+            }
             val minPreferredLongestSide = if (baseViewerUrl != null || isBaseThumb || isExplicitProxy) {
                 maxOf(1000, targetMinLongestSide)
             } else {
-                maxOf(850, targetMinLongestSide)
+                minOf(targetMinLongestSide, 640)
             }
             val currentIsVerifiedOriginal = currentBest != null &&
                 !currentBest.isThumbnailWarning &&
                 !WebPageImageScanner.isLikelyThumbnailUrl(currentBest.urlUsed) &&
                 !OriginalQualityOracle.isThumbSubdomainUrl(currentBest.urlUsed) &&
-                currentMaxDim >= minPreferredLongestSide
+                (currentMaxDim >= minPreferredLongestSide || isDirectCleanHit)
             val isVerifiedPredictableOriginal = isPredictableGalleryHost &&
                 currentBest != null &&
                 !currentBest.isThumbnailWarning &&
@@ -3785,7 +3819,7 @@ object WebMangaCreator {
                 val rem = candidatesToTest[idx]
                 rem.isUpgrade && !rem.isSpeculativeDerived && rem.url !in cacheEvaluatedUrls
             }
-            val remainingHighPotentialUpgrades = (isBaseThumb || isExplicitProxy || currentMaxDim < minPreferredLongestSide) &&
+            val remainingHighPotentialUpgrades = (isBaseThumb || isExplicitProxy || (!isDirectCleanHit && currentMaxDim < minPreferredLongestSide)) &&
                 (i + 1 until candidatesToTest.size).any { idx ->
                     val rem = candidatesToTest[idx]
                     rem.isUpgrade && rem.url !in cacheEvaluatedUrls
@@ -4936,7 +4970,8 @@ object WebMangaCreator {
         isCancelledOrPaused: () -> Boolean = { false },
         maxRetries: Int = 1,
         activeCalls: MutableSet<okhttp3.Call>? = null,
-        preferHttp1: Boolean = false
+        preferHttp1: Boolean = false,
+        skipHostPenalty: Boolean = false
     ): Triple<ByteArray, String, String>? {
         val imgHostKey = runCatching { URL(rawUrl).host?.lowercase().orEmpty() }.getOrDefault("")
         val originRef = extractOriginReferer(referer)
@@ -4972,7 +5007,16 @@ object WebMangaCreator {
             val (modeId, activeReferer) = refererCandidates[refererIdx.coerceAtMost(refererCandidates.lastIndex)]
             val t0 = System.nanoTime() / 1_000_000L
             val res = runCatching {
-                fetchImageBytes(rawUrl, activeReferer, userAgent, cookies, isCancelledOrPaused, activeCalls, useHttp1 = useHttp1)
+                fetchImageBytes(
+                    rawUrl,
+                    activeReferer,
+                    userAgent,
+                    cookies,
+                    isCancelledOrPaused,
+                    activeCalls,
+                    useHttp1 = useHttp1,
+                    skipHostPenalty = skipHostPenalty
+                )
             }
             val elapsed = ((System.nanoTime() / 1_000_000L) - t0).coerceAtLeast(1L)
             val value = res.getOrNull()
@@ -5021,11 +5065,11 @@ object WebMangaCreator {
                     // Automatically downgrade failing HTTP/2 streams (RST_STREAM / reset / incomplete read) to clean HTTP/1.1
                     useHttp1 = true
                 }
-                val jitter = java.util.concurrent.ThreadLocalRandom.current().nextLong(100L, 450L)
+                val jitter = java.util.concurrent.ThreadLocalRandom.current().nextLong(80L, 280L)
                 val backoffMs = if (isRateLimited) {
-                    ((lastError as HttpRateLimitedException).retryAfterMs + jitter).coerceIn(450L, 6_000L)
+                    ((lastError as HttpRateLimitedException).retryAfterMs + jitter).coerceIn(350L, 5_000L)
                 } else {
-                    (250L * (sleepRetriesUsed + 1) + jitter).coerceAtMost(3_000L)
+                    (200L * (sleepRetriesUsed + 1) + jitter).coerceAtMost(2_000L)
                 }
                 sleepRetriesUsed++
                 sleepInterruptibly(backoffMs, isCancelledOrPaused)
@@ -5044,7 +5088,8 @@ object WebMangaCreator {
         cookies: String,
         isCancelledOrPaused: () -> Boolean = { false },
         activeCalls: MutableSet<okhttp3.Call>? = null,
-        useHttp1: Boolean = false
+        useHttp1: Boolean = false,
+        skipHostPenalty: Boolean = false
     ): Triple<ByteArray, String, String>? {
         val normalizedRaw = normalizeFetchUrl(rawUrl, referer)
         if (normalizedRaw.startsWith("data:image/", ignoreCase = true)) {
@@ -5128,14 +5173,18 @@ object WebMangaCreator {
                         }
                         if (code == 429 || code == 503) {
                             val retryAfterMs = (resp.header("Retry-After")?.trim()?.toLongOrNull() ?: 2L) * 1000L
-                            recordHostOutcome(currentUrl, statusCode = code, isRateLimited = true, retryAfterMs = retryAfterMs)
+                            if (!skipHostPenalty) {
+                                recordHostOutcome(currentUrl, statusCode = code, isRateLimited = true, retryAfterMs = retryAfterMs)
+                            }
                             throw HttpRateLimitedException(retryAfterMs, "Límite temporal del servidor (HTTP $code)")
                         }
                         if (code !in 200..299) {
-                            if (code == 403) {
-                                recordHostOutcome(currentUrl, statusCode = code)
-                            } else if (code in setOf(408, 500, 502, 504)) {
-                                recordHostOutcome(currentUrl, statusCode = code, isTransientError = true)
+                            if (!skipHostPenalty) {
+                                if (code == 403) {
+                                    recordHostOutcome(currentUrl, statusCode = code)
+                                } else if (code in setOf(408, 500, 502, 504)) {
+                                    recordHostOutcome(currentUrl, statusCode = code, isTransientError = true)
+                                }
                             }
                             val reason = when (code) {
                                 403 -> "HTTP 403 Acceso denegado"
@@ -5155,14 +5204,16 @@ object WebMangaCreator {
                             isCancelledOrPaused = isCancelledOrPaused
                         )
                         if (rawContentLength > 0L && bytes.size.toLong() < rawContentLength) {
-                            recordHostOutcome(currentUrl, isTransientError = true)
+                            if (!skipHostPenalty) {
+                                recordHostOutcome(currentUrl, isTransientError = true)
+                            }
                             throw IOException("Descarga de imagen incompleta (${bytes.size}/$rawContentLength bytes)")
                         }
                         recordHostOutcome(currentUrl, isSuccess = true)
                         Triple(bytes, contentType, currentUrl)
                     }
                 } catch (ioe: IOException) {
-                    if (ioe !is HttpStatusException && ioe !is HttpRateLimitedException) {
+                    if (!skipHostPenalty && ioe !is HttpStatusException && ioe !is HttpRateLimitedException) {
                         recordHostOutcome(currentUrl, isTransientError = true)
                     }
                     throw ioe
