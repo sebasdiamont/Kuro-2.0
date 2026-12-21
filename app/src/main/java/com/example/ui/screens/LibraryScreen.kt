@@ -130,6 +130,7 @@ fun LibraryScreen(
     onMoveToVault: (Set<String>, String?) -> Unit = { _, _ -> },
     onUnlockVault: suspend (CharArray) -> Boolean = { false },
     onGoToPrivateVault: () -> Unit = {},
+    onSaveToDevice: ((MangaItem) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -468,6 +469,7 @@ fun LibraryScreen(
                             onTranslate = onTranslate,
                             onEnhance = onEnhanceItem,
                             onMoveToVault = { item -> moveVaultIds = setOf(item.id) },
+                            onSaveToDevice = onSaveToDevice,
                             selectionMode = selectionMode,
                             isSelected = manga.id in selectedIds,
                             onLongSelect = { item ->
@@ -503,6 +505,7 @@ fun LibraryScreen(
                                 onTranslate = onTranslate,
                                 onEnhance = onEnhanceItem,
                                 onMoveToVault = { item -> moveVaultIds = setOf(item.id) },
+                                onSaveToDevice = onSaveToDevice,
                                 selectionMode = selectionMode,
                                 isSelected = manga.id in selectedIds,
                                 onLongSelect = { item ->

@@ -1195,6 +1195,9 @@ data class AppSettings(
     val translatorProviderId: String = "google_docs",
     val offscreenWebViewConcurrency: Int = 4,
     val webCaptureAutoScrollEnabled: Boolean = false,
+    val webAutoClearCacheEnabled: Boolean = false,
+    val webAutoClearCacheIntervalMinutes: Int = 5,
+    val webAutoClearCacheKeepLogins: Boolean = true,
     val aiMaxRamMb: Int = 0,
     val geminiApiKey: String = "", // deprecated legacy field; migrated automatically to SecureTranslationCredentialStore
     val bookTranslationTargetLang: String = "es",

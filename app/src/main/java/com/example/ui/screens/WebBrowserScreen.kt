@@ -10,6 +10,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Message
 import android.os.SystemClock
 import android.util.Base64
@@ -285,7 +286,7 @@ class PersistentKuroWebHolder(
     }
     private val directExtractBuffers = ConcurrentHashMap<String, Pair<String, StringBuilder>>()
     private val sniffedVideosByTab = ConcurrentHashMap<String, MutableList<SniffedVideoStream>>()
-    private val sniffedImagesByTab = ConcurrentHashMap<String, MutableList<String>>()
+    private val sniffedImagesByTab = ConcurrentHashMap<String, LinkedHashSet<String>>()
     var onBlobDownloadCaptured: ((file: File, filename: String, mimeType: String?) -> Unit)? = null
     var onBlobDownloadError: ((String) -> Unit)? = null
     var onManualBlobImagesResolved: ((String) -> Unit)? = null
@@ -368,26 +369,48 @@ class PersistentKuroWebHolder(
         }
     }
 
-    fun recordSniffedImage(tabId: String, imageUrl: String) {
-        if (!imageUrl.startsWith("http", ignoreCase = true)) return
-        val list = sniffedImagesByTab.getOrPut(tabId) {
-            Collections.synchronizedList(mutableListOf())
-        }
-        synchronized(list) {
-            if (!list.contains(imageUrl)) {
-                if (list.size >= 100) list.removeAt(0)
-                list.add(imageUrl)
+    fun clearAllWebCaches(includeDiskFiles: Boolean = true) {
+        chunkAssembler.cleanupAll()
+        manualBlobBuffers.clear()
+        directExtractBuffers.clear()
+        tabPool.values.forEach { wv ->
+            if (!isWebViewDead(wv)) {
+                wv.post {
+                    if (!isWebViewDead(wv)) {
+                        runCatching { wv.clearCache(includeDiskFiles) }
+                        runCatching { wv.clearFormData() }
+                    }
+                }
             }
         }
     }
 
+    fun recordSniffedImage(tabId: String, imageUrl: String) {
+        if (!imageUrl.startsWith("http", ignoreCase = true)) return
+        val set = sniffedImagesByTab.getOrPut(tabId) {
+            LinkedHashSet(64)
+        }
+        synchronized(set) {
+            if (set.size >= 100 && !set.contains(imageUrl)) {
+                val it = set.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+            set.add(imageUrl)
+        }
+    }
+
     fun clearSniffedImages(tabId: String) {
-        sniffedImagesByTab[tabId]?.clear()
+        sniffedImagesByTab[tabId]?.let { set ->
+            synchronized(set) { set.clear() }
+        }
     }
 
     fun getSniffedImages(tabId: String): List<String> {
-        val list = sniffedImagesByTab[tabId] ?: return emptyList()
-        return synchronized(list) { list.toList() }
+        val set = sniffedImagesByTab[tabId] ?: return emptyList()
+        return synchronized(set) { set.toList() }
     }
 
     fun recordSniffedVideo(tabId: String, stream: SniffedVideoStream) {
@@ -510,12 +533,21 @@ class PersistentKuroWebHolder(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         )
+        runCatching { wv.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null) }
         wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
             loadsImagesAutomatically = true
+            blockNetworkImage = false
+            cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                offscreenPreRaster = true
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                safeBrowsingEnabled = false
+            }
             builtInZoomControls = true
             displayZoomControls = false
             useWideViewPort = true
@@ -778,6 +810,7 @@ fun WebBrowserScreen(
     onSaveWebScrollY: (Int) -> Unit = {},
     onConsumeRestoreScrollY: () -> Unit = {},
     onClearWebCookies: () -> Unit = {},
+    onClearWebCacheOnly: () -> Unit = {},
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onToggleBookmark: (title: String, url: String) -> Unit,
     onAddBookmarkWithFolder: (title: String, url: String, folder: String) -> Unit = { t, u, _ -> onToggleBookmark(t, u) },
@@ -1585,9 +1618,17 @@ fun WebBrowserScreen(
             }
         }
 
+        var lastShieldUrl = ""
+        var lastShieldAtMs = 0L
+
         fun injectAdGuardShield(targetWebView: WebView?, pageUrl: String?) {
             if (!adGuardEnabledState) return
-            val currentHost = AdGuardDnsBlocker.extractHost(pageUrl).orEmpty()
+            val now = SystemClock.elapsedRealtime()
+            val normalizedPageUrl = pageUrl.orEmpty()
+            if (normalizedPageUrl == lastShieldUrl && (now - lastShieldAtMs) < 750L) return
+            lastShieldUrl = normalizedPageUrl
+            lastShieldAtMs = now
+            val currentHost = AdGuardDnsBlocker.extractHost(normalizedPageUrl).orEmpty()
             if (currentHost.isNotBlank() &&
                 (currentHost == allowOnceHostState || AdGuardDnsBlocker.isSafeBypassHost(currentHost))
             ) {
@@ -1597,6 +1638,24 @@ fun WebBrowserScreen(
                 AdGuardDnsBlocker.buildCosmeticAndPopupShieldJs(blockPopupsState),
                 null
             )
+        }
+
+        val recentMainRedirectKeys = ArrayDeque<Pair<Long, String>>()
+
+        fun isRedirectLoopingMainNav(rawUrl: String): Boolean {
+            val now = SystemClock.elapsedRealtime()
+            val norm = rawUrl.substringBefore('#')
+            while (recentMainRedirectKeys.isNotEmpty() && now - recentMainRedirectKeys.first().first > 6_000L) {
+                recentMainRedirectKeys.removeFirst()
+            }
+            recentMainRedirectKeys.addLast(now to norm)
+            val sameCount = recentMainRedirectKeys.count { it.second == norm }
+            if (sameCount >= 4) return true
+            if (recentMainRedirectKeys.size >= 10) {
+                val distinctHosts = recentMainRedirectKeys.mapNotNull { AdGuardDnsBlocker.extractHost(it.second) }.toSet()
+                if (distinctHosts.size <= 3) return true
+            }
+            return false
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -1680,7 +1739,20 @@ fun WebBrowserScreen(
                         reqUrl.startsWith("data:", ignoreCase = true) ||
                         isDirectDownloadDocumentUrl(reqUrl)
                     ) {
-                        queueExternalHttpDownload(url = reqUrl)
+                        queueExternalHttpDownload(
+                            url = reqUrl,
+                            userAgent = runCatching { view?.settings?.userAgentString }.getOrNull()
+                        )
+                        return true
+                    }
+                    if (request?.isForMainFrame == true && request.isRedirect && isRedirectLoopingMainNav(reqUrl)) {
+                        view?.stopLoading()
+                        showMessageState(
+                            s.t(
+                                "Bucle de redirección detenido. Si es una descarga ZIP, mantén pulsado el botón y elige descargar o revisa tu sesión.",
+                                "Redirect loop stopped. If this is a ZIP download, long-press the link or verify your session."
+                            )
+                        )
                         return true
                     }
                     false
@@ -1692,12 +1764,16 @@ fun WebBrowserScreen(
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 return try {
                     val reqUrl = request?.url?.toString().orEmpty()
-                    val host = request?.url?.host?.lowercase() ?: return null
+                    val host = request?.url?.host?.lowercase(Locale.ROOT) ?: return null
                     val currentUrlSnapshot = webHolder.ioActiveLoadedUrl
                     val adGuardOn = webHolder.ioAdGuardEnabled
                     val allowedOnce = host == webHolder.ioAllowOnceHost
                     val tabIdSnapshot = webHolder.ioActiveTabId
-                    if (adGuardOn && !allowedOnce && (
+                    val isImageReq = reqUrl.startsWith("http", ignoreCase = true) &&
+                        (request.requestHeaders?.get("Sec-Fetch-Dest").equals("image", ignoreCase = true) ||
+                            SNIFFED_IMAGE_EXT_REGEX.containsMatchIn(reqUrl))
+
+                    if (adGuardOn && !allowedOnce && !(isImageReq && AdGuardDnsBlocker.isSafeBypassHost(host)) && (
                             AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
                                 AdGuardDnsBlocker.isAdRequestUrl(reqUrl, currentUrlSnapshot)
                         )
@@ -1721,18 +1797,15 @@ fun WebBrowserScreen(
                         }
                         return WebResourceResponse(mime, "utf-8", ByteArrayInputStream(ByteArray(0)))
                     }
-                    if (WebPageVideoScanner.isLikelyVideoStreamUrl(reqUrl)) {
+                    if (isImageReq) {
+                        webHolder.recordSniffedImage(tabIdSnapshot, reqUrl)
+                    } else if (WebPageVideoScanner.isLikelyVideoStreamUrl(reqUrl)) {
                         val uaHeader = request.requestHeaders?.get("User-Agent").orEmpty()
                         val refHeader = request.requestHeaders?.get("Referer").orEmpty().ifBlank { currentUrlSnapshot }
                         webHolder.recordSniffedVideo(
                             tabIdSnapshot,
                             SniffedVideoStream(url = reqUrl, referer = refHeader, userAgent = uaHeader)
                         )
-                    } else if (reqUrl.startsWith("http", ignoreCase = true) &&
-                        (request.requestHeaders?.get("Sec-Fetch-Dest").equals("image", ignoreCase = true) ||
-                            SNIFFED_IMAGE_EXT_REGEX.containsMatchIn(reqUrl))
-                    ) {
-                        webHolder.recordSniffedImage(tabIdSnapshot, reqUrl)
                     }
                     null
                 } catch (_: Throwable) {
@@ -1883,28 +1956,43 @@ fun WebBrowserScreen(
                     onIncrementBlocked()
                     return false
                 }
+                val sourceUrl = activeLoadedUrlState
+                val sourceHost = AdGuardDnsBlocker.extractHost(sourceUrl).orEmpty()
+                val refererHeaders = if (sourceUrl.isNotBlank()) mapOf("Referer" to sourceUrl) else emptyMap()
                 val hitResult = runCatching { view?.hitTestResult }.getOrNull()
                 val hitType = hitResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
                 val hitExtra = hitResult?.extra.orEmpty()
                 if (hitExtra.isNotBlank() && (hitExtra.startsWith("http://", true) || hitExtra.startsWith("https://", true))) {
-                    if (view != null && !webHolder.isWebViewDead(view)) {
-                        runCatching { view.loadUrl(hitExtra) }
+                    if (isDirectDownloadDocumentUrl(hitExtra)) {
+                        queueExternalHttpDownload(
+                            url = hitExtra,
+                            userAgent = runCatching { view?.settings?.userAgentString }.getOrNull()
+                        )
+                        return false
                     }
-                    return false
+                    // If target="_blank" hits a download endpoint (/download, zip, etc.), let popup WebView resolve headers/DownloadListener without leaving or looping the gallery page
+                    val transportHint = resultMsg?.obj as? WebView.WebViewTransport
+                    if (!looksLikeDownloadEndpoint(hitExtra) || transportHint == null) {
+                        if (view != null && !webHolder.isWebViewDead(view)) {
+                            runCatching { view.loadUrl(hitExtra, refererHeaders) }
+                        }
+                        return false
+                    }
                 }
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                 if (!webHolder.tryAcquirePopupSlot()) {
                     return false
                 }
-                val sourceUrl = activeLoadedUrlState
-                val sourceHost = AdGuardDnsBlocker.extractHost(sourceUrl).orEmpty()
 
                 val popupBlocked = AtomicBoolean(false)
                 val popupDisposed = AtomicBoolean(false)
+                val popupHopCount = AtomicInteger(0)
                 val popup = runCatching {
                     WebView(context).apply {
                         this.settings.javaScriptEnabled = true
                         this.settings.domStorageEnabled = true
+                        this.settings.loadsImagesAutomatically = false
+                        this.settings.blockNetworkImage = true
                         this.settings.userAgentString = view?.settings?.userAgentString
                         runCatching {
                             val cm = CookieManager.getInstance()
@@ -1930,7 +2018,7 @@ fun WebBrowserScreen(
                     }
                 }
                 // Safety auto-cleanup so leaked invisible popups never pile up in RAM
-                popup.postDelayed({ disposePopup() }, 15_000L)
+                popup.postDelayed({ disposePopup() }, 18_000L)
 
                 popup.setDownloadListener { dlUrl, ua, disposition, mime, len ->
                     queueExternalHttpDownload(dlUrl, disposition, mime, len, ua)
@@ -1972,11 +2060,19 @@ fun WebBrowserScreen(
                                 nextUrl.startsWith("data:", true) ||
                                 isDirectDownloadDocumentUrl(nextUrl)
                             ) {
-                                queueExternalHttpDownload(nextUrl)
+                                queueExternalHttpDownload(
+                                    url = nextUrl,
+                                    userAgent = runCatching { pv?.settings?.userAgentString }.getOrNull()
+                                )
                                 disposePopup()
                                 return true
                             }
                             if (nextUrl.startsWith("http://", true) || nextUrl.startsWith("https://", true)) {
+                                if (popupHopCount.incrementAndGet() > 8) {
+                                    popupBlocked.set(true)
+                                    disposePopup()
+                                    return true
+                                }
                                 if (blockPopupsState && !allowedOnce) {
                                     val isThirdParty = AdGuardDnsBlocker.isThirdPartyUrl(nextUrl, sourceUrl)
                                     val hitHost = AdGuardDnsBlocker.extractHost(hitExtra)
@@ -1985,7 +2081,8 @@ fun WebBrowserScreen(
                                         !hitHost.isNullOrBlank() &&
                                         AdGuardDnsBlocker.registrableBaseDomain(hitHost) == AdGuardDnsBlocker.registrableBaseDomain(host)
                                     val isTrustedSourceOrDest = AdGuardDnsBlocker.isSearchEngineHost(sourceHost) ||
-                                        AdGuardDnsBlocker.isSafeBypassHost(host)
+                                        AdGuardDnsBlocker.isSafeBypassHost(host) ||
+                                        looksLikeDownloadEndpoint(nextUrl)
                                     if (isThirdParty && !isAnchorMatch && !isTrustedSourceOrDest) {
                                         popupBlocked.set(true)
                                         onIncrementBlocked()
@@ -1993,15 +2090,9 @@ fun WebBrowserScreen(
                                         return true
                                     }
                                 }
-                                if (view != null && !webHolder.isWebViewDead(view)) {
-                                    view.post {
-                                        if (!webHolder.isWebViewDead(view)) {
-                                            runCatching { view.loadUrl(nextUrl) }
-                                        }
-                                    }
-                                }
-                                disposePopup()
-                                return true
+                                // Let Chromium execute the popup request naturally (preserving Referer, POST forms, cookies, and redirects)
+                                // so popup.setDownloadListener catches Content-Disposition / application/zip responses cleanly.
+                                return false
                             }
                             true
                         } catch (_: Throwable) {
@@ -2042,7 +2133,10 @@ fun WebBrowserScreen(
                         }
                         val u = url.orEmpty()
                         if (u.startsWith("blob:", true) || u.startsWith("data:", true) || isDirectDownloadDocumentUrl(u)) {
-                            queueExternalHttpDownload(u)
+                            queueExternalHttpDownload(
+                                url = u,
+                                userAgent = runCatching { pv?.settings?.userAgentString }.getOrNull()
+                            )
                             disposePopup()
                             return
                         }
@@ -2058,16 +2152,27 @@ fun WebBrowserScreen(
                             disposePopup()
                             return
                         }
-                        if (u.startsWith("http://", true) || u.startsWith("https://", true)) {
-                            if (view != null && !webHolder.isWebViewDead(view)) {
-                                view.post {
-                                    if (!webHolder.isWebViewDead(view)) {
-                                        runCatching { view.loadUrl(u) }
+                    }
+
+                    override fun onPageFinished(pv: WebView?, url: String?) {
+                        if (popupBlocked.get() || popupDisposed.get()) return
+                        val settledUrl = url.orEmpty()
+                        if (!settledUrl.startsWith("http://", true) && !settledUrl.startsWith("https://", true)) return
+                        // Give JS redirects or delayed blob downloads a short window to trigger before promoting to main tab
+                        pv?.postDelayed({
+                            if (popupBlocked.get() || popupDisposed.get()) return@postDelayed
+                            val latestUrl = runCatching { pv.url.orEmpty() }.getOrDefault(settledUrl)
+                            if (latestUrl.startsWith("http://", true) || latestUrl.startsWith("https://", true)) {
+                                if (!latestUrl.equals(sourceUrl, ignoreCase = true) && view != null && !webHolder.isWebViewDead(view)) {
+                                    view.post {
+                                        if (!webHolder.isWebViewDead(view)) {
+                                            runCatching { view.loadUrl(latestUrl, refererHeaders) }
+                                        }
                                     }
                                 }
                             }
                             disposePopup()
-                        }
+                        }, 450L)
                     }
                 }
                 transport.webView = popup
@@ -4537,6 +4642,9 @@ fun WebBrowserScreen(
                 showBrowserSettingsSheet = false
                 showClearCookiesConfirm = true
             },
+            onClearCacheOnly = {
+                onClearWebCacheOnly()
+            },
             onDismiss = { showBrowserSettingsSheet = false }
         )
     }
@@ -6200,6 +6308,7 @@ private fun WebBrowserSettingsSheet(
     onOpenDownloads: () -> Unit,
     onOpenBackgroundTasks: () -> Unit,
     onClearCookies: () -> Unit,
+    onClearCacheOnly: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -6419,11 +6528,11 @@ private fun WebBrowserSettingsSheet(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
-                    onClick = onResetBlocked,
+                    onClick = onClearCacheOnly,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(s.t("Reiniciar contador", "Reset counter"), color = kuro.textPrimary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    Text(s.t("Limpiar solo caché", "Clear cache only"), color = kuro.accent, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onClearCookies,
@@ -6431,6 +6540,98 @@ private fun WebBrowserSettingsSheet(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(s.t("Borrar cookies/caché", "Clear cookies/cache"), color = kuro.danger, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
+            OutlinedButton(
+                onClick = onResetBlocked,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(s.t("Reiniciar contador de bloqueos", "Reset block counter"), color = kuro.textPrimary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+
+            HorizontalDivider(color = kuro.border)
+
+            // 4b. Limpieza automática de caché
+            Text(s.t("Limpieza automática de caché", "Auto-clear cache"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(s.t("Activar limpieza periódica", "Enable scheduled cleanup"), style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                    Text(
+                        text = if (settings.webAutoClearCacheEnabled) {
+                            s.t("Cada ${settings.webAutoClearCacheIntervalMinutes} min", "Every ${settings.webAutoClearCacheIntervalMinutes} min")
+                        } else {
+                            s.t("Desactivado por defecto", "Disabled by default")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (settings.webAutoClearCacheEnabled) kuro.accent else kuro.textMuted
+                    )
+                }
+                Switch(
+                    checked = settings.webAutoClearCacheEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdateSettings {
+                            it.copy(
+                                webAutoClearCacheEnabled = enabled,
+                                webAutoClearCacheIntervalMinutes = it.webAutoClearCacheIntervalMinutes.coerceAtLeast(1)
+                            )
+                        }
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(s.t("Conservar inicios de sesión", "Keep logins & sessions"), style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
+                    Text(
+                        text = if (settings.webAutoClearCacheKeepLogins) {
+                            s.t("Borra toda la caché sin cerrar tus cuentas abiertas", "Clears all cache without signing out active accounts")
+                        } else {
+                            s.t("También cerrará sesiones y cookies en cada limpieza", "Also clears cookies and signs out sessions on each cleanup")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (settings.webAutoClearCacheKeepLogins) kuro.success else kuro.danger
+                    )
+                }
+                Switch(
+                    checked = settings.webAutoClearCacheKeepLogins,
+                    onCheckedChange = { keep -> onUpdateSettings { it.copy(webAutoClearCacheKeepLogins = keep) } },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.success)
+                )
+            }
+            Text(s.t("Intervalo de limpieza", "Cleanup interval"), style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
+                listOf(1, 5, 10, 15, 30, 60).forEach { mins ->
+                    val sel = settings.webAutoClearCacheIntervalMinutes == mins
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
+                            .clickable { onUpdateSettings { it.copy(webAutoClearCacheIntervalMinutes = mins) } }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = if (sel) "$mins min ✓" else "$mins min",
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            color = if (sel) kuro.accent else kuro.textSecondary
+                        )
+                    }
                 }
             }
 
@@ -6829,6 +7030,21 @@ private val DIRECT_DOWNLOAD_DOC_EXTS = setOf(
     "epub", "pdf", "docx", "doc", "odt", "fb2", "rtf",
     "cbz", "cbr", "cb7", "zip", "rar", "7z", "apk"
 )
+
+private fun looksLikeDownloadEndpoint(rawUrl: String): Boolean {
+    val clean = rawUrl.trim().lowercase(Locale.ROOT)
+    if (clean.isBlank()) return false
+    if (isDirectDownloadDocumentUrl(clean)) return true
+    val pathAndQuery = clean.substringAfter("://", clean)
+    return pathAndQuery.contains("/download") ||
+        pathAndQuery.contains("download=") ||
+        pathAndQuery.contains("action=download") ||
+        pathAndQuery.contains("/dl/") ||
+        pathAndQuery.contains("get_file") ||
+        pathAndQuery.contains("/archive") ||
+        pathAndQuery.contains(".zip") ||
+        pathAndQuery.contains("format=zip")
+}
 
 private fun isDirectDownloadDocumentUrl(rawUrl: String): Boolean {
     val clean = rawUrl.trim()

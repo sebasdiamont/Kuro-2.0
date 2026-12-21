@@ -273,6 +273,12 @@ object AdGuardDnsBlocker {
         "i1.wp.com",
         "i2.wp.com",
         "i3.wp.com",
+        "nhentai.net",
+        "www.nhentai.net",
+        "dl.nhentai.net",
+        "nhentai.zip",
+        "3hentai.net",
+        "www.3hentai.net",
         "i.nhentai.net",
         "i1.nhentai.net",
         "i2.nhentai.net",
@@ -370,9 +376,29 @@ object AdGuardDnsBlocker {
 
     fun extractHost(url: String?): String? {
         if (url.isNullOrBlank()) return null
-        return runCatching {
-            URI(url.trim()).host?.lowercase(Locale.ROOT)?.removeSuffix(".")
+        val trimmed = url.trim()
+        val schemeEnd = trimmed.indexOf("://")
+        val start = if (schemeEnd >= 0) schemeEnd + 3 else return runCatching {
+            URI(trimmed).host?.lowercase(Locale.ROOT)?.removeSuffix(".")
         }.getOrNull()
+        if (start >= trimmed.length) return null
+        var end = trimmed.indexOf('/', start)
+        val qIdx = trimmed.indexOf('?', start)
+        if (qIdx in start until (if (end >= 0) end else trimmed.length)) end = qIdx
+        val hIdx = trimmed.indexOf('#', start)
+        if (hIdx in start until (if (end >= 0) end else trimmed.length)) end = hIdx
+        var authority = if (end >= 0) trimmed.substring(start, end) else trimmed.substring(start)
+        val atIdx = authority.lastIndexOf('@')
+        if (atIdx >= 0) authority = authority.substring(atIdx + 1)
+        if (authority.startsWith("[")) {
+            val closeBracket = authority.indexOf(']')
+            if (closeBracket > 0) authority = authority.substring(1, closeBracket)
+        } else {
+            val colonIdx = authority.indexOf(':')
+            if (colonIdx >= 0) authority = authority.substring(0, colonIdx)
+        }
+        val clean = authority.lowercase(Locale.ROOT).removeSuffix(".")
+        return clean.takeIf { it.isNotEmpty() }
     }
 
     fun isMaliciousRedirectScheme(url: String): Boolean {
@@ -434,6 +460,14 @@ object AdGuardDnsBlocker {
         if (host != null && safeBypassHosts.contains(host)) return false
         if (host != null && matchesLocalAdBlocklist(host)) return true
 
+        val cleanPath = lower.substringBefore('?').substringBefore('#')
+        val isTrustedImgAsset = host != null && hasTrustedRoot(host) && (
+            cleanPath.endsWith(".jpg") || cleanPath.endsWith(".jpeg") ||
+                cleanPath.endsWith(".png") || cleanPath.endsWith(".webp") ||
+                cleanPath.endsWith(".avif") || cleanPath.endsWith(".gif")
+            )
+        if (isTrustedImgAsset) return false
+
         val isThirdParty = pageUrlOrHost.isNullOrBlank() || isThirdPartyUrl(lower, pageUrlOrHost)
         if (lower.contains("/pagead/") ||
             lower.contains("adsbygoogle") ||
@@ -476,7 +510,7 @@ object AdGuardDnsBlocker {
     ): Boolean {
         if (!useAdGuardDns || host.isNullOrBlank()) return false
         val cleanHost = host.trim().lowercase(Locale.ROOT).removeSuffix(".")
-        if (cleanHost.isEmpty() || safeBypassHosts.contains(cleanHost)) return false
+        if (cleanHost.isEmpty() || safeBypassHosts.contains(cleanHost) || hasTrustedRoot(cleanHost)) return false
         if (IPV4_REGEX.matches(cleanHost)) return false
 
         cache[cleanHost]?.let { return it }
@@ -632,7 +666,8 @@ object AdGuardDnsBlocker {
                       a.href = u;
                       var h = (a.hostname || '').toLowerCase();
                       if (adHostRe.test(h) || /\/(popunder|adclick|adserver)/i.test(u)) return null;
-                      if (h && h !== location.hostname.toLowerCase() && !h.endsWith('.' + location.hostname.toLowerCase())) {
+                      var isDownloadUrl = /\.(zip|cbz|cbr|cb7|epub|pdf|rar|7z)(\?|$)|\/(download|dl)\b|action=download|download=/i.test(u);
+                      if (!isDownloadUrl && h && h !== location.hostname.toLowerCase() && !h.endsWith('.' + location.hostname.toLowerCase())) {
                         return null;
                       }
                     } catch(e) {}
@@ -642,34 +677,37 @@ object AdGuardDnsBlocker {
 
                 var sweepOverlays = function() {
                   try {
+                    var now = Date.now();
+                    if (window.__kuroLastSweepAt && (now - window.__kuroLastSweepAt) < 900) return;
+                    window.__kuroLastSweepAt = now;
                     var vw = window.innerWidth || 360;
                     var vh = window.innerHeight || 640;
-                    var nodes = document.querySelectorAll('div,a,section,aside');
-                    for (var i = 0; i < nodes.length; i++) {
+                    var nodes = document.querySelectorAll('body > div, body > a, body > section, body > aside, [style*="z-index"], [style*="fixed"]');
+                    var limit = Math.min(nodes.length, 48);
+                    for (var i = 0; i < limit; i++) {
                       var el = nodes[i];
                       if (!el || el.dataset.__kuroChecked) continue;
                       el.dataset.__kuroChecked = '1';
+                      var w = el.offsetWidth || 0;
+                      var h = el.offsetHeight || 0;
+                      if (w < vw * 0.65 || h < vh * 0.55) continue;
                       var cs = getComputedStyle(el);
                       if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
                       var z = parseInt(cs.zIndex || '0', 10);
                       if (isNaN(z) || z < 999) continue;
-                      var r = el.getBoundingClientRect();
-                      if (r.width >= vw * 0.65 && r.height >= vh * 0.55) {
-                        var hasMedia = el.querySelector('img,canvas,video,input,textarea');
-                        var textLen = (el.innerText || '').trim().length;
-                        if (!hasMedia && textLen < 8 && (parseFloat(cs.opacity || '1') < 0.15 || cs.backgroundColor === 'rgba(0, 0, 0, 0)' || cs.backgroundColor === 'transparent')) {
-                          el.style.setProperty('display', 'none', 'important');
-                          el.style.setProperty('pointer-events', 'none', 'important');
-                        }
+                      var hasMedia = el.querySelector('img,canvas,video,input,textarea');
+                      var textLen = (el.innerText || '').trim().length;
+                      if (!hasMedia && textLen < 8 && (parseFloat(cs.opacity || '1') < 0.15 || cs.backgroundColor === 'rgba(0, 0, 0, 0)' || cs.backgroundColor === 'transparent')) {
+                        el.style.setProperty('display', 'none', 'important');
+                        el.style.setProperty('pointer-events', 'none', 'important');
                       }
                     }
                   } catch(e) {}
                 };
-                sweepOverlays();
                 if (!window.__kuroOverlayObserver && document.body) {
                   window.__kuroOverlayObserver = true;
-                  setTimeout(sweepOverlays, 700);
-                  setTimeout(sweepOverlays, 1800);
+                  sweepOverlays();
+                  setTimeout(sweepOverlays, 1200);
                 }
               } catch(e) {}
             })();

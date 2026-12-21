@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -142,6 +143,7 @@ fun MangaCard(
     onTranslate: ((MangaItem) -> Unit)? = null,
     onEnhance: ((MangaItem) -> Unit)? = null,
     onMoveToVault: ((MangaItem) -> Unit)? = null,
+    onSaveToDevice: ((MangaItem) -> Unit)? = null,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
     onLongSelect: ((MangaItem) -> Unit)? = null,
@@ -332,6 +334,7 @@ fun MangaCard(
                                 onTranslate = onTranslate,
                                 onEnhance = onEnhance,
                                 onMoveToVault = onMoveToVault,
+                                onSaveToDevice = onSaveToDevice,
                                 onDelete = onDelete
                             )
                         }
@@ -593,6 +596,7 @@ fun MangaCard(
                                 onTranslate = onTranslate,
                                 onEnhance = onEnhance,
                                 onMoveToVault = onMoveToVault,
+                                onSaveToDevice = onSaveToDevice,
                                 onDelete = onDelete
                             )
                         }
@@ -641,6 +645,7 @@ private fun MangaCardDropdown(
     onTranslate: ((MangaItem) -> Unit)? = null,
     onEnhance: ((MangaItem) -> Unit)? = null,
     onMoveToVault: ((MangaItem) -> Unit)? = null,
+    onSaveToDevice: ((MangaItem) -> Unit)? = null,
     onDelete: (MangaItem) -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -695,6 +700,14 @@ private fun MangaCardDropdown(
                 leadingIcon = { Icon(Icons.Default.Lock, null, tint = kuro.accent) },
                 onClick = { onMoveToVault(manga); onDismiss() },
                 modifier = Modifier.testTag("menu_move_vault_${manga.id}")
+            )
+        }
+        if (onSaveToDevice != null && manga.isAvailable) {
+            DropdownMenuItem(
+                text = { Text(s.t("Guardar en el dispositivo", "Save to device"), color = kuro.textPrimary) },
+                leadingIcon = { Icon(Icons.Default.SaveAlt, null, tint = kuro.accent) },
+                onClick = { onSaveToDevice(manga); onDismiss() },
+                modifier = Modifier.testTag("menu_save_device_${manga.id}")
             )
         }
         DropdownMenuItem(

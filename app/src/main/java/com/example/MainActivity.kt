@@ -170,6 +170,8 @@ import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.localizedLabel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -306,6 +308,24 @@ fun KuroLibraryApp(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(
+        settings.webAutoClearCacheEnabled,
+        settings.webAutoClearCacheIntervalMinutes,
+        settings.webAutoClearCacheKeepLogins
+    ) {
+        if (!settings.webAutoClearCacheEnabled) return@LaunchedEffect
+        val intervalMs = settings.webAutoClearCacheIntervalMinutes.coerceIn(1, 1440) * 60_000L
+        while (isActive) {
+            delay(intervalMs)
+            webHolder.clearAllWebCaches(includeDiskFiles = true)
+            viewModel.clearWebCacheScheduled(
+                webView = webHolder.peekWebView(),
+                keepLogins = settings.webAutoClearCacheKeepLogins,
+                silent = true
+            )
         }
     }
 
@@ -745,6 +765,14 @@ fun KuroLibraryApp(
                                             onSaveWebScrollY = viewModel::saveWebScrollY,
                                             onConsumeRestoreScrollY = viewModel::consumeWebRestoreScrollY,
                                             onClearWebCookies = { viewModel.clearWebCookiesAndSession(webHolder.webView) },
+                                            onClearWebCacheOnly = {
+                                                webHolder.clearAllWebCaches(includeDiskFiles = true)
+                                                viewModel.clearWebCacheScheduled(
+                                                    webView = webHolder.peekWebView(),
+                                                    keepLogins = true,
+                                                    silent = false
+                                                )
+                                            },
                                             onUpdateSettings = viewModel::updateSettings,
                                             onToggleBookmark = viewModel::toggleWebBookmark,
                                             onAddBookmarkWithFolder = viewModel::addWebBookmarkWithFolder,
@@ -922,7 +950,8 @@ fun KuroLibraryApp(
                                                 vaultFolders = vaultFolders,
                                                 onMoveToVault = viewModel::moveMangasToPrivateVault,
                                                 onUnlockVault = viewModel::unlockVault,
-                                                onGoToPrivateVault = { viewModel.navigateToTab(NavTab.PRIVATE) }
+                                                onGoToPrivateVault = { viewModel.navigateToTab(NavTab.PRIVATE) },
+                                                onSaveToDevice = viewModel::exportLibraryItemToDevice
                                             )
 
                                             NavTab.DOWNLOADS -> {

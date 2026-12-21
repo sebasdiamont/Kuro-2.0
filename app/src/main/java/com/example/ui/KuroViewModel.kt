@@ -192,6 +192,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -202,6 +203,8 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 enum class NavTab(val label: String) {
     HOME("Inicio"),
@@ -2273,6 +2276,50 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     webTranslationEnabled = false,
                     savedWebTabs = tabsSnapshot,
                     activeWebTabId = activeTabIdSnapshot
+                )
+            }
+        }
+    }
+
+    fun clearWebCacheScheduled(
+        webView: WebView?,
+        keepLogins: Boolean = true,
+        silent: Boolean = true
+    ) {
+        runCatching {
+            webView?.clearCache(true)
+            webView?.clearFormData()
+            if (!keepLogins) {
+                CookieManager.getInstance().removeAllCookies(null)
+                WebStorage.getInstance().deleteAllData()
+                webView?.clearHistory()
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            listOf("kuro_web_chunks", "kuro_direct_extract", "kuro_web_downloads", "web_favicons").forEach { dirName ->
+                runCatching {
+                    val dir = File(app.cacheDir, dirName)
+                    if (dir.exists()) {
+                        val cutoff = System.currentTimeMillis() - 10_000L
+                        dir.listFiles()?.forEach { child ->
+                            if (child.isFile && child.lastModified() < cutoff) {
+                                child.delete()
+                            }
+                        }
+                    }
+                }
+            }
+            if (!keepLogins) {
+                runCatching { CookieManager.getInstance().flush() }
+            }
+            if (!silent) {
+                showSnackbar(
+                    if (keepLogins) {
+                        "Caché web limpiada (inicios de sesión conservados)"
+                    } else {
+                        "Caché, cookies y sesiones web eliminadas"
+                    }
                 )
             }
         }
@@ -8404,6 +8451,120 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun exportLibraryItemToDevice(manga: MangaItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val baseRawName = manga.originalFilename.ifBlank { manga.title.ifBlank { "kuro_obra" } }
+            val ext = manga.format.ext.takeIf {
+                manga.format != SupportedFormat.OTHER && manga.format != SupportedFormat.FOLDER
+            }
+            val candidateName = when {
+                manga.format == SupportedFormat.FOLDER -> "${baseRawName.substringBeforeLast('.')}.cbz"
+                ext != null && !baseRawName.substringAfterLast('/', "").contains('.') -> "$baseRawName.$ext"
+                else -> baseRawName
+            }
+            val desiredName = DeviceDownloadExporter.sanitizeFilename(
+                candidateName,
+                fallback = "${manga.title.ifBlank { "kuro_obra" }}.${ext ?: "cbz"}"
+            )
+            var tempPackedZip: File? = null
+            try {
+                val internalFile = manga.internalFilePath?.takeIf { it.isNotBlank() }?.let { File(it) }
+                val res = when {
+                    internalFile != null && internalFile.isFile && internalFile.length() > 0L -> {
+                        DeviceDownloadExporter.saveFileToDeviceDownloads(
+                            context = app,
+                            sourceFile = internalFile,
+                            desiredFilename = desiredName,
+                            mimeType = manga.format.mimeType
+                        )
+                    }
+                    internalFile != null && internalFile.isDirectory -> {
+                        val filesToPack = internalFile.walkTopDown()
+                            .filter { it.isFile && it.length() > 0L }
+                            .sortedBy { it.name.lowercase(Locale.ROOT) }
+                            .toList()
+                        if (filesToPack.isEmpty()) {
+                            throw IllegalStateException("La carpeta de esta obra está vacía.")
+                        }
+                        val zipTmp = File(app.cacheDir, "export_folder_${System.currentTimeMillis()}.cbz")
+                        tempPackedZip = zipTmp
+                        ZipOutputStream(BufferedOutputStream(FileOutputStream(zipTmp), 64 * 1024)).use { zos ->
+                            val buf = ByteArray(64 * 1024)
+                            filesToPack.forEach { entryFile ->
+                                val rel = runCatching { entryFile.relativeTo(internalFile).path }.getOrDefault(entryFile.name)
+                                zos.putNextEntry(ZipEntry(rel.replace('\\', '/')))
+                                entryFile.inputStream().use { inp ->
+                                    while (true) {
+                                        val n = inp.read(buf)
+                                        if (n <= 0) break
+                                        zos.write(buf, 0, n)
+                                    }
+                                }
+                                zos.closeEntry()
+                            }
+                        }
+                        DeviceDownloadExporter.saveFileToDeviceDownloads(
+                            context = app,
+                            sourceFile = zipTmp,
+                            desiredFilename = desiredName,
+                            mimeType = "application/vnd.comicbook+zip"
+                        )
+                    }
+                    !manga.fileUri.isNullOrBlank() -> {
+                        val rawUri = manga.fileUri.trim()
+                        if (rawUri.startsWith("/")) {
+                            val refFile = File(rawUri)
+                            if (!refFile.exists() || refFile.length() <= 0L) {
+                                throw IllegalStateException("No se encontró el archivo original en el dispositivo.")
+                            }
+                            DeviceDownloadExporter.saveFileToDeviceDownloads(
+                                context = app,
+                                sourceFile = refFile,
+                                desiredFilename = desiredName,
+                                mimeType = manga.format.mimeType
+                            )
+                        } else {
+                            val parsedUri = Uri.parse(rawUri)
+                            DeviceDownloadExporter.saveStreamToDeviceDownloads(
+                                context = app,
+                                desiredFilename = desiredName,
+                                mimeType = manga.format.mimeType
+                            ) { out ->
+                                val inp = app.contentResolver.openInputStream(parsedUri)
+                                    ?: throw IllegalStateException("No se pudo abrir el archivo de origen.")
+                                inp.use { stream ->
+                                    stream.copyTo(out, bufferSize = HighSpeedDownloadEngine.COPY_BUFFER_BYTES)
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        val chapterUri = manga.chapters.firstOrNull { !it.fileUri.isNullOrBlank() }?.fileUri
+                            ?: throw IllegalStateException("Esta obra no tiene un archivo exportable disponible.")
+                        val parsedUri = Uri.parse(chapterUri)
+                        DeviceDownloadExporter.saveStreamToDeviceDownloads(
+                            context = app,
+                            desiredFilename = desiredName,
+                            mimeType = manga.format.mimeType
+                        ) { out ->
+                            val inp = app.contentResolver.openInputStream(parsedUri)
+                                ?: throw IllegalStateException("No se pudo acceder al archivo de esta obra.")
+                            inp.use { stream ->
+                                stream.copyTo(out, bufferSize = HighSpeedDownloadEngine.COPY_BUFFER_BYTES)
+                            }
+                        }
+                    }
+                }
+                showSnackbar("Guardado en ${res.displayLocation}")
+            } catch (t: Throwable) {
+                showSnackbar(t.message ?: "No se pudo guardar en el dispositivo.")
+            } finally {
+                runCatching { tempPackedZip?.delete() }
+            }
+        }
+    }
+
     // Encrypted Private Vault Actions
     suspend fun initializeVaultPassword(pw: CharArray, confirm: CharArray): Result<Unit> =
         privateVaultManager.initializePassword(pw, confirm)
@@ -8913,6 +9074,18 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         finalName = "$finalName.$serverExt"
                     }
                     finalName = DeviceDownloadExporter.resolveFilenameWithExtension(finalName, finalMime, fast.file)
+                    val targetExt = finalName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    val expectsBinaryDoc = targetExt in setOf("zip", "cbz", "cbr", "cb7", "rar", "7z", "epub", "pdf", "docx")
+                    if (expectsBinaryDoc && fast.file.exists() && fast.file.length() > 0L) {
+                        val headBuf = ByteArray(512)
+                        val headLen = runCatching { fast.file.inputStream().use { it.read(headBuf) } }.getOrDefault(0)
+                        val headTxt = String(headBuf, 0, headLen.coerceAtLeast(0), Charsets.UTF_8)
+                            .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+                            .lowercase(Locale.ROOT)
+                        if (headTxt.startsWith("<!doctype") || headTxt.startsWith("<html")) {
+                            throw IllegalStateException("El servidor devolvió una página web en lugar del archivo ($finalName). Completa la verificación en la página y vuelve a intentarlo.")
+                        }
+                    }
 
                     var appMsg: String? = null
                     var deviceMsg: String? = null
