@@ -76,7 +76,7 @@ object ChromiumManifestAndPipeEngine {
     suspend fun harvestGalleryManifestViaWebView(
         webView: WebView,
         pageUrl: String,
-        timeoutMs: Long = 10_000L
+        timeoutMs: Long = 3_500L
     ): GalleryManifestResult {
         val rawJson = withTimeoutOrNull(timeoutMs) {
             withContext(Dispatchers.Main) {
@@ -140,7 +140,7 @@ object ChromiumManifestAndPipeEngine {
         }.toString()
 
         val total = cleanItems.size
-        val timeoutMs = maxOf(18_000L, (total * 350L).coerceAtMost(90_000L))
+        val timeoutMs = minOf(18_000L, maxOf(6_000L, total * 220L))
         val outMap = ConcurrentHashMap<String, String>()
 
         val completed = withTimeoutOrNull(timeoutMs) {
@@ -692,9 +692,13 @@ object ChromiumManifestAndPipeEngine {
             return null;
           }
 
+          var consecutiveMisses = 0;
+          var hitsCount = 0;
+          var abortedEarly = false;
+
           async function probeUrl(url) {
             var ctrl = new AbortController();
-            var timer = setTimeout(function() { ctrl.abort(); }, 6500);
+            var timer = setTimeout(function() { ctrl.abort(); }, 2800);
             try {
               var resp = await fetch(url, { method: 'HEAD', credentials: 'include', signal: ctrl.signal });
               var ct = (resp.headers.get('content-type') || '').toLowerCase();
@@ -723,14 +727,21 @@ object ChromiumManifestAndPipeEngine {
           }
 
           async function worker() {
-            while (cursor < items.length) {
+            while (!abortedEarly && cursor < items.length) {
               var idx = cursor++;
               var it = items[idx];
               try {
                 var winner = await Promise.any(it.urls.map(function(u) { return probeUrl(u); }));
+                hitsCount++;
+                consecutiveMisses = 0;
                 window.$bridgeName.onHit(it.id, winner);
               } catch (e) {
+                consecutiveMisses++;
                 window.$bridgeName.onMiss();
+                if (hitsCount === 0 && consecutiveMisses >= 4) {
+                  abortedEarly = true;
+                  break;
+                }
               }
             }
           }

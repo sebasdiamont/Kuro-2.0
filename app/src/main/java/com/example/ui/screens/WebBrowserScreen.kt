@@ -7290,8 +7290,8 @@ private suspend fun hydrateWebViewForImageScan(
     val smallLoaded = hydrationJson?.optInt("smallLoaded", 0) ?: 0
 
     if (performViewportScroll && maxH > (vh * 1.15f)) {
-        val stepPx = (vh * 0.72f).roundToInt().coerceAtLeast(360)
-        val totalSteps = ((maxH - vh).coerceAtLeast(0) / stepPx + 1).coerceIn(3, 16)
+        val stepPx = (vh * 0.85f).roundToInt().coerceAtLeast(420)
+        val totalSteps = ((maxH - vh).coerceAtLeast(0) / stepPx + 1).coerceIn(2, 10)
         for (step in 1..totalSteps) {
             val frac = step.toFloat() / totalSteps.toFloat()
             val targetY = ((maxH - vh).coerceAtLeast(0) * frac).roundToInt()
@@ -7301,7 +7301,7 @@ private suspend fun hydrateWebViewForImageScan(
                     null
                 )
             }
-            delay(115L)
+            delay(75L)
             if (step == totalSteps / 2 || step == totalSteps) {
                 webView.evalJsForPilot(WebPageImageScanner.PAGE_LAZY_HYDRATION_JS)
             }
@@ -7434,52 +7434,17 @@ private suspend fun resolveDraftViewerLinksInvisibly(
     if (remainingProbeItems.isNotEmpty()) {
         val probeTotal = remainingProbeItems.size
         onProgress(0, probeTotal)
-        // NEW Phase 0A: Parallel Promise.any() HTTP/2 racing inside Chromium (real TLS + cf_clearance)
-        val chromiumRacedById = runCatching {
-            com.example.data.web.ChromiumManifestAndPipeEngine.raceOriginalCandidatesViaWebView(
-                webView = webView,
-                items = remainingProbeItems,
-                concurrency = 20,
-                onProgress = { done, total ->
-                    onProgress(done.coerceAtMost(total), total.coerceAtLeast(probeTotal))
-                }
-            )
-        }.getOrDefault(emptyMap())
-        if (chromiumRacedById.isNotEmpty()) {
-            verifiedByProbeIds = verifiedByProbeIds + chromiumRacedById.keys
-            workingDraft = workingDraft.copy(
-                images = workingDraft.images.map { img ->
-                    val verifiedUrl = chromiumRacedById[img.id] ?: return@map img
-                    if (img.url.isNotBlank() && !img.url.equals(verifiedUrl, ignoreCase = true)) {
-                        com.example.data.web.OriginalQualityOracle.recordVerifiedPair(img.url, verifiedUrl)
-                    }
-                    img.copy(
-                        url = verifiedUrl,
-                        highResUrl = verifiedUrl,
-                        candidateUrls = (listOf(verifiedUrl) + img.candidateUrls).distinct(),
-                        viewerPageUrl = img.viewerPageUrl,
-                        isLowQuality = false,
-                        qualityReason = "Resolución original verificada"
-                    )
-                }
-            )
-        }
-
-        // Phase 0B: OkHttp HEAD/Range companion only for leftovers Chromium didn't confirm (e.g. CORS-strict CDN)
-        val okHttpLeftovers = remainingProbeItems.filter { it.first !in verifiedByProbeIds }
-        val probedById = if (okHttpLeftovers.isNotEmpty()) {
-            WebMangaCreator.probeDirectHighResCandidatesFast(
-                context = appContext,
-                items = okHttpLeftovers,
-                pageReferer = liveUrl,
-                userAgent = workingDraft.userAgent,
-                cookies = workingDraft.cookies,
-                onProgress = { done, total ->
-                    val base = chromiumRacedById.size
-                    onProgress((base + done).coerceAtMost(probeTotal), maxOf(probeTotal, base + total))
-                }
-            )
-        } else emptyMap()
+        // Phase 0A: OkHttp HEAD/Range first (no CORS restrictions, instant HTTP/2 pool, real cookie jar)
+        val probedById = WebMangaCreator.probeDirectHighResCandidatesFast(
+            context = appContext,
+            items = remainingProbeItems,
+            pageReferer = liveUrl,
+            userAgent = workingDraft.userAgent,
+            cookies = workingDraft.cookies,
+            onProgress = { done, total ->
+                onProgress(done.coerceAtMost(probeTotal), maxOf(probeTotal, total))
+            }
+        )
         if (probedById.isNotEmpty()) {
             verifiedByProbeIds = verifiedByProbeIds + probedById.keys
             workingDraft = workingDraft.copy(
@@ -7500,6 +7465,41 @@ private suspend fun resolveDraftViewerLinksInvisibly(
                     )
                 }
             )
+        }
+
+        // Phase 0B: Chromium Promise.any() HTTP/2 racing only for leftovers OkHttp couldn't confirm (e.g. Cloudflare TLS)
+        val chromiumLeftovers = remainingProbeItems.filter { it.first !in verifiedByProbeIds }
+        if (chromiumLeftovers.isNotEmpty()) {
+            val base = probedById.size
+            val chromiumRacedById = runCatching {
+                com.example.data.web.ChromiumManifestAndPipeEngine.raceOriginalCandidatesViaWebView(
+                    webView = webView,
+                    items = chromiumLeftovers,
+                    concurrency = 16,
+                    onProgress = { done, total ->
+                        onProgress((base + done).coerceAtMost(probeTotal), maxOf(probeTotal, base + total))
+                    }
+                )
+            }.getOrDefault(emptyMap())
+            if (chromiumRacedById.isNotEmpty()) {
+                verifiedByProbeIds = verifiedByProbeIds + chromiumRacedById.keys
+                workingDraft = workingDraft.copy(
+                    images = workingDraft.images.map { img ->
+                        val verifiedUrl = chromiumRacedById[img.id] ?: return@map img
+                        if (img.url.isNotBlank() && !img.url.equals(verifiedUrl, ignoreCase = true)) {
+                            com.example.data.web.OriginalQualityOracle.recordVerifiedPair(img.url, verifiedUrl)
+                        }
+                        img.copy(
+                            url = verifiedUrl,
+                            highResUrl = verifiedUrl,
+                            candidateUrls = (listOf(verifiedUrl) + img.candidateUrls).distinct(),
+                            viewerPageUrl = img.viewerPageUrl,
+                            isLowQuality = false,
+                            qualityReason = "Resolución original verificada"
+                        )
+                    }
+                )
+            }
         }
     }
 
@@ -7557,7 +7557,7 @@ private suspend fun resolveDraftViewerLinksInvisibly(
     if (jsPendingUrls.isNotEmpty()) {
         val baseDone = combinedMap.size
         val urlsJson = JSONArray().apply { jsPendingUrls.forEach { put(it) } }.toString()
-        val dynamicTimeoutMs = maxOf(45_000L, jsPendingUrls.size * 1_200L)
+        val dynamicTimeoutMs = maxOf(15_000L, (jsPendingUrls.size * 450L).coerceAtMost(40_000L))
         val batchRaw = withTimeoutOrNull(dynamicTimeoutMs) {
             suspendCancellableCoroutine<String> { cont ->
                 webHolder.onManualExtractionProgress = { done, _ ->

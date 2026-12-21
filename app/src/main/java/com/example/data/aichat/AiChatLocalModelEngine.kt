@@ -480,9 +480,9 @@ object AiChatLocalModelEngine {
                 val callback = object : MessageCallback {
                     override fun onMessage(message: Message) {
                         if (finished.get()) return
-                        lastActivityAtMs.set(System.currentTimeMillis())
                         val piece = message.toString()
                         if (piece.isNotEmpty()) {
+                            lastActivityAtMs.set(System.currentTimeMillis())
                             synchronized(accumulated) { accumulated.append(piece) }
                             if (stream) {
                                 onDelta(piece)

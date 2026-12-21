@@ -1104,11 +1104,11 @@ object WebMangaCreator {
         val diagnostics = mutableListOf<CapturedImageDiagnostic>()
 
         val maxWorkers = when {
-            resourceProfile.isLowRamDevice -> 24
-            totalToDownload >= 1500 -> 64
-            else -> 48
+            resourceProfile.isLowRamDevice -> 20
+            totalToDownload >= 1500 -> 36
+            else -> 32
         }
-        val workerCount = concurrency.coerceIn(12, maxWorkers).coerceAtMost(pendingTasks.size.coerceAtLeast(1))
+        val workerCount = concurrency.coerceIn(10, maxWorkers).coerceAtMost(pendingTasks.size.coerceAtLeast(1))
 
         val tempStagingCbz = File(filesDir, "${cbzFile.name}.${System.nanoTime()}.tmp")
         var packagingSucceeded = false

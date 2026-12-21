@@ -49,7 +49,7 @@ object AiChatGgufEngine {
     private const val MIN_VALID_GGUF_BYTES = 1024L * 1024L
     private const val RAM_HEADROOM_BYTES = 320L * 1024L * 1024L
     private const val LOAD_TIMEOUT_MS = 90_000L
-    private const val COMPLETE_TIMEOUT_MS = 150_000L
+    private const val COMPLETE_TIMEOUT_MS = 180_000L
 
     private val mutex = Mutex()
     private val cancelRequested = AtomicBoolean(false)
@@ -145,13 +145,14 @@ object AiChatGgufEngine {
                 "El archivo «${model.fileName}» no tiene una cabecera GGUF válida o está dañado."
             )
         }
-        val parsedMeta = GgufMetadataParser.parse(modelFile)
+        val alreadyLoadedSameModel = loadedModelId == model.id && completeAction != null
+        val parsedMeta = if (alreadyLoadedSameModel) null else GgufMetadataParser.parse(modelFile)
         if (parsedMeta != null && (!parsedMeta.isValid || parsedMeta.tensorCount <= 0L)) {
             return@withContext AiChatCompletionResult.Failure(
                 "Los metadatos GGUF de «${model.displayName}» están corruptos o vacíos. Descárgalo de nuevo."
             )
         }
-        val detectedArch = parsedMeta?.architecture?.ifBlank { model.architecture }.orEmpty()
+        val detectedArch = parsedMeta?.architecture?.ifBlank { model.architecture } ?: model.architecture
 
         // 2. RAM headroom pre-flight check to prevent Android LMK / native bad_alloc kills
         val requestedCtx = AiChatLocalModelValidator.clampContextTokens(model.contextTokens)
@@ -181,8 +182,10 @@ object AiChatGgufEngine {
 
         val threads = resolveThreads(model)
         val rawSystem = systemPrompt.trim().ifEmpty { "Eres un asistente útil. Responde de forma clara y natural." }
-        val safeMaxTokens = maxOutputTokens.coerceIn(32, (effectiveContextTokens / 2).coerceIn(32, 1024))
-        // Clamp prompt to the EFFECTIVE context window (which may have been stepped down for RAM safety)
+        val safeMaxTokens = maxOutputTokens.coerceIn(
+            32,
+            (effectiveContextTokens / 2).coerceIn(32, 1024)
+        )
         val inputBudgetTokens = (effectiveContextTokens - safeMaxTokens - 48).coerceAtLeast(128)
         val safeSystem = trimToApproxTokens(rawSystem, (inputBudgetTokens / 2).coerceAtLeast(64))
         val sysTokens = AiChatLocalModelValidator.estimateTokens(safeSystem)
@@ -377,8 +380,7 @@ object AiChatGgufEngine {
         val sentinelFile = File(appCtx.filesDir, CRASH_SENTINEL_NAME)
         try {
             closeLocked()
-            // Reclaim Java/translator buffers before asking native llama.cpp for mmap/KV memory
-            runCatching { System.gc() }
+            // Avoid redundant GC pause before load unless RAM was actually tight earlier
 
             // Record sentinel right before native load so a SIGSEGV/LMK kill is diagnosable on next launch
             runCatching {
@@ -512,7 +514,7 @@ object AiChatGgufEngine {
         val configured = model.cpuThreads
         if (configured in 1..8) return configured
         return LocalProseModelCatalog.optimalCpuThreads(Runtime.getRuntime().availableProcessors())
-            .coerceIn(2, 4)
+            .coerceIn(2, 6)
     }
 
     private fun emitChunkedText(text: String, onDelta: (String) -> Unit) {

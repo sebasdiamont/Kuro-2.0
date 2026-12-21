@@ -416,17 +416,23 @@ object WebInteractiveImageSelector {
 
           function isVisibleRect(el, rect) {
             if (!rect || rect.width <= 0 || rect.height <= 0) return false;
-            var cs = null;
-            try { cs = window.getComputedStyle(el); } catch (e) {}
-            if (cs) {
-              if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.02) {
-                return false;
-              }
-            }
             var okSize = (rect.width >= 44 && rect.height >= 44) ||
               (rect.width >= 180 && rect.height >= 28) ||
               (rect.height >= 180 && rect.width >= 28);
-            return okSize;
+            if (!okSize) return false;
+            if (el.style) {
+              if (el.style.display === 'none' || el.style.visibility === 'hidden' || el.style.opacity === '0') {
+                return false;
+              }
+            }
+            if (el.offsetParent === null && (!el.style || el.style.position !== 'fixed')) {
+              var cs = null;
+              try { cs = window.getComputedStyle(el); } catch (e) {}
+              if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.02)) {
+                return false;
+              }
+            }
+            return true;
           }
 
           function deriveMangaHighResList(u) {
@@ -852,9 +858,9 @@ object WebInteractiveImageSelector {
               nextBySid[csid] = ccand;
             }
 
-            // 3. Large CSS background-image / data-bg readers
-            var bgNodes = document.querySelectorAll('div, section, figure, span, a, [data-bg], [data-background-image], [data-background]');
-            var bgCap = Math.min(bgNodes.length, 450);
+            // 3. Large CSS background-image / data-bg readers (targeted selector avoids scanning every div/span/a)
+            var bgNodes = document.querySelectorAll('[data-bg], [data-background-image], [data-background], [style*="background-image"], [style*="background:"]');
+            var bgCap = Math.min(bgNodes.length, 120);
             for (var bi = 0; bi < bgCap; bi++) {
               var bn = bgNodes[bi];
               if (bn.closest && bn.closest('#' + ROOT_ID)) continue;
@@ -1030,12 +1036,12 @@ object WebInteractiveImageSelector {
 
           function scheduleRescan() {
             if (!active) return;
-            if (rescanTimer !== null) clearTimeout(rescanTimer);
+            if (rescanTimer !== null) return;
             rescanTimer = setTimeout(function() {
               rescanTimer = null;
               scanCandidates();
               syncPositionsAndBadges();
-            }, 140);
+            }, 350);
           }
 
           function onImgLoad(ev) {
@@ -1150,6 +1156,17 @@ object WebInteractiveImageSelector {
                   if (m.target && (m.target.id === ROOT_ID || (m.target.closest && m.target.closest('#' + ROOT_ID)))) {
                     continue;
                   }
+                  if (m.type === 'childList') {
+                    var relevant = false;
+                    for (var an = 0; an < m.addedNodes.length; an++) {
+                      var nd = m.addedNodes[an];
+                      if (nd && nd.nodeType === 1 && (nd.tagName === 'IMG' || nd.tagName === 'CANVAS' || (nd.querySelector && nd.querySelector('img, canvas, [data-bg]')))) {
+                        relevant = true;
+                        break;
+                      }
+                    }
+                    if (!relevant) continue;
+                  }
                   scheduleRescan();
                   break;
                 }
@@ -1158,7 +1175,7 @@ object WebInteractiveImageSelector {
                 childList: true,
                 subtree: true,
                 attributes: true,
-                attributeFilter: ['src', 'srcset', 'data-src', 'data-srcset', 'data-original', 'data-full', 'data-lazy-src', 'style', 'class']
+                attributeFilter: ['src', 'srcset', 'data-src', 'data-srcset', 'data-original', 'data-full', 'data-lazy-src']
               });
             }
           }
@@ -1312,15 +1329,15 @@ object WebInteractiveImageSelector {
                 for (var i = 0; i < candidates.length; i++) {
                   candByKey[candidates[i].key] = candidates[i];
                 }
-                var out = {};
+                var out = [];
                 for (var k = 0; k < keys.length; k++) {
                   var key = keys[k];
                   var c = candByKey[key];
-                  if (c) out[key] = serializeCandidate(c);
+                  if (c) out.push(serializeCandidate(c));
                 }
                 return JSON.stringify(out);
               } catch (e) {
-                return '{}';
+                return '[]';
               }
             },
             setOverlayVisible: function(visible) {
