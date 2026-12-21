@@ -219,7 +219,12 @@ object AdGuardDnsBlocker {
         "exe.io",
         "fc.lc",
         "gplinks.co",
-        "shrinkme.io"
+        "shrinkme.io",
+        "zorocdn.xyz",
+        "parklogic.com",
+        "headlinelogic.com",
+        "waust.at",
+        "hentaicoins.com"
     )
 
     private val heuristicAdLabels = setOf(
@@ -275,6 +280,8 @@ object AdGuardDnsBlocker {
         "i3.wp.com",
         "nhentai.net",
         "www.nhentai.net",
+        "nhentai.xxx",
+        "www.nhentai.xxx",
         "dl.nhentai.net",
         "nhentai.zip",
         "3hentai.net",
@@ -297,6 +304,8 @@ object AdGuardDnsBlocker {
         "t9.nhentai.net",
         "cdn.3hentai.net",
         "t.3hentai.net",
+        "brave.com",
+        "search.brave.com",
         "mangaplus.shueisha.co.jp",
         "archive.org",
         "localhost",
@@ -309,6 +318,7 @@ object AdGuardDnsBlocker {
         "googleapis.com",
         "googleusercontent.com",
         "duckduckgo.com",
+        "brave.com",
         "cloudflare.com",
         "jsdelivr.net",
         "unpkg.com",
@@ -318,6 +328,8 @@ object AdGuardDnsBlocker {
         "wp.com",
         "mangadex.org",
         "nhentai.net",
+        "nhentai.xxx",
+        "nhentaimg.com",
         "3hentai.net",
         "webtoons.com",
         "pstatic.net",
@@ -348,7 +360,8 @@ object AdGuardDnsBlocker {
         if (clean.isEmpty()) return false
         return clean == "google.com" || clean.endsWith(".google.com") ||
             clean == "duckduckgo.com" || clean.endsWith(".duckduckgo.com") ||
-            clean == "bing.com" || clean.endsWith(".bing.com")
+            clean == "bing.com" || clean.endsWith(".bing.com") ||
+            clean == "brave.com" || clean.endsWith(".brave.com")
     }
 
     fun registrableBaseDomain(host: String?): String {
@@ -441,6 +454,7 @@ object AdGuardDnsBlocker {
         val clean = host.trim().lowercase(Locale.ROOT).removeSuffix(".")
         if (clean.isEmpty()) return false
         if (safeBypassHosts.contains(clean)) return false
+        if (BraveShieldsEngine.isAdParkedDownloadHost(clean)) return true
         if (localBlockedSuffixes.contains(clean)) return true
         var dotIdx = clean.indexOf('.')
         while (dotIdx >= 0 && dotIdx + 1 < clean.length) {
@@ -448,6 +462,7 @@ object AdGuardDnsBlocker {
             if (localBlockedSuffixes.contains(suffix)) return true
             dotIdx = clean.indexOf('.', dotIdx + 1)
         }
+        if (BraveShieldsEngine.matchesBraveHost(clean)) return true
         return matchesAdHeuristic(clean)
     }
 

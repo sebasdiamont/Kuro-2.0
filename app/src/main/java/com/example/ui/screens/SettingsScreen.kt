@@ -163,6 +163,7 @@ import com.example.data.reader.LocalProseDownloadStatus
 import com.example.data.reader.LocalProseModelCatalog
 import com.example.data.reader.LocalProseTranslationManager
 import com.example.data.reader.MlKitLocalTranslationManager
+import com.example.data.web.BraveShieldsEngine
 import com.example.data.reader.SecureTranslationCredentialStore
 import com.example.data.reader.resolveBookProvider
 import com.example.data.reader.resolveMangaProvider
@@ -1461,7 +1462,19 @@ fun SettingsScreen(
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                                     .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable { onUpdateSettings { it.copy(webSearchEngine = id) } }
+                                                    .clickable {
+                                                        onUpdateSettings { cur ->
+                                                            if (id == "brave") {
+                                                                cur.copy(
+                                                                    webSearchEngine = id,
+                                                                    braveShieldsEnabled = true,
+                                                                    adGuardBlockPopups = true
+                                                                )
+                                                            } else {
+                                                                cur.copy(webSearchEngine = id)
+                                                            }
+                                                        }
+                                                    }
                                                     .padding(horizontal = 14.dp, vertical = 8.dp)
                                             ) {
                                                 Text(
@@ -1780,18 +1793,51 @@ fun SettingsScreen(
 
                         SettingsCategory.PRIVACIDAD -> {
                             item {
-                                SettingsSectionCard(title = s.adGuardTitle, icon = Icons.Default.Shield) {
+                                val privacyCtx = LocalContext.current
+                                val privacyScope = rememberCoroutineScope()
+                                var braveRulesCount by remember { mutableIntStateOf(BraveShieldsEngine.activeRuleCount()) }
+                                var braveSyncing by remember { mutableStateOf(BraveShieldsEngine.isSyncingNow()) }
+                                SettingsSectionCard(title = s.t("Escudos Brave y AdGuard", "Brave Shields & AdGuard"), icon = Icons.Default.Shield) {
                                     Text(
-                                        text = s.adGuardDesc,
+                                        text = s.t(
+                                            "Bloqueo avanzado estilo Brave con listas abiertas (${braveRulesCount} dominios), bloqueo cosmético, anti-popunder y capa AdGuard DNS.",
+                                            "Brave-style multi-layer blocking (${braveRulesCount} domains), cosmetic rules, anti-popunder & AdGuard DNS."
+                                        ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
+                                    SettingToggleRow(s.t("Escudo Brave activo", "Brave Shields active"), settings.braveShieldsEnabled) { enabled ->
+                                        onUpdateSettings { it.copy(braveShieldsEnabled = enabled) }
+                                    }
+                                    SettingToggleRow(s.t("Modo agresivo Brave (rastreadores y scripts)", "Brave Aggressive mode (trackers & scripts)"), settings.braveShieldsAggressive) { agg ->
+                                        onUpdateSettings { it.copy(braveShieldsAggressive = agg) }
+                                    }
                                     SettingToggleRow(s.adGuardOn, settings.adGuardDnsEnabled) { enabled ->
                                         onUpdateSettings { it.copy(adGuardDnsEnabled = enabled) }
                                     }
                                     SettingToggleRow(s.adGuardBlockPopups, settings.adGuardBlockPopups) { enabled ->
                                         onUpdateSettings { it.copy(adGuardBlockPopups = enabled) }
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    OutlinedButton(
+                                        enabled = !braveSyncing,
+                                        onClick = {
+                                            braveSyncing = true
+                                            privacyScope.launch {
+                                                val total = BraveShieldsEngine.syncFilterListsIfNeeded(privacyCtx, force = true)
+                                                braveRulesCount = total
+                                                braveSyncing = false
+                                                onShowMessage(s.t("Filtros Brave actualizados: $total dominios activos", "Brave filters updated: $total active domains"))
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                                    ) {
+                                        Text(
+                                            text = if (braveSyncing) s.t("Actualizando listas...", "Updating lists...") else s.t("Actualizar listas de bloqueo Brave", "Update Brave blocklists"),
+                                            color = kuro.accent
+                                        )
                                     }
                                 }
                             }

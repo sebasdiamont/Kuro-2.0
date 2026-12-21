@@ -208,6 +208,7 @@ import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.model.WebTabState
 import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.AdGuardDnsBlocker
+import com.example.data.web.BraveShieldsEngine
 import com.example.data.web.DetectedWebVideoItem
 import com.example.data.web.DeviceDownloadExporter
 import com.example.data.web.DocumentWebTranslatorEngine
@@ -231,17 +232,25 @@ import com.example.ui.theme.localizedLabel
 import com.example.ui.theme.t
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -252,8 +261,11 @@ import java.util.Date
 import java.util.Locale
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
@@ -269,6 +281,8 @@ class PersistentKuroWebHolder(
     private val activePopupsCount = AtomicInteger(0)
     @Volatile var ioActiveLoadedUrl: String = ""
     @Volatile var ioAdGuardEnabled: Boolean = true
+    @Volatile var ioBraveShieldsEnabled: Boolean = true
+    @Volatile var ioBraveShieldsAggressive: Boolean = true
     @Volatile var ioBlockPopups: Boolean = true
     @Volatile var ioAllowOnceHost: String? = null
     @Volatile var ioActiveTabId: String = "tab_main"
@@ -1006,6 +1020,8 @@ fun WebBrowserScreen(
     }
 
     val adGuardEnabledState by rememberUpdatedState(settings.adGuardDnsEnabled)
+    val braveShieldsEnabledState by rememberUpdatedState(settings.braveShieldsEnabled)
+    val braveShieldsAggressiveState by rememberUpdatedState(settings.braveShieldsAggressive)
     val blockPopupsState by rememberUpdatedState(settings.adGuardBlockPopups)
     val allowOnceHostState by rememberUpdatedState(allowOnceHost)
     val recordHistoryState by rememberUpdatedState(onRecordHistory)
@@ -1021,8 +1037,11 @@ fun WebBrowserScreen(
     val showMessageState by rememberUpdatedState(onShowMessage)
 
     SideEffect {
+        BraveShieldsEngine.ensureInitializedFromDisk(context)
         webHolder.ioActiveLoadedUrl = activeLoadedUrl
         webHolder.ioAdGuardEnabled = settings.adGuardDnsEnabled
+        webHolder.ioBraveShieldsEnabled = settings.braveShieldsEnabled
+        webHolder.ioBraveShieldsAggressive = settings.braveShieldsAggressive
         webHolder.ioBlockPopups = settings.adGuardBlockPopups
         webHolder.ioAllowOnceHost = allowOnceHost
         webHolder.ioActiveTabId = activeWebTabId
@@ -1622,22 +1641,112 @@ fun WebBrowserScreen(
         var lastShieldAtMs = 0L
 
         fun injectAdGuardShield(targetWebView: WebView?, pageUrl: String?) {
-            if (!adGuardEnabledState) return
+            if (!adGuardEnabledState && !braveShieldsEnabledState && !blockPopupsState) return
             val now = SystemClock.elapsedRealtime()
             val normalizedPageUrl = pageUrl.orEmpty()
             if (normalizedPageUrl == lastShieldUrl && (now - lastShieldAtMs) < 750L) return
             lastShieldUrl = normalizedPageUrl
             lastShieldAtMs = now
             val currentHost = AdGuardDnsBlocker.extractHost(normalizedPageUrl).orEmpty()
-            if (currentHost.isNotBlank() &&
-                (currentHost == allowOnceHostState || AdGuardDnsBlocker.isSafeBypassHost(currentHost))
-            ) {
+            if (currentHost.isNotBlank() && currentHost == allowOnceHostState) {
                 return
             }
-            targetWebView?.evaluateJavascript(
-                AdGuardDnsBlocker.buildCosmeticAndPopupShieldJs(blockPopupsState),
-                null
-            )
+            val script = if (braveShieldsEnabledState) {
+                BraveShieldsEngine.buildBraveShieldsScript(
+                    blockPopups = blockPopupsState,
+                    aggressive = braveShieldsAggressiveState
+                )
+            } else {
+                AdGuardDnsBlocker.buildCosmeticAndPopupShieldJs(blockPopupsState)
+            }
+            targetWebView?.evaluateJavascript(script, null)
+        }
+
+        fun resolveGalleryZipFallbackOrPrompt(targetWebView: WebView?, sourceUrl: String, blockedEndpointUrl: String) {
+            val ua = runCatching { targetWebView?.settings?.userAgentString.orEmpty() }.getOrDefault("")
+            val cookies = runCatching {
+                listOfNotNull(
+                    sourceUrl.takeIf { it.isNotBlank() }?.let { CookieManager.getInstance().getCookie(it) },
+                    CookieManager.getInstance().getCookie(blockedEndpointUrl)
+                ).filter { it.isNotBlank() }.joinToString("; ")
+            }.getOrDefault("")
+            if (targetWebView == null || webHolder.isWebViewDead(targetWebView)) {
+                showMessageState(
+                    s.t(
+                        "Enlace de descarga caído o publicitario bloqueado. Abre la galería del manga y vuelve a pulsar Descargar.",
+                        "Dead or ad-parked download link blocked. Open the manga gallery and tap Download again."
+                    )
+                )
+                return
+            }
+            targetWebView.post {
+                if (webHolder.isWebViewDead(targetWebView)) return@post
+                targetWebView.evaluateJavascript(GALLERY_ZIP_EXTRACTOR_JS) { raw ->
+                    val parsed = parseGalleryZipMetadata(raw, sourceUrl)
+                    if (parsed != null && parsed.second.isNotEmpty()) {
+                        val safeTitle = DeviceDownloadExporter.sanitizeFilename(
+                            parsed.first,
+                            fallback = "manga_kuro"
+                        ).removeSuffix(".zip").removeSuffix(".cbz")
+                        pendingExternalDownload = ExternalWebDownloadRequest(
+                            url = null,
+                            referer = sourceUrl,
+                            cookies = cookies,
+                            userAgent = ua,
+                            initialFilename = "$safeTitle.zip",
+                            mimeType = "application/zip",
+                            galleryPageUrls = parsed.second
+                        )
+                    } else {
+                        showMessageState(
+                            s.t(
+                                "El enlace externo (${AdGuardDnsBlocker.extractHost(blockedEndpointUrl) ?: "CDN"}) es publicidad o está caído. Usa 'Capturar imágenes' desde el menú para bajar este manga.",
+                                "The external link (${AdGuardDnsBlocker.extractHost(blockedEndpointUrl) ?: "CDN"}) is an ad/dead mirror. Use 'Capture images' from the menu to download this manga."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        val verifiedNormalHtmlUrls = Collections.synchronizedSet(HashSet<String>())
+
+        fun probeDownloadEndpointOrGalleryFallback(
+            targetWebView: WebView?,
+            candidateUrl: String,
+            sourceUrl: String
+        ) {
+            val ua = runCatching { targetWebView?.settings?.userAgentString.orEmpty() }.getOrDefault("")
+            ioScope.launch(Dispatchers.IO) {
+                val probe = probeExternalDownloadEndpoint(
+                    urlStr = candidateUrl,
+                    referer = sourceUrl,
+                    userAgent = ua
+                )
+                withContext(Dispatchers.Main) {
+                    when (probe) {
+                        is EndpointProbeOutcome.BinaryDownload -> {
+                            queueExternalHttpDownload(
+                                url = probe.finalUrl,
+                                disposition = probe.disposition,
+                                mimeType = probe.mimeType,
+                                contentLength = probe.contentLength,
+                                userAgent = ua
+                            )
+                        }
+                        is EndpointProbeOutcome.AdParkedDeadMirror -> {
+                            resolveGalleryZipFallbackOrPrompt(targetWebView, sourceUrl, probe.blockedUrl)
+                        }
+                        is EndpointProbeOutcome.NormalHtmlPage -> {
+                            if (targetWebView != null && !webHolder.isWebViewDead(targetWebView)) {
+                                verifiedNormalHtmlUrls.add(probe.finalUrl)
+                                val hdrs = if (sourceUrl.isNotBlank()) mapOf("Referer" to sourceUrl) else emptyMap()
+                                runCatching { targetWebView.loadUrl(probe.finalUrl, hdrs) }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         val recentMainRedirectKeys = ArrayDeque<Pair<Long, String>>()
@@ -1685,7 +1794,9 @@ fun WebBrowserScreen(
                 return try {
                     val reqUrl = request?.url?.toString().orEmpty()
                     if (reqUrl.isBlank()) return false
-                    if ((blockPopupsState || adGuardEnabledState) && AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) {
+                    if ((blockPopupsState || adGuardEnabledState || braveShieldsEnabledState) &&
+                        AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)
+                    ) {
                         view?.post { onIncrementBlocked() }
                         return true
                     }
@@ -1714,9 +1825,32 @@ fun WebBrowserScreen(
                     }
                     val host = request?.url?.host?.lowercase().orEmpty()
                     val allowedOnce = host.isNotBlank() && host == allowOnceHostState
-                    if (adGuardEnabledState && !allowedOnce && (
-                            AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
-                                AdGuardDnsBlocker.isAdRequestUrl(reqUrl, activeLoadedUrlState)
+                    val currentGalleryUrl = activeLoadedUrlState
+
+                    // Si un enlace de descarga apunta a un espejo aparcado/publicitario (ej. zorocdn.xyz/download.php?id=...),
+                    // detenemos la redirección y construimos el ZIP directamente desde la galería actual.
+                    if (BraveShieldsEngine.isAdParkedDownloadHost(host)) {
+                        view?.post {
+                            onIncrementBlocked()
+                            if (request?.isForMainFrame == true) {
+                                view.stopLoading()
+                            }
+                            resolveGalleryZipFallbackOrPrompt(view, currentGalleryUrl, reqUrl)
+                        }
+                        return true
+                    }
+
+                    val shieldActive = adGuardEnabledState || braveShieldsEnabledState
+                    if (shieldActive && !allowedOnce && (
+                            (adGuardEnabledState && AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) ||
+                                AdGuardDnsBlocker.isAdRequestUrl(reqUrl, currentGalleryUrl) ||
+                                BraveShieldsEngine.isBlockedRequest(
+                                    url = reqUrl,
+                                    host = host,
+                                    pageUrl = currentGalleryUrl,
+                                    braveEnabled = braveShieldsEnabledState,
+                                    aggressive = braveShieldsAggressiveState
+                                )
                         )
                     ) {
                         view?.post {
@@ -1745,6 +1879,13 @@ fun WebBrowserScreen(
                         )
                         return true
                     }
+                    if (request?.isForMainFrame == true && looksLikeDownloadEndpoint(reqUrl) &&
+                        !AdGuardDnsBlocker.isSearchEngineHost(host) &&
+                        !verifiedNormalHtmlUrls.remove(reqUrl)
+                    ) {
+                        probeDownloadEndpointOrGalleryFallback(view, reqUrl, currentGalleryUrl)
+                        return true
+                    }
                     if (request?.isForMainFrame == true && request.isRedirect && isRedirectLoopingMainNav(reqUrl)) {
                         view?.stopLoading()
                         showMessageState(
@@ -1767,17 +1908,27 @@ fun WebBrowserScreen(
                     val host = request?.url?.host?.lowercase(Locale.ROOT) ?: return null
                     val currentUrlSnapshot = webHolder.ioActiveLoadedUrl
                     val adGuardOn = webHolder.ioAdGuardEnabled
+                    val braveOn = webHolder.ioBraveShieldsEnabled
+                    val braveAggressive = webHolder.ioBraveShieldsAggressive
                     val allowedOnce = host == webHolder.ioAllowOnceHost
                     val tabIdSnapshot = webHolder.ioActiveTabId
                     val isImageReq = reqUrl.startsWith("http", ignoreCase = true) &&
                         (request.requestHeaders?.get("Sec-Fetch-Dest").equals("image", ignoreCase = true) ||
                             SNIFFED_IMAGE_EXT_REGEX.containsMatchIn(reqUrl))
 
-                    if (adGuardOn && !allowedOnce && !(isImageReq && AdGuardDnsBlocker.isSafeBypassHost(host)) && (
-                            AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
-                                AdGuardDnsBlocker.isAdRequestUrl(reqUrl, currentUrlSnapshot)
+                    val isShieldOn = adGuardOn || braveOn
+                    val shouldBlock = isShieldOn && !allowedOnce && !(isImageReq && AdGuardDnsBlocker.isSafeBypassHost(host)) && (
+                        (adGuardOn && AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) ||
+                            AdGuardDnsBlocker.isAdRequestUrl(reqUrl, currentUrlSnapshot) ||
+                            BraveShieldsEngine.isBlockedRequest(
+                                url = reqUrl,
+                                host = host,
+                                pageUrl = currentUrlSnapshot,
+                                braveEnabled = braveOn,
+                                aggressive = braveAggressive
+                            )
                         )
-                    ) {
+                    if (shouldBlock) {
                         pendingBlockedCount.incrementAndGet()
                         if (request.isForMainFrame) {
                             view?.post {
@@ -1970,6 +2121,14 @@ fun WebBrowserScreen(
                         )
                         return false
                     }
+                    // Si el enlace target="_blank" apunta a un dominio de descarga aparcado/publicitario (ej. zorocdn.xyz/download.php),
+                    // activamos directamente la extracción en ZIP desde la galería sin abrir la página muerta.
+                    val hitHostDirect = AdGuardDnsBlocker.extractHost(hitExtra).orEmpty()
+                    if (BraveShieldsEngine.isAdParkedDownloadHost(hitHostDirect)) {
+                        onIncrementBlocked()
+                        resolveGalleryZipFallbackOrPrompt(view, sourceUrl, hitExtra)
+                        return false
+                    }
                     // If target="_blank" hits a download endpoint (/download, zip, etc.), let popup WebView resolve headers/DownloadListener without leaving or looping the gallery page
                     val transportHint = resultMsg?.obj as? WebView.WebViewTransport
                     if (!looksLikeDownloadEndpoint(hitExtra) || transportHint == null) {
@@ -2038,17 +2197,34 @@ fun WebBrowserScreen(
                     override fun shouldOverrideUrlLoading(pv: WebView?, req: WebResourceRequest?): Boolean {
                         return try {
                             val nextUrl = req?.url?.toString().orEmpty()
-                            if ((blockPopupsState || adGuardEnabledState) && AdGuardDnsBlocker.isMaliciousRedirectScheme(nextUrl)) {
+                            if ((blockPopupsState || adGuardEnabledState || braveShieldsEnabledState) &&
+                                AdGuardDnsBlocker.isMaliciousRedirectScheme(nextUrl)
+                            ) {
                                 popupBlocked.set(true)
                                 onIncrementBlocked()
                                 disposePopup()
                                 return true
                             }
                             val host = req?.url?.host?.lowercase().orEmpty()
+                            if (BraveShieldsEngine.isAdParkedDownloadHost(host)) {
+                                popupBlocked.set(true)
+                                onIncrementBlocked()
+                                disposePopup()
+                                resolveGalleryZipFallbackOrPrompt(view, sourceUrl, nextUrl)
+                                return true
+                            }
                             val allowedOnce = host.isNotBlank() && host == allowOnceHostState
-                            if (adGuardEnabledState && !allowedOnce && (
-                                    AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
-                                        AdGuardDnsBlocker.isAdRequestUrl(nextUrl, sourceUrl)
+                            val shieldActive = adGuardEnabledState || braveShieldsEnabledState
+                            if (shieldActive && !allowedOnce && (
+                                    (adGuardEnabledState && AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) ||
+                                        AdGuardDnsBlocker.isAdRequestUrl(nextUrl, sourceUrl) ||
+                                        BraveShieldsEngine.isBlockedRequest(
+                                            url = nextUrl,
+                                            host = host,
+                                            pageUrl = sourceUrl,
+                                            braveEnabled = braveShieldsEnabledState,
+                                            aggressive = braveShieldsAggressiveState
+                                        )
                                 )
                             ) {
                                 popupBlocked.set(true)
@@ -6383,7 +6559,19 @@ private fun WebBrowserSettingsSheet(
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                             .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                            .clickable { onUpdateSettings { it.copy(webSearchEngine = id) } }
+                            .clickable {
+                                onUpdateSettings { cur ->
+                                    if (id == "brave") {
+                                        cur.copy(
+                                            webSearchEngine = id,
+                                            braveShieldsEnabled = true,
+                                            adGuardBlockPopups = true
+                                        )
+                                    } else {
+                                        cur.copy(webSearchEngine = id)
+                                    }
+                                }
+                            }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text(
@@ -6497,8 +6685,50 @@ private fun WebBrowserSettingsSheet(
 
             HorizontalDivider(color = kuro.border)
 
-            // 4. Protección y AdGuard
-            Text(s.t("Protección y AdGuard", "Protection & AdGuard"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+            // 4. Escudos Brave & AdGuard DNS
+            val braveContext = LocalContext.current
+            val braveScope = rememberCoroutineScope()
+            var braveRulesCount by remember { mutableIntStateOf(BraveShieldsEngine.activeRuleCount()) }
+            var braveSyncing by remember { mutableStateOf(BraveShieldsEngine.isSyncingNow()) }
+
+            Text(s.t("Escudos Brave y AdGuard", "Brave Shields & AdGuard"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(s.t("Escudo Brave (Bloqueo total)", "Brave Shields (Full Blocker)"), style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                    Text(
+                        text = s.t(
+                            "${braveRulesCount} dominios de filtros + cosmético • Sesión: $adGuardBlockedCount bloqueos",
+                            "${braveRulesCount} filter domains + cosmetic • Session: $adGuardBlockedCount blocked"
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textMuted
+                    )
+                }
+                Switch(
+                    checked = settings.braveShieldsEnabled,
+                    onCheckedChange = { enabled -> onUpdateSettings { it.copy(braveShieldsEnabled = enabled) } },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.success)
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(s.t("Modo agresivo Brave", "Brave Aggressive mode"), style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
+                    Text(s.t("Bloquea rastreadores, scripts de terceros y clics trampa", "Blocks trackers, third-party scripts & click-hijacks"), style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                }
+                Switch(
+                    checked = settings.braveShieldsAggressive,
+                    onCheckedChange = { agg -> onUpdateSettings { it.copy(braveShieldsAggressive = agg) } },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -6506,7 +6736,7 @@ private fun WebBrowserSettingsSheet(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(s.t("AdGuard DNS activo", "AdGuard DNS active"), style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
-                    Text(s.t("Bloqueos en esta sesión: $adGuardBlockedCount", "Blocked this session: $adGuardBlockedCount"), style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                    Text(s.t("Capa DNS adicional sin límite local", "Extra DNS protection layer"), style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
                 }
                 Switch(
                     checked = settings.adGuardDnsEnabled,
@@ -6542,12 +6772,34 @@ private fun WebBrowserSettingsSheet(
                     Text(s.t("Borrar cookies/caché", "Clear cookies/cache"), color = kuro.danger, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
             }
-            OutlinedButton(
-                onClick = onResetBlocked,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(s.t("Reiniciar contador de bloqueos", "Reset block counter"), color = kuro.textPrimary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    enabled = !braveSyncing,
+                    onClick = {
+                        braveSyncing = true
+                        braveScope.launch {
+                            val total = BraveShieldsEngine.syncFilterListsIfNeeded(braveContext, force = true)
+                            braveRulesCount = total
+                            braveSyncing = false
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (braveSyncing) s.t("Actualizando...", "Updating...") else s.t("Actualizar filtros Brave", "Update Brave filters"),
+                        color = kuro.accent,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1
+                    )
+                }
+                OutlinedButton(
+                    onClick = onResetBlocked,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(s.t("Reiniciar bloqueos", "Reset counter"), color = kuro.textPrimary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
             }
 
             HorizontalDivider(color = kuro.border)
@@ -7023,7 +7275,8 @@ private data class ExternalWebDownloadRequest(
     val initialFilename: String,
     val mimeType: String? = null,
     val contentLength: Long = -1L,
-    val preCapturedFile: File? = null
+    val preCapturedFile: File? = null,
+    val galleryPageUrls: List<String> = emptyList()
 )
 
 private val DIRECT_DOWNLOAD_DOC_EXTS = setOf(
@@ -7120,11 +7373,14 @@ private fun ExternalWebDownloadDialog(
         ExternalDownloadDestination.APP_AND_DEVICE -> s.t("App y dispositivo", "App & device")
     }
 
+    var galleryPagesDone by remember(request) { mutableIntStateOf(0) }
+    val isGalleryZipPack = request.galleryPageUrls.isNotEmpty()
+
     fun startDownload(targetDest: ExternalDownloadDestination) {
         if (isDownloading) return
         val remoteUrl = request.url?.trim().orEmpty()
         val hasPreCaptured = capturedFile?.let { it.exists() && it.length() > 0L } == true
-        if (!hasPreCaptured && remoteUrl.isNotBlank() && onStartBackgroundDownload != null) {
+        if (!isGalleryZipPack && !hasPreCaptured && remoteUrl.isNotBlank() && onStartBackgroundDownload != null) {
             val finalName = DeviceDownloadExporter.sanitizeFilename(
                 filenameText.ifBlank { request.initialFilename },
                 fallback = "descarga_kuro"
@@ -7148,6 +7404,7 @@ private fun ExternalWebDownloadDialog(
             appRejectedReason = null
             deviceResultMsg = null
             isCompleted = false
+            galleryPagesDone = 0
 
             runCatching {
                 var workingFile = capturedFile
@@ -7158,32 +7415,58 @@ private fun ExternalWebDownloadDialog(
                 var finalMime = resolvedMime
 
                 if (workingFile == null || !workingFile.exists() || workingFile.length() == 0L) {
-                    val srcUrl = request.url ?: error(s.t("No hay archivo ni URL válida para descargar.", "No valid file or URL to download."))
-                    val dlDir = File(context.cacheDir, "kuro_web_downloads").apply { mkdirs() }
-                    val targetTmp = File(dlDir, "web_dl_${System.currentTimeMillis()}.bin")
-                    val streamed = DeviceDownloadExporter.streamHttpDownloadToFile(
-                        urlStr = srcUrl,
-                        destFile = targetTmp,
-                        initialCookies = request.cookies,
-                        userAgent = request.userAgent,
-                        referer = request.referer,
-                        onProgressBytes = { done, total ->
-                            downloadedBytes = done
-                            totalBytes = total
+                    if (isGalleryZipPack) {
+                        val dlDir = File(context.cacheDir, "kuro_web_downloads").apply { mkdirs() }
+                        val zipName = if (finalName.endsWith(".zip", true) || finalName.endsWith(".cbz", true)) finalName else "$finalName.zip"
+                        val outZip = File(dlDir, "gallery_${System.currentTimeMillis()}.zip")
+                        finalName = zipName
+                        finalMime = "application/zip"
+                        packGalleryPagesToZip(
+                            urls = request.galleryPageUrls,
+                            destZip = outZip,
+                            referer = request.referer,
+                            cookies = request.cookies,
+                            userAgent = request.userAgent,
+                            onProgress = { done, total ->
+                                galleryPagesDone = done
+                                downloadedBytes = done.toLong()
+                                totalBytes = total.toLong()
+                            }
+                        )
+                        workingFile = outZip
+                        capturedFile = outZip
+                        filenameText = finalName
+                        resolvedMime = finalMime
+                        downloadedBytes = outZip.length()
+                        totalBytes = outZip.length()
+                    } else {
+                        val srcUrl = request.url ?: error(s.t("No hay archivo ni URL válida para descargar.", "No valid file or URL to download."))
+                        val dlDir = File(context.cacheDir, "kuro_web_downloads").apply { mkdirs() }
+                        val targetTmp = File(dlDir, "web_dl_${System.currentTimeMillis()}.bin")
+                        val streamed = DeviceDownloadExporter.streamHttpDownloadToFile(
+                            urlStr = srcUrl,
+                            destFile = targetTmp,
+                            initialCookies = request.cookies,
+                            userAgent = request.userAgent,
+                            referer = request.referer,
+                            onProgressBytes = { done, total ->
+                                downloadedBytes = done
+                                totalBytes = total
+                            }
+                        )
+                        workingFile = streamed.file
+                        finalMime = streamed.mimeType ?: finalMime
+                        val serverExt = streamed.filename.substringAfterLast('.', "")
+                        if (!finalName.contains('.') && serverExt.isNotBlank()) {
+                            finalName = "$finalName.$serverExt"
                         }
-                    )
-                    workingFile = streamed.file
-                    finalMime = streamed.mimeType ?: finalMime
-                    val serverExt = streamed.filename.substringAfterLast('.', "")
-                    if (!finalName.contains('.') && serverExt.isNotBlank()) {
-                        finalName = "$finalName.$serverExt"
+                        finalName = DeviceDownloadExporter.resolveFilenameWithExtension(finalName, finalMime, workingFile)
+                        capturedFile = workingFile
+                        filenameText = finalName
+                        resolvedMime = finalMime
+                        downloadedBytes = workingFile.length()
+                        totalBytes = workingFile.length()
                     }
-                    finalName = DeviceDownloadExporter.resolveFilenameWithExtension(finalName, finalMime, workingFile)
-                    capturedFile = workingFile
-                    filenameText = finalName
-                    resolvedMime = finalMime
-                    downloadedBytes = workingFile.length()
-                    totalBytes = workingFile.length()
                 } else {
                     finalName = DeviceDownloadExporter.resolveFilenameWithExtension(finalName, finalMime, workingFile)
                     filenameText = finalName
@@ -7250,8 +7533,11 @@ private fun ExternalWebDownloadDialog(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(s.t("Descarga externa", "External download"), color = kuro.textPrimary, fontWeight = FontWeight.Bold)
                     Text(
-                        text = if (capturedFile != null) s.t("Archivo capturado (${formatSize(capturedFile!!.length())})", "Captured file (${formatSize(capturedFile!!.length())})")
-                        else s.t("Descarga directa ilimitada", "Unlimited direct download"),
+                        text = when {
+                            capturedFile != null -> s.t("Archivo listo (${formatSize(capturedFile!!.length())})", "Ready file (${formatSize(capturedFile!!.length())})")
+                            isGalleryZipPack -> s.t("Empaquetado ZIP (${request.galleryPageUrls.size} páginas)", "ZIP package (${request.galleryPageUrls.size} pages)")
+                            else -> s.t("Descarga directa ilimitada", "Unlimited direct download")
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = kuro.textMuted
                     )
@@ -7331,10 +7617,17 @@ private fun ExternalWebDownloadDialog(
                             )
                         }
                         Text(
-                            text = buildString {
-                                append(s.t("Descargando ", "Downloading "))
-                                append(formatSize(downloadedBytes).ifBlank { "..." })
-                                if (totalBytes > 0L) append(" / ${formatSize(totalBytes)}")
+                            text = if (isGalleryZipPack && capturedFile == null) {
+                                s.t(
+                                    "Descargando páginas $galleryPagesDone / ${request.galleryPageUrls.size}...",
+                                    "Downloading pages $galleryPagesDone / ${request.galleryPageUrls.size}..."
+                                )
+                            } else {
+                                buildString {
+                                    append(s.t("Descargando ", "Downloading "))
+                                    append(formatSize(downloadedBytes).ifBlank { "..." })
+                                    if (totalBytes > 0L) append(" / ${formatSize(totalBytes)}")
+                                }
                             },
                             fontFamily = KuroMonoFont,
                             style = MaterialTheme.typography.labelSmall,
@@ -7505,6 +7798,251 @@ private fun resolveUrlOrSearch(rawInput: String, searchEngine: String): String? 
         "bing" -> "https://www.bing.com/search?q=$encoded"
         "brave" -> "https://search.brave.com/search?q=$encoded"
         else -> "https://www.google.com/search?q=$encoded"
+    }
+}
+
+private sealed interface EndpointProbeOutcome {
+    data class BinaryDownload(
+        val finalUrl: String,
+        val disposition: String?,
+        val mimeType: String?,
+        val contentLength: Long
+    ) : EndpointProbeOutcome
+    data class AdParkedDeadMirror(val blockedUrl: String) : EndpointProbeOutcome
+    data class NormalHtmlPage(val finalUrl: String) : EndpointProbeOutcome
+}
+
+private val WEB_PROBE_HTTP_CLIENT: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .build()
+}
+
+private suspend fun probeExternalDownloadEndpoint(
+    urlStr: String,
+    referer: String,
+    userAgent: String
+): EndpointProbeOutcome = withContext(Dispatchers.IO) {
+    var cur = urlStr.trim()
+    var ref = referer
+    val ua = userAgent.ifBlank {
+        "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+    }
+    for (hop in 0..7) {
+        val host = AdGuardDnsBlocker.extractHost(cur).orEmpty()
+        if (BraveShieldsEngine.isAdParkedDownloadHost(host)) {
+            return@withContext EndpointProbeOutcome.AdParkedDeadMirror(cur)
+        }
+        val cookieHeader = runCatching { CookieManager.getInstance().getCookie(cur).orEmpty() }.getOrDefault("")
+        val reqBuilder = Request.Builder()
+            .url(cur)
+            .header("User-Agent", ua)
+            .header("Range", "bytes=0-1023")
+            .get()
+        if (ref.isNotBlank()) reqBuilder.header("Referer", ref)
+        if (cookieHeader.isNotBlank()) reqBuilder.header("Cookie", cookieHeader)
+
+        val outcome = runCatching {
+            WEB_PROBE_HTTP_CLIENT.newCall(reqBuilder.build()).execute().use { resp ->
+                val code = resp.code
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val loc = resp.header("Location")?.trim().orEmpty()
+                    if (loc.isNotBlank()) {
+                        val nextResolved = runCatching { java.net.URI(cur).resolve(loc).toString() }.getOrDefault(loc)
+                        ref = cur
+                        cur = nextResolved
+                        return@use null
+                    }
+                }
+                val disp = resp.header("Content-Disposition")
+                val mime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+                val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                val peekBytes = runCatching { resp.body?.bytes() }.getOrNull() ?: ByteArray(0)
+                val isZipMagic = peekBytes.size >= 4 && peekBytes[0] == 0x50.toByte() && peekBytes[1] == 0x4B.toByte()
+                val isPdfMagic = peekBytes.size >= 4 && peekBytes[0] == 0x25.toByte() && peekBytes[1] == 0x50.toByte()
+                val isAttachment = disp?.contains("attachment", ignoreCase = true) == true
+                val isBinaryMime = mime != null && !mime.contains("text/html") && !mime.contains("xhtml") &&
+                    (mime.contains("zip") || mime.contains("octet-stream") || mime.contains("pdf") ||
+                        mime.contains("epub") || mime.contains("comicbook") || mime.contains("rar") || mime.contains("7z"))
+                if (isAttachment || isBinaryMime || isZipMagic || isPdfMagic) {
+                    return@use EndpointProbeOutcome.BinaryDownload(cur, disp, mime, len)
+                }
+                val snippet = peekBytes.decodeToString()
+                if (BraveShieldsEngine.isAdParkedHtml(snippet)) {
+                    return@use EndpointProbeOutcome.AdParkedDeadMirror(cur)
+                }
+                EndpointProbeOutcome.NormalHtmlPage(cur)
+            }
+        }.getOrNull()
+
+        if (outcome != null) return@withContext outcome
+    }
+    EndpointProbeOutcome.AdParkedDeadMirror(cur)
+}
+
+private val GALLERY_ZIP_EXTRACTOR_JS = """
+    (function(){
+      try {
+        var titleEl = document.querySelector('h1, h2.title, .title, #info h1, #info h2');
+        var ogTitle = document.querySelector('meta[property="og:title"]');
+        var title = (titleEl && titleEl.innerText ? titleEl.innerText : (ogTitle ? ogTitle.getAttribute('content') : document.title)) || 'manga_kuro';
+        title = title.replace(/\s*[»|]\s*nhentai.*$/i, '').trim();
+        var urls = [];
+        var seen = new Set();
+        function pushUrl(u) {
+          if (!u) return;
+          u = u.toString().trim();
+          if (u.startsWith('//')) u = 'https:' + u;
+          if (!/^https?:\/\//i.test(u)) return;
+          if (!seen.has(u)) {
+            seen.add(u);
+            urls.push(u);
+          }
+        }
+        // 1) nhentai.xxx / clones con window.g_th + cover
+        if (window.g_th && window.g_th.fl) {
+          var coverEl = document.querySelector('.cover img, #cover img, img[src*="cover."], img[data-src*="cover."]');
+          var coverUrl = coverEl ? (coverEl.getAttribute('data-src') || coverEl.getAttribute('src') || '') : '';
+          if (coverUrl && coverUrl.startsWith('//')) coverUrl = 'https:' + coverUrl;
+          if (/cover\./i.test(coverUrl)) {
+            var base = coverUrl.replace(/cover\.[^/?#]+.*$/i, '');
+            var extMap = { j: 'jpg', p: 'png', g: 'gif', w: 'webp', a: 'avif' };
+            var keys = Object.keys(window.g_th.fl).sort(function(a, b){ return parseInt(a,10) - parseInt(b,10); });
+            for (var i = 0; i < keys.length; i++) {
+              var k = keys[i];
+              var info = (window.g_th.fl[k] || '').toString().split(',')[0];
+              var ext = extMap[info] || 'jpg';
+              pushUrl(base + k + '.' + ext);
+            }
+          }
+        }
+        // 2) nhentai.net / 3hentai.net / miniaturas de galería -> alta resolución
+        if (urls.length === 0) {
+          var thumbs = document.querySelectorAll('.thumb-container img, .gallerythumb img, #thumbnail-container img, a.gallerythumb img, .gallery_thumbs img');
+          for (var j = 0; j < thumbs.length; j++) {
+            var raw = thumbs[j].getAttribute('data-src') || thumbs[j].getAttribute('src') || '';
+            if (!raw || raw.startsWith('data:')) continue;
+            if (raw.startsWith('//')) raw = 'https:' + raw;
+            var full = raw
+              .replace(/^(https?:\/\/)t(\d*)\.nhentai\.net\//i, '$1i$2.nhentai.net/')
+              .replace(/^(https?:\/\/)t\.3hentai\.net\//i, '$1cdn.3hentai.net/')
+              .replace(/(\/\d+)t(\.(?:jpe?g|png|webp|gif))(\?.*)?$/i, '$1$2');
+            pushUrl(full);
+          }
+        }
+        return JSON.stringify({ title: title, urls: urls });
+      } catch(e) {
+        return JSON.stringify({ title: '', urls: [] });
+      }
+    })();
+""".trimIndent()
+
+private fun parseGalleryZipMetadata(rawEval: String?, sourceUrl: String): Pair<String, List<String>>? {
+    if (rawEval.isNullOrBlank() || rawEval == "null") return null
+    return runCatching {
+        val clean = unwrapScannedJsonPayload(rawEval)
+        val obj = JSONObject(clean)
+        val title = obj.optString("title", "").ifBlank {
+            Uri.parse(sourceUrl).lastPathSegment?.takeIf { it.isNotBlank() } ?: "manga_kuro"
+        }
+        val arr = obj.optJSONArray("urls") ?: return null
+        val list = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val u = arr.optString(i).trim()
+            if (u.startsWith("http", ignoreCase = true)) list.add(u)
+        }
+        if (list.isEmpty()) null else title to list
+    }.getOrNull()
+}
+
+private suspend fun packGalleryPagesToZip(
+    urls: List<String>,
+    destZip: File,
+    referer: String,
+    cookies: String,
+    userAgent: String,
+    onProgress: suspend (done: Int, total: Int) -> Unit
+) = withContext(Dispatchers.IO) {
+    if (urls.isEmpty()) throw IllegalStateException("No se encontraron páginas para empaquetar.")
+    val total = urls.size
+    val tempDir = File(destZip.parentFile, "pack_${System.currentTimeMillis()}").apply { mkdirs() }
+    val ua = userAgent.ifBlank {
+        "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+    }
+    val client = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+    val sem = Semaphore(6)
+    val doneCount = AtomicInteger(0)
+    try {
+        val downloadedFiles = coroutineScope {
+            urls.mapIndexed { idx, pageUrl ->
+                async {
+                    sem.withPermit {
+                        val ext = pageUrl.substringBefore('?').substringAfterLast('.', "jpg")
+                            .lowercase(Locale.ROOT).takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif", "avif") }
+                            ?: "jpg"
+                        val outFile = File(tempDir, String.format(Locale.ROOT, "%04d.%s", idx + 1, ext))
+                        val reqBuilder = Request.Builder()
+                            .url(pageUrl)
+                            .header("User-Agent", ua)
+                            .get()
+                        if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
+                        val pageCookies = runCatching { CookieManager.getInstance().getCookie(pageUrl).orEmpty() }.getOrDefault("")
+                        val combinedCookies = listOf(cookies, pageCookies).filter { it.isNotBlank() }.joinToString("; ")
+                        if (combinedCookies.isNotBlank()) reqBuilder.header("Cookie", combinedCookies)
+
+                        var saved = false
+                        for (attempt in 0..1) {
+                            val ok = runCatching {
+                                client.newCall(reqBuilder.build()).execute().use { resp ->
+                                    if (!resp.isSuccessful) return@use false
+                                    val body = resp.body ?: return@use false
+                                    body.byteStream().use { inp ->
+                                        FileOutputStream(outFile).buffered(64 * 1024).use { out ->
+                                            inp.copyTo(out)
+                                        }
+                                    }
+                                    outFile.length() > 256L
+                                }
+                            }.getOrDefault(false)
+                            if (ok) {
+                                saved = true
+                                break
+                            }
+                        }
+                        val cur = doneCount.incrementAndGet()
+                        withContext(Dispatchers.Main) { onProgress(cur, total) }
+                        if (saved) outFile else null
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+        if (downloadedFiles.isEmpty()) {
+            throw IllegalStateException("No se pudieron descargar las imágenes del manga.")
+        }
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(destZip), 64 * 1024)).use { zos ->
+            val buf = ByteArray(64 * 1024)
+            downloadedFiles.sortedBy { it.name }.forEach { imgFile ->
+                zos.putNextEntry(ZipEntry(imgFile.name))
+                imgFile.inputStream().use { inp ->
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        zos.write(buf, 0, n)
+                    }
+                }
+                zos.closeEntry()
+            }
+        }
+    } finally {
+        runCatching { tempDir.deleteRecursively() }
     }
 }
 

@@ -111,6 +111,7 @@ import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import com.example.data.video.VideoDownloadForegroundService
 import com.example.data.web.BackgroundTaskStatus
+import com.example.data.web.BraveShieldsEngine
 import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.KuroDownloadWorker
 import com.example.ui.KuroViewModel
@@ -326,6 +327,13 @@ fun KuroLibraryApp(
                 keepLogins = settings.webAutoClearCacheKeepLogins,
                 silent = true
             )
+        }
+    }
+
+    LaunchedEffect(settings.braveShieldsEnabled) {
+        BraveShieldsEngine.ensureInitializedFromDisk(context)
+        if (settings.braveShieldsEnabled) {
+            BraveShieldsEngine.syncFilterListsIfNeeded(context, force = false)
         }
     }
 

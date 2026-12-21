@@ -1167,6 +1167,8 @@ data class AppSettings(
     val useCustomColors: Boolean = false,
     val adGuardDnsEnabled: Boolean = true,
     val adGuardBlockPopups: Boolean = true,
+    val braveShieldsEnabled: Boolean = true,
+    val braveShieldsAggressive: Boolean = true,
     val webSearchEngine: String = "google",
     val webHomepageMode: String = "portal",
     val webHomepageUrl: String = "https://www.google.com",
