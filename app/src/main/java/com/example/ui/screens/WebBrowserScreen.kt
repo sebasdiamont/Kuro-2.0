@@ -3,8 +3,10 @@ package com.example.ui.screens
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -15,6 +17,7 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.widget.Toast
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -63,6 +66,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -110,6 +114,7 @@ import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SaveAlt
@@ -124,6 +129,7 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -148,6 +154,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -242,6 +249,7 @@ import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Date
 import java.util.Locale
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -252,8 +260,15 @@ class PersistentKuroWebHolder(
     private val context: Context,
     private val scope: CoroutineScope
 ) {
-    private val maxLiveTabs = 3
+    private val maxLiveTabs = 2
     private val tabPool = LinkedHashMap<String, WebView>(4, 0.75f, true)
+    private val deadWebViews = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<WebView, Boolean>()))
+    private val activePopupsCount = AtomicInteger(0)
+    @Volatile var ioActiveLoadedUrl: String = ""
+    @Volatile var ioAdGuardEnabled: Boolean = true
+    @Volatile var ioBlockPopups: Boolean = true
+    @Volatile var ioAllowOnceHost: String? = null
+    @Volatile var ioActiveTabId: String = "tab_main"
     val activeTranslationCount = mutableIntStateOf(0)
     private val chunkAssembler = WebBlobChunkAssembler(context.cacheDir)
     private val manualBlobBuffers = ConcurrentHashMap<String, StringBuilder>()
@@ -281,6 +296,76 @@ class PersistentKuroWebHolder(
     var onLongPressLink: ((url: String, type: Int) -> Unit)? = null
     var onLongPressLinkDetails: ((url: String, text: String, imgUrl: String, type: Int) -> Unit)? = null
 
+    fun isWebViewDead(wv: WebView?): Boolean = wv == null || deadWebViews.contains(wv)
+
+    private fun safeDestroyWebView(wv: WebView?) {
+        if (wv == null) return
+        if (!deadWebViews.add(wv)) return
+        runCatching {
+            wv.removeJavascriptInterface(InPageWebTranslator.JS_BRIDGE_NAME)
+            wv.removeJavascriptInterface("__kuroBrowserDl")
+            wv.removeJavascriptInterface("__kuroManualBlobBridge")
+            wv.removeJavascriptInterface(WebInteractiveImageSelector.JS_BRIDGE_NAME)
+        }
+        runCatching { wv.webViewClient = WebViewClient() }
+        runCatching { wv.webChromeClient = null }
+        runCatching { wv.stopLoading() }
+        runCatching { wv.onPause() }
+        runCatching { wv.clearHistory() }
+        runCatching { wv.removeAllViews() }
+        runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+        runCatching { wv.destroy() }
+    }
+
+    fun tryAcquirePopupSlot(): Boolean {
+        while (true) {
+            val cur = activePopupsCount.get()
+            if (cur >= 2) return false
+            if (activePopupsCount.compareAndSet(cur, cur + 1)) return true
+        }
+    }
+
+    fun releasePopupSlot() {
+        val cur = activePopupsCount.decrementAndGet()
+        if (cur < 0) activePopupsCount.set(0)
+    }
+
+    fun handleRenderProcessGone(tabId: String, deadView: WebView?) {
+        val removed = tabPool.remove(tabId)
+        if (activeWebView === deadView || activeWebView === removed) {
+            activeWebView = null
+        }
+        sniffedVideosByTab.remove(tabId)
+        sniffedImagesByTab.remove(tabId)
+        safeDestroyWebView(deadView ?: removed)
+        if (removed != null && removed !== deadView) {
+            safeDestroyWebView(removed)
+        }
+    }
+
+    fun trimMemory(aggressive: Boolean = false) {
+        val current = activeWebView
+        val toEvict = if (aggressive) {
+            tabPool.entries.filter { it.value !== current }.map { it.key }
+        } else {
+            emptyList()
+        }
+        toEvict.forEach { key ->
+            sniffedVideosByTab.remove(key)
+            sniffedImagesByTab.remove(key)
+            tabPool.remove(key)?.let { safeDestroyWebView(it) }
+        }
+        tabPool.values.forEach { wv ->
+            if (!isWebViewDead(wv) && wv !== current) {
+                runCatching { wv.clearCache(false) }
+            }
+        }
+        if (aggressive) {
+            manualBlobBuffers.clear()
+            directExtractBuffers.clear()
+        }
+    }
+
     fun recordSniffedImage(tabId: String, imageUrl: String) {
         if (!imageUrl.startsWith("http", ignoreCase = true)) return
         val list = sniffedImagesByTab.getOrPut(tabId) {
@@ -288,7 +373,7 @@ class PersistentKuroWebHolder(
         }
         synchronized(list) {
             if (!list.contains(imageUrl)) {
-                if (list.size >= 180) list.removeAt(0)
+                if (list.size >= 100) list.removeAt(0)
                 list.add(imageUrl)
             }
         }
@@ -309,7 +394,7 @@ class PersistentKuroWebHolder(
         }
         synchronized(list) {
             if (list.none { it.url == stream.url }) {
-                if (list.size >= 40) list.removeAt(0)
+                if (list.size >= 30) list.removeAt(0)
                 list.add(stream)
             }
         }
@@ -326,31 +411,42 @@ class PersistentKuroWebHolder(
 
     private var activeWebView: WebView? = null
 
-    fun peekWebView(): WebView? = activeWebView
+    fun peekWebView(): WebView? = activeWebView?.takeUnless { isWebViewDead(it) }
 
     val webView: WebView
-        get() = activeWebView ?: getOrCreateWebViewForTab("tab_main")
+        get() = peekWebView() ?: getOrCreateWebViewForTab("tab_main")
 
     fun getOrCreateWebViewForTab(tabId: String): WebView {
         val existing = tabPool[tabId]
-        if (existing != null) {
+        if (existing != null && !isWebViewDead(existing)) {
             activeWebView = existing
+            runCatching { existing.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
+            tabPool.values.forEach { other ->
+                if (other !== existing && !isWebViewDead(other)) {
+                    runCatching { other.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true) }
+                }
+            }
             return existing
+        }
+        if (existing != null) {
+            tabPool.remove(tabId)
         }
         val created = createConfiguredWebView()
         tabPool[tabId] = created
         activeWebView = created
 
-        // Enforce memory bound (max 3 live WebViews for older Android devices)
-        if (tabPool.size > maxLiveTabs) {
-            val eldestKey = tabPool.keys.firstOrNull { it != tabId }
-            if (eldestKey != null) {
-                tabPool.remove(eldestKey)?.let { oldWv ->
-                    runCatching {
-                        (oldWv.parent as? ViewGroup)?.removeView(oldWv)
-                        oldWv.stopLoading()
-                        oldWv.destroy()
-                    }
+        // Enforce strict memory bound (max 2 live WebViews to avoid Chromium OOM kills)
+        while (tabPool.size > maxLiveTabs) {
+            val eldestKey = tabPool.keys.firstOrNull { it != tabId } ?: break
+            sniffedVideosByTab.remove(eldestKey)
+            sniffedImagesByTab.remove(eldestKey)
+            tabPool.remove(eldestKey)?.let { safeDestroyWebView(it) }
+        }
+        tabPool.values.forEach { other ->
+            if (other !== created && !isWebViewDead(other)) {
+                runCatching {
+                    other.onPause()
+                    other.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
                 }
             }
         }
@@ -361,13 +457,8 @@ class PersistentKuroWebHolder(
         val toRemove = tabPool.keys.filter { it !in activeTabIds }
         toRemove.forEach { key ->
             sniffedVideosByTab.remove(key)
-            tabPool.remove(key)?.let { wv ->
-                runCatching {
-                    (wv.parent as? ViewGroup)?.removeView(wv)
-                    wv.stopLoading()
-                    wv.destroy()
-                }
-            }
+            sniffedImagesByTab.remove(key)
+            tabPool.remove(key)?.let { safeDestroyWebView(it) }
         }
     }
 
@@ -377,6 +468,7 @@ class PersistentKuroWebHolder(
         val current = activeWebView
         val translating = activeTranslationCount.intValue > 0
         tabPool.values.forEach { wv ->
+            if (isWebViewDead(wv)) return@forEach
             val desired = if (wv === current) targetVis else android.view.View.GONE
             if (wv.visibility != desired) {
                 wv.visibility = desired
@@ -384,8 +476,10 @@ class PersistentKuroWebHolder(
             runCatching {
                 if (desired == android.view.View.GONE && !translating) {
                     wv.onPause()
+                    wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
                 } else if (desired == android.view.View.VISIBLE) {
                     wv.onResume()
+                    wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
                 }
             }
         }
@@ -393,13 +487,11 @@ class PersistentKuroWebHolder(
 
     fun destroyAll() {
         chunkAssembler.cleanupAll()
-        tabPool.values.forEach { wv ->
-            runCatching {
-                (wv.parent as? ViewGroup)?.removeView(wv)
-                wv.stopLoading()
-                wv.destroy()
-            }
-        }
+        manualBlobBuffers.clear()
+        directExtractBuffers.clear()
+        sniffedVideosByTab.clear()
+        sniffedImagesByTab.clear()
+        tabPool.values.toList().forEach { safeDestroyWebView(it) }
         tabPool.clear()
         activeWebView = null
     }
@@ -443,8 +535,16 @@ class PersistentKuroWebHolder(
                     InPageWebTranslator.translateBatchPayload(payloadJson, targetLang)
                 }.getOrDefault("{}")
                 wv.post {
+                    if (isWebViewDead(wv)) {
+                        activeTranslationCount.intValue = (activeTranslationCount.intValue - 1).coerceAtLeast(0)
+                        return@post
+                    }
                     val js = "window.__kuroTranslator && window.__kuroTranslator.applyBatch(${JSONObject.quote(reqId)}, ${JSONObject.quote(targetLang)}, ${JSONObject.quote(resultJson)});"
-                    wv.evaluateJavascript(js) {
+                    runCatching {
+                        wv.evaluateJavascript(js) {
+                            activeTranslationCount.intValue = (activeTranslationCount.intValue - 1).coerceAtLeast(0)
+                        }
+                    }.onFailure {
                         activeTranslationCount.intValue = (activeTranslationCount.intValue - 1).coerceAtLeast(0)
                     }
                 }
@@ -767,12 +867,37 @@ fun WebBrowserScreen(
     val focusManager = LocalFocusManager.current
     val ioScope = rememberCoroutineScope()
 
-    val webView = remember(webHolder, activeWebTabId) {
+    var webViewGeneration by remember(activeWebTabId) { mutableIntStateOf(0) }
+    var rendererCrashNotice by remember(activeWebTabId) { mutableStateOf<String?>(null) }
+    var incognitoMode by remember { mutableStateOf(false) }
+    var showAddShortcutDialog by remember { mutableStateOf(false) }
+    var showChromeOverflowMenu by remember { mutableStateOf(false) }
+
+    val webView = remember(webHolder, activeWebTabId, webViewGeneration) {
         webHolder.getOrCreateWebViewForTab(activeWebTabId)
     }
 
     LaunchedEffect(webTabs) {
         webHolder.destroyRemovedTabs(webTabs.map { it.id }.toSet())
+    }
+
+    DisposableEffect(context, webHolder) {
+        val trimCallback = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                    webHolder.trimMemory(aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+                }
+            }
+            override fun onConfigurationChanged(newConfig: Configuration) {}
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() {
+                webHolder.trimMemory(aggressive = true)
+            }
+        }
+        runCatching { context.applicationContext.registerComponentCallbacks(trimCallback) }
+        onDispose {
+            runCatching { context.applicationContext.unregisterComponentCallbacks(trimCallback) }
+        }
     }
 
     var omniboxText by remember(activeWebTabId, currentUrl) {
@@ -857,7 +982,16 @@ fun WebBrowserScreen(
     val webTranslationTargetLangState by rememberUpdatedState(settings.webTranslationTargetLang)
     val updateTabMetaState by rememberUpdatedState(onUpdateTabMeta)
     val activeLoadedUrlState by rememberUpdatedState(activeLoadedUrl)
+    val incognitoModeState by rememberUpdatedState(incognitoMode)
     val showMessageState by rememberUpdatedState(onShowMessage)
+
+    SideEffect {
+        webHolder.ioActiveLoadedUrl = activeLoadedUrl
+        webHolder.ioAdGuardEnabled = settings.adGuardDnsEnabled
+        webHolder.ioBlockPopups = settings.adGuardBlockPopups
+        webHolder.ioAllowOnceHost = allowOnceHost
+        webHolder.ioActiveTabId = activeWebTabId
+    }
 
     fun queueExternalHttpDownload(
         url: String,
@@ -1464,106 +1598,168 @@ fun WebBrowserScreen(
         }
 
         webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val reqUrl = request?.url?.toString().orEmpty()
-                if ((blockPopupsState || adGuardEnabledState) && AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) {
-                    view?.post { onIncrementBlocked() }
-                    return true
-                }
-                val host = request?.url?.host?.lowercase().orEmpty()
-                val allowedOnce = host.isNotBlank() && host == allowOnceHostState
-                if (adGuardEnabledState && !allowedOnce && (
-                        AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
-                            AdGuardDnsBlocker.isAdRequestUrl(reqUrl, activeLoadedUrlState)
-                    )
-                ) {
-                    view?.post {
-                        onIncrementBlocked()
-                        if (request?.isForMainFrame == true) {
-                            blockedMainHost = host
-                        }
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                val recoverUrl = activeLoadedUrlState.ifBlank { currentUrl.orEmpty() }
+                val didCrash = detail?.didCrash() == true
+                webHolder.handleRenderProcessGone(activeWebTabId, view)
+                isPageLoading = false
+                loadProgress = 0
+                if (recoverUrl.isNotBlank() && recoverUrl != "about:blank") {
+                    rendererCrashNotice = if (didCrash) {
+                        s.t("La página consumió demasiada memoria y se recuperó automáticamente.", "The page ran out of memory and was recovered automatically.")
+                    } else {
+                        s.t("Pestaña reciclada por el sistema para evitar que se cierre la app.", "Tab recycled by the system to prevent an app crash.")
                     }
-                    return true
+                    webViewGeneration++
+                    showMessageState(
+                        s.t("Página recuperada sin cerrar la app", "Page recovered without closing the app")
+                    )
+                } else {
+                    webViewGeneration++
                 }
-                if (isInteractiveSelectionActive && request?.isForMainFrame == true) {
-                    val hitType = view?.hitTestResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
-                    if (hitType == WebView.HitTestResult.IMAGE_TYPE ||
-                        hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
-                    ) {
+                return true
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                return try {
+                    val reqUrl = request?.url?.toString().orEmpty()
+                    if (reqUrl.isBlank()) return false
+                    if ((blockPopupsState || adGuardEnabledState) && AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) {
+                        view?.post { onIncrementBlocked() }
                         return true
                     }
+                    if (!reqUrl.startsWith("http://", true) &&
+                        !reqUrl.startsWith("https://", true) &&
+                        !reqUrl.startsWith("about:", true) &&
+                        !reqUrl.startsWith("blob:", true) &&
+                        !reqUrl.startsWith("data:", true)
+                    ) {
+                        runCatching {
+                            val intent = if (reqUrl.startsWith("intent://", true)) {
+                                Intent.parseUri(reqUrl, Intent.URI_INTENT_SCHEME).apply {
+                                    addCategory(Intent.CATEGORY_BROWSABLE)
+                                    component = null
+                                    selector = null
+                                }
+                            } else {
+                                Intent(Intent.ACTION_VIEW, Uri.parse(reqUrl))
+                            }
+                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            if (intent.resolveActivity(context.packageManager) != null) {
+                                context.startActivity(intent)
+                            }
+                        }
+                        return true
+                    }
+                    val host = request?.url?.host?.lowercase().orEmpty()
+                    val allowedOnce = host.isNotBlank() && host == allowOnceHostState
+                    if (adGuardEnabledState && !allowedOnce && (
+                            AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
+                                AdGuardDnsBlocker.isAdRequestUrl(reqUrl, activeLoadedUrlState)
+                        )
+                    ) {
+                        view?.post {
+                            onIncrementBlocked()
+                            if (request?.isForMainFrame == true) {
+                                blockedMainHost = host
+                            }
+                        }
+                        return true
+                    }
+                    if (isInteractiveSelectionActive && request?.isForMainFrame == true) {
+                        val hitType = view?.hitTestResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
+                        if (hitType == WebView.HitTestResult.IMAGE_TYPE ||
+                            hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+                        ) {
+                            return true
+                        }
+                    }
+                    if (reqUrl.startsWith("blob:", ignoreCase = true) ||
+                        reqUrl.startsWith("data:", ignoreCase = true) ||
+                        isDirectDownloadDocumentUrl(reqUrl)
+                    ) {
+                        queueExternalHttpDownload(url = reqUrl)
+                        return true
+                    }
+                    false
+                } catch (_: Throwable) {
+                    true
                 }
-                if (reqUrl.startsWith("blob:", ignoreCase = true) ||
-                    reqUrl.startsWith("data:", ignoreCase = true) ||
-                    isDirectDownloadDocumentUrl(reqUrl)
-                ) {
-                    queueExternalHttpDownload(url = reqUrl)
-                    return true
-                }
-                return false
             }
 
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                val reqUrl = request?.url?.toString().orEmpty()
-                val host = request?.url?.host?.lowercase() ?: return null
-                val allowedOnce = host == allowOnceHostState
-                if (adGuardEnabledState && !allowedOnce && (
-                        AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
-                            AdGuardDnsBlocker.isAdRequestUrl(reqUrl, activeLoadedUrlState)
-                    )
-                ) {
-                    pendingBlockedCount.incrementAndGet()
-                    if (request.isForMainFrame) {
-                        view?.post {
-                            blockedMainHost = host
+                return try {
+                    val reqUrl = request?.url?.toString().orEmpty()
+                    val host = request?.url?.host?.lowercase() ?: return null
+                    val currentUrlSnapshot = webHolder.ioActiveLoadedUrl
+                    val adGuardOn = webHolder.ioAdGuardEnabled
+                    val allowedOnce = host == webHolder.ioAllowOnceHost
+                    val tabIdSnapshot = webHolder.ioActiveTabId
+                    if (adGuardOn && !allowedOnce && (
+                            AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
+                                AdGuardDnsBlocker.isAdRequestUrl(reqUrl, currentUrlSnapshot)
+                        )
+                    ) {
+                        pendingBlockedCount.incrementAndGet()
+                        if (request.isForMainFrame) {
+                            view?.post {
+                                if (!webHolder.isWebViewDead(view)) {
+                                    blockedMainHost = host
+                                }
+                            }
                         }
+                        if (blockedFlushScheduled.compareAndSet(false, true)) {
+                            view?.postDelayed(flushBlockedRunnable, 250L)
+                        }
+                        val cleanPath = reqUrl.substringBefore('?').substringBefore('#').lowercase()
+                        val mime = when {
+                            cleanPath.endsWith(".js") || cleanPath.endsWith(".mjs") -> "application/javascript"
+                            request.isForMainFrame || cleanPath.endsWith(".html") || cleanPath.endsWith(".htm") -> "text/html"
+                            else -> "text/plain"
+                        }
+                        return WebResourceResponse(mime, "utf-8", ByteArrayInputStream(ByteArray(0)))
                     }
-                    if (blockedFlushScheduled.compareAndSet(false, true)) {
-                        view?.postDelayed(flushBlockedRunnable, 250L)
+                    if (WebPageVideoScanner.isLikelyVideoStreamUrl(reqUrl)) {
+                        val uaHeader = request.requestHeaders?.get("User-Agent").orEmpty()
+                        val refHeader = request.requestHeaders?.get("Referer").orEmpty().ifBlank { currentUrlSnapshot }
+                        webHolder.recordSniffedVideo(
+                            tabIdSnapshot,
+                            SniffedVideoStream(url = reqUrl, referer = refHeader, userAgent = uaHeader)
+                        )
+                    } else if (reqUrl.startsWith("http", ignoreCase = true) &&
+                        (request.requestHeaders?.get("Sec-Fetch-Dest").equals("image", ignoreCase = true) ||
+                            Regex("""\.(?:jpe?g|png|webp|avif|bmp)(?:\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(reqUrl))
+                    ) {
+                        webHolder.recordSniffedImage(tabIdSnapshot, reqUrl)
                     }
-                    val cleanPath = reqUrl.substringBefore('?').substringBefore('#').lowercase()
-                    val mime = when {
-                        cleanPath.endsWith(".js") || cleanPath.endsWith(".mjs") -> "application/javascript"
-                        request.isForMainFrame || cleanPath.endsWith(".html") || cleanPath.endsWith(".htm") -> "text/html"
-                        else -> "text/plain"
-                    }
-                    return WebResourceResponse(mime, "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    null
+                } catch (_: Throwable) {
+                    null
                 }
-                if (WebPageVideoScanner.isLikelyVideoStreamUrl(reqUrl)) {
-                    val uaHeader = request.requestHeaders?.get("User-Agent").orEmpty()
-                    val refHeader = request.requestHeaders?.get("Referer").orEmpty().ifBlank { activeLoadedUrlState }
-                    webHolder.recordSniffedVideo(
-                        activeWebTabId,
-                        SniffedVideoStream(url = reqUrl, referer = refHeader, userAgent = uaHeader)
-                    )
-                } else if (reqUrl.startsWith("http", ignoreCase = true) &&
-                    (request.requestHeaders?.get("Sec-Fetch-Dest").equals("image", ignoreCase = true) ||
-                        Regex("""\.(?:jpe?g|png|webp|avif|bmp)(?:\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(reqUrl))
-                ) {
-                    webHolder.recordSniffedImage(activeWebTabId, reqUrl)
-                }
-                return null
             }
 
             override fun onLoadResource(view: WebView?, url: String?) {
                 super.onLoadResource(view, url)
+                if (webHolder.isWebViewDead(view)) return
                 val u = url.orEmpty()
                 if (WebPageVideoScanner.isLikelyVideoStreamUrl(u)) {
                     webHolder.recordSniffedVideo(
-                        activeWebTabId,
+                        webHolder.ioActiveTabId,
                         SniffedVideoStream(
                             url = u,
-                            referer = activeLoadedUrlState,
-                            userAgent = view?.settings?.userAgentString.orEmpty()
+                            referer = webHolder.ioActiveLoadedUrl,
+                            userAgent = runCatching { view?.settings?.userAgentString.orEmpty() }.getOrDefault("")
                         )
                     )
                 }
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (webHolder.isWebViewDead(view)) return
                 pilotPageStartedSeq++
                 isPageLoading = true
                 blockedMainHost = null
+                rendererCrashNotice = null
                 webHolder.clearSniffedVideos(activeWebTabId)
                 webHolder.clearSniffedImages(activeWebTabId)
                 if (!url.isNullOrBlank()) {
@@ -1573,25 +1769,27 @@ fun WebBrowserScreen(
                         updateTabMetaState(null, url, null, null, null)
                     }
                 }
-                canGoBack = view?.canGoBack() == true
-                canGoForward = view?.canGoForward() == true
-                view?.evaluateJavascript(blobHookJs, null)
+                canGoBack = runCatching { view?.canGoBack() == true }.getOrDefault(false)
+                canGoForward = runCatching { view?.canGoForward() == true }.getOrDefault(false)
+                runCatching { view?.evaluateJavascript(blobHookJs, null) }
                 injectAdGuardShield(view, url)
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
-                view?.evaluateJavascript(blobHookJs, null)
+                if (webHolder.isWebViewDead(view)) return
+                runCatching { view?.evaluateJavascript(blobHookJs, null) }
                 injectAdGuardShield(view, url)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                if (webHolder.isWebViewDead(view)) return
                 pilotPageFinishedSeq++
                 pilotLastFinishedUrl = url.orEmpty()
                 isPageLoading = false
                 loadProgress = 100
-                view?.evaluateJavascript("window.__kuroPilotPageLoaded = true;", null)
-                view?.evaluateJavascript(blobHookJs, null)
+                runCatching { view?.evaluateJavascript("window.__kuroPilotPageLoaded = true;", null) }
+                runCatching { view?.evaluateJavascript(blobHookJs, null) }
                 injectAdGuardShield(view, url)
                 ioScope.launch(Dispatchers.IO) {
                     HiddenWebViewHost.flushCookies()
@@ -1603,28 +1801,32 @@ fun WebBrowserScreen(
                         syncActiveUrlState(url)
                     }
                 }
-                val resolvedTitle = view?.title.orEmpty()
+                val resolvedTitle = runCatching { view?.title.orEmpty() }.getOrDefault("")
                 pageTitle = resolvedTitle
-                canGoBack = view?.canGoBack() == true
-                canGoForward = view?.canGoForward() == true
+                canGoBack = runCatching { view?.canGoBack() == true }.getOrDefault(false)
+                canGoForward = runCatching { view?.canGoForward() == true }.getOrDefault(false)
                 val cachedFavPath = resolveCachedFaviconFile(context, url)?.absolutePath
                 if (!autoPilotActiveState) {
                     updateTabMetaState(resolvedTitle, url, null, null, cachedFavPath)
                 }
 
-                if (!autoPilotActiveState && !url.isNullOrBlank() && url != "about:blank" && blockedMainHost == null) {
+                if (!autoPilotActiveState && !incognitoModeState && !url.isNullOrBlank() && url != "about:blank" && blockedMainHost == null) {
                     recordHistoryState(resolvedTitle, url)
                 }
 
                 val scrollToRestore = pendingRestoreScrollState
                 if (scrollToRestore > 0 && view != null) {
                     consumeRestoreScrollState()
-                    view.postDelayed({ view.scrollTo(0, scrollToRestore) }, 240L)
+                    view.postDelayed({
+                        if (!webHolder.isWebViewDead(view)) {
+                            runCatching { view.scrollTo(0, scrollToRestore) }
+                        }
+                    }, 240L)
                 }
 
                 if (webTranslationEnabledState && url != null && url != "about:blank" && blockedMainHost == null) {
                     view?.postDelayed({
-                        if (webTranslationEnabledState) {
+                        if (!webHolder.isWebViewDead(view) && webTranslationEnabledState) {
                             applyInPageTranslationState(true, webTranslationTargetLangState)
                         }
                     }, 280L)
@@ -1633,7 +1835,7 @@ fun WebBrowserScreen(
                 if (isInteractiveSelectionActive && !autoPilotActiveState && url != null && url != "about:blank" && blockedMainHost == null) {
                     view?.postDelayed({
                         val latest = interactiveSelectionLatest
-                        if (latest.isActive && !latest.isPreparingDownload && !isCreatingWebMangaLatest && !interactiveSelectionMinimizedLatest) {
+                        if (!webHolder.isWebViewDead(view) && latest.isActive && !latest.isPreparingDownload && !isCreatingWebMangaLatest && !interactiveSelectionMinimizedLatest) {
                             syncInteractiveSelectionToWebView(latest, activateIfNeeded = true)
                         }
                     }, 220L)
@@ -1655,7 +1857,8 @@ fun WebBrowserScreen(
             }
 
             override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
-                val pageUrlNow = view?.url ?: activeLoadedUrlState
+                if (webHolder.isWebViewDead(view)) return
+                val pageUrlNow = runCatching { view?.url }.getOrNull() ?: activeLoadedUrlState
                 if (icon == null || pageUrlNow.isBlank()) return
                 ioScope.launch(Dispatchers.IO) {
                     val savedPath = saveFaviconBitmapToCache(context, pageUrlNow, icon)
@@ -1673,130 +1876,165 @@ fun WebBrowserScreen(
                 isUserGesture: Boolean,
                 resultMsg: Message?
             ): Boolean {
-                val hitResult = view?.hitTestResult
-                val hitType = hitResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
-                val hitExtra = hitResult?.extra.orEmpty()
-                if (hitExtra.isNotBlank() && (hitExtra.startsWith("http://", true) || hitExtra.startsWith("https://", true))) {
-                    view?.loadUrl(hitExtra)
-                    return true
-                }
-                val transport = resultMsg?.obj as? WebView.WebViewTransport
-                if (transport != null && view != null) {
-                    transport.webView = view
-                    resultMsg?.sendToTarget()
-                    return true
-                }
                 // Block automated background popups immediately
                 if (blockPopupsState && !isUserGesture) {
                     onIncrementBlocked()
+                    return false
+                }
+                val hitResult = runCatching { view?.hitTestResult }.getOrNull()
+                val hitType = hitResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
+                val hitExtra = hitResult?.extra.orEmpty()
+                if (hitExtra.isNotBlank() && (hitExtra.startsWith("http://", true) || hitExtra.startsWith("https://", true))) {
+                    if (view != null && !webHolder.isWebViewDead(view)) {
+                        runCatching { view.loadUrl(hitExtra) }
+                    }
+                    return false
+                }
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                if (!webHolder.tryAcquirePopupSlot()) {
                     return false
                 }
                 val sourceUrl = activeLoadedUrlState
                 val sourceHost = AdGuardDnsBlocker.extractHost(sourceUrl).orEmpty()
 
                 val popupBlocked = AtomicBoolean(false)
-                val popup = WebView(context).apply {
-                    this.settings.javaScriptEnabled = true
-                    this.settings.domStorageEnabled = true
-                    this.settings.userAgentString = view?.settings?.userAgentString
-                    runCatching {
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, true)
-                    }
-                }
-                fun disposePopup() {
-                    popup.post {
+                val popupDisposed = AtomicBoolean(false)
+                val popup = runCatching {
+                    WebView(context).apply {
+                        this.settings.javaScriptEnabled = true
+                        this.settings.domStorageEnabled = true
+                        this.settings.userAgentString = view?.settings?.userAgentString
                         runCatching {
-                            popup.stopLoading()
-                            popup.destroy()
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
                         }
                     }
+                }.getOrNull() ?: run {
+                    webHolder.releasePopupSlot()
+                    return false
                 }
+
+                fun disposePopup() {
+                    if (!popupDisposed.compareAndSet(false, true)) return
+                    webHolder.releasePopupSlot()
+                    popup.post {
+                        runCatching { popup.webViewClient = WebViewClient() }
+                        runCatching { popup.webChromeClient = null }
+                        runCatching { popup.stopLoading() }
+                        runCatching { popup.removeAllViews() }
+                        runCatching { (popup.parent as? ViewGroup)?.removeView(popup) }
+                        runCatching { popup.destroy() }
+                    }
+                }
+                // Safety auto-cleanup so leaked invisible popups never pile up in RAM
+                popup.postDelayed({ disposePopup() }, 15_000L)
+
                 popup.setDownloadListener { dlUrl, ua, disposition, mime, len ->
                     queueExternalHttpDownload(dlUrl, disposition, mime, len, ua)
                     disposePopup()
                 }
+                popup.webChromeClient = object : WebChromeClient() {
+                    override fun onCloseWindow(window: WebView?) {
+                        disposePopup()
+                    }
+                }
                 popup.webViewClient = object : WebViewClient() {
+                    override fun onRenderProcessGone(pv: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        disposePopup()
+                        return true
+                    }
+
                     override fun shouldOverrideUrlLoading(pv: WebView?, req: WebResourceRequest?): Boolean {
-                        val nextUrl = req?.url?.toString().orEmpty()
-                        if ((blockPopupsState || adGuardEnabledState) && AdGuardDnsBlocker.isMaliciousRedirectScheme(nextUrl)) {
-                            popupBlocked.set(true)
-                            onIncrementBlocked()
-                            disposePopup()
-                            return true
-                        }
-                        val host = req?.url?.host?.lowercase().orEmpty()
-                        val allowedOnce = host.isNotBlank() && host == allowOnceHostState
-                        if (adGuardEnabledState && !allowedOnce && (
-                                AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
-                                    AdGuardDnsBlocker.isAdRequestUrl(nextUrl, sourceUrl)
-                            )
-                        ) {
-                            popupBlocked.set(true)
-                            onIncrementBlocked()
-                            disposePopup()
-                            return true
-                        }
-                        if (nextUrl.startsWith("blob:", true) ||
-                            nextUrl.startsWith("data:", true) ||
-                            isDirectDownloadDocumentUrl(nextUrl)
-                        ) {
-                            queueExternalHttpDownload(nextUrl)
-                            disposePopup()
-                            return true
-                        }
-                        if (nextUrl.startsWith("http://", true) || nextUrl.startsWith("https://", true)) {
-                            if (blockPopupsState && !allowedOnce) {
-                                val isThirdParty = AdGuardDnsBlocker.isThirdPartyUrl(nextUrl, sourceUrl)
-                                val hitHost = AdGuardDnsBlocker.extractHost(hitExtra)
-                                val isAnchorMatch = (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
-                                    hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) &&
-                                    !hitHost.isNullOrBlank() &&
-                                    AdGuardDnsBlocker.registrableBaseDomain(hitHost) == AdGuardDnsBlocker.registrableBaseDomain(host)
-                                val isTrustedSourceOrDest = AdGuardDnsBlocker.isSearchEngineHost(sourceHost) ||
-                                    AdGuardDnsBlocker.isSafeBypassHost(host)
-                                if (isThirdParty && !isAnchorMatch && !isTrustedSourceOrDest) {
-                                    popupBlocked.set(true)
-                                    onIncrementBlocked()
-                                    disposePopup()
-                                    return true
+                        return try {
+                            val nextUrl = req?.url?.toString().orEmpty()
+                            if ((blockPopupsState || adGuardEnabledState) && AdGuardDnsBlocker.isMaliciousRedirectScheme(nextUrl)) {
+                                popupBlocked.set(true)
+                                onIncrementBlocked()
+                                disposePopup()
+                                return true
+                            }
+                            val host = req?.url?.host?.lowercase().orEmpty()
+                            val allowedOnce = host.isNotBlank() && host == allowOnceHostState
+                            if (adGuardEnabledState && !allowedOnce && (
+                                    AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
+                                        AdGuardDnsBlocker.isAdRequestUrl(nextUrl, sourceUrl)
+                                )
+                            ) {
+                                popupBlocked.set(true)
+                                onIncrementBlocked()
+                                disposePopup()
+                                return true
+                            }
+                            if (nextUrl.startsWith("blob:", true) ||
+                                nextUrl.startsWith("data:", true) ||
+                                isDirectDownloadDocumentUrl(nextUrl)
+                            ) {
+                                queueExternalHttpDownload(nextUrl)
+                                disposePopup()
+                                return true
+                            }
+                            if (nextUrl.startsWith("http://", true) || nextUrl.startsWith("https://", true)) {
+                                if (blockPopupsState && !allowedOnce) {
+                                    val isThirdParty = AdGuardDnsBlocker.isThirdPartyUrl(nextUrl, sourceUrl)
+                                    val hitHost = AdGuardDnsBlocker.extractHost(hitExtra)
+                                    val isAnchorMatch = (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                                        hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) &&
+                                        !hitHost.isNullOrBlank() &&
+                                        AdGuardDnsBlocker.registrableBaseDomain(hitHost) == AdGuardDnsBlocker.registrableBaseDomain(host)
+                                    val isTrustedSourceOrDest = AdGuardDnsBlocker.isSearchEngineHost(sourceHost) ||
+                                        AdGuardDnsBlocker.isSafeBypassHost(host)
+                                    if (isThirdParty && !isAnchorMatch && !isTrustedSourceOrDest) {
+                                        popupBlocked.set(true)
+                                        onIncrementBlocked()
+                                        disposePopup()
+                                        return true
+                                    }
                                 }
+                                if (view != null && !webHolder.isWebViewDead(view)) {
+                                    view.post {
+                                        if (!webHolder.isWebViewDead(view)) {
+                                            runCatching { view.loadUrl(nextUrl) }
+                                        }
+                                    }
+                                }
+                                disposePopup()
+                                return true
                             }
-                            if (adGuardEnabledState && !allowedOnce && !AdGuardDnsBlocker.isSafeBypassHost(host)) {
-                                // Let popup's shouldInterceptRequest inspect via AdGuard DoH on IO thread before loading into main view
-                                return false
-                            }
-                            view?.post { view.loadUrl(nextUrl) }
+                            true
+                        } catch (_: Throwable) {
                             disposePopup()
-                            return true
+                            true
                         }
-                        return false
                     }
 
                     override fun shouldInterceptRequest(pv: WebView?, req: WebResourceRequest?): WebResourceResponse? {
-                        val reqUrl = req?.url?.toString().orEmpty()
-                        val host = req?.url?.host?.lowercase() ?: return null
-                        val allowedOnce = host == allowOnceHostState
-                        if (adGuardEnabledState && !allowedOnce && (
-                                AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
-                                    AdGuardDnsBlocker.isAdRequestUrl(reqUrl, sourceUrl)
-                            )
-                        ) {
-                            if (req.isForMainFrame) {
-                                popupBlocked.set(true)
-                                pv?.post {
-                                    onIncrementBlocked()
-                                    disposePopup()
+                        return try {
+                            val reqUrl = req?.url?.toString().orEmpty()
+                            val host = req?.url?.host?.lowercase() ?: return null
+                            val allowedOnce = host == webHolder.ioAllowOnceHost
+                            if (webHolder.ioAdGuardEnabled && !allowedOnce && (
+                                    AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
+                                        AdGuardDnsBlocker.isAdRequestUrl(reqUrl, sourceUrl)
+                                )
+                            ) {
+                                if (req.isForMainFrame) {
+                                    popupBlocked.set(true)
+                                    pv?.post {
+                                        onIncrementBlocked()
+                                        disposePopup()
+                                    }
                                 }
+                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                             }
-                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            null
+                        } catch (_: Throwable) {
+                            null
                         }
-                        return null
                     }
 
                     override fun onPageStarted(pv: WebView?, url: String?, favicon: Bitmap?) {
-                        if (popupBlocked.get()) {
+                        if (popupBlocked.get() || popupDisposed.get()) {
                             disposePopup()
                             return
                         }
@@ -1819,17 +2057,20 @@ fun WebBrowserScreen(
                             return
                         }
                         if (u.startsWith("http://", true) || u.startsWith("https://", true)) {
-                            view?.post { view.loadUrl(u) }
+                            if (view != null && !webHolder.isWebViewDead(view)) {
+                                view.post {
+                                    if (!webHolder.isWebViewDead(view)) {
+                                        runCatching { view.loadUrl(u) }
+                                    }
+                                }
+                            }
                             disposePopup()
                         }
                     }
                 }
-                if (transport != null && resultMsg != null) {
-                    transport.webView = popup
-                    resultMsg.sendToTarget()
-                    return true
-                }
-                return false
+                transport.webView = popup
+                resultMsg.sendToTarget()
+                return true
             }
         }
 
@@ -1867,7 +2108,7 @@ fun WebBrowserScreen(
         }
     }
 
-    LaunchedEffect(activeWebTabId, currentUrl) {
+    LaunchedEffect(activeWebTabId, webViewGeneration, currentUrl) {
         if (autoPilotState.isActive && !autoPilotState.isPaused) return@LaunchedEffect
         if (!currentUrl.isNullOrBlank()) {
             val liveUrl = webView.url
@@ -2260,204 +2501,609 @@ fun WebBrowserScreen(
             .fillMaxSize()
             .background(kuro.bgBase)
     ) {
-        // 1. Barra Superior: Navegación General (Google por defecto, independiente del Explorador de Lectura)
+        // 1. Barra Superior estilo Google Chrome (mínima en inicio; omnibox compacto en páginas; menú ⋮ arriba a la derecha)
+        val chromeSurfaceColor = if (incognitoMode) kuro.bgElevated else kuro.bgBase
         Surface(
-            color = kuro.bgSurface,
+            color = if (currentUrl == null) chromeSurfaceColor else kuro.bgSurface,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .heightIn(min = 54.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    // Home button (always top-left, like Chrome)
+                    IconButton(
+                        onClick = {
+                            if (settings.webHomepageMode == "custom" && settings.webHomepageUrl.isNotBlank() && currentUrl == null) {
+                                val target = resolveUrlOrSearch(settings.webHomepageUrl, settings.webSearchEngine)
+                                if (target != null) {
+                                    blockedMainHost = null
+                                    allowOnceHost = null
+                                    onOpenUrl(target)
+                                }
+                            } else {
+                                onOpenUrl(null)
+                            }
+                        },
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(kuro.bgInput)
-                            .border(
-                                width = if (isOmniboxFocused || blockedMainHost != null) 1.4.dp else 1.dp,
-                                color = when {
-                                    blockedMainHost != null -> kuro.danger.copy(alpha = 0.75f)
-                                    isOmniboxFocused -> kuro.accent
-                                    settings.webTranslationEnabled -> kuro.accent.copy(alpha = 0.65f)
-                                    else -> kuro.accent.copy(alpha = 0.34f)
-                                },
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
+                            .size(40.dp)
+                            .testTag("web_home_button")
                     ) {
                         Icon(
-                            imageVector = when {
-                                blockedMainHost != null -> Icons.Default.GppBad
-                                currentUrl != null && activeLoadedUrl.startsWith("https://") && !isOmniboxFocused -> Icons.Default.Lock
-                                currentUrl != null && !isOmniboxFocused -> Icons.Default.Public
-                                else -> Icons.Default.Search
-                            },
-                            contentDescription = s.t("Búsqueda general o estado de seguridad", "Search or security status"),
-                            tint = when {
-                                blockedMainHost != null -> kuro.danger
-                                currentUrl != null && activeLoadedUrl.startsWith("https://") && !isOmniboxFocused -> kuro.success
-                                else -> kuro.accent
-                            },
-                            modifier = Modifier.size(18.dp)
+                            imageVector = Icons.Default.Home,
+                            contentDescription = if (s.isEnglish) "Home" else "Inicio",
+                            tint = if (currentUrl == null) kuro.textPrimary else kuro.textSecondary,
+                            modifier = Modifier.size(22.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            contentAlignment = Alignment.CenterStart,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (omniboxText.isEmpty()) {
-                                Text(
-                                    text = s.webGeneralSearchPlaceholder,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = kuro.textMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            BasicTextField(
-                                value = omniboxText,
-                                onValueChange = { omniboxText = it },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = kuro.textPrimary),
-                                cursorBrush = SolidColor(kuro.accent),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { submitInput(omniboxText) }),
+                    }
+
+                    if (currentUrl == null) {
+                        // Start page: airy Chrome spacer + optional incognito / shield indicator
+                        Spacer(modifier = Modifier.weight(1f))
+                        if (incognitoMode) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onFocusChanged { isOmniboxFocused = it.isFocused }
-                                    .testTag("web_omnibox_input")
-                            )
-                        }
-                        if (omniboxText.isNotEmpty() && (isOmniboxFocused || currentUrl == null)) {
-                            IconButton(
-                                onClick = { omniboxText = "" },
-                                modifier = Modifier.size(32.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(kuro.bgCard)
+                                    .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                                    .clickable { incognitoMode = false }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = s.t("Limpiar barra", "Clear address bar"),
-                                    tint = kuro.textMuted,
+                                    imageVector = Icons.Default.VisibilityOff,
+                                    contentDescription = null,
+                                    tint = kuro.textPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = s.t("Incógnito", "Incognito"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = kuro.textPrimary
+                                )
+                            }
+                        } else if (settings.adGuardDnsEnabled) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(kuro.success.copy(alpha = 0.12f))
+                                    .clickable { showToolsSheet = true }
+                                    .padding(horizontal = 9.dp, vertical = 6.dp)
+                                    .testTag("web_top_security_indicator")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.GppGood,
+                                    contentDescription = s.t("AdGuard activo", "AdGuard active"),
+                                    tint = kuro.success,
                                     modifier = Modifier.size(15.dp)
                                 )
+                                if (adGuardBlockedCount > 0) {
+                                    Text(
+                                        text = "$adGuardBlockedCount",
+                                        fontFamily = KuroMonoFont,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.success
+                                    )
+                                }
                             }
                         }
-                        if (omniboxText.isNotBlank() && isOmniboxFocused) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(kuro.accent)
-                                    .clickable { submitInput(omniboxText) }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp)
-                            ) {
-                                Text(
-                                    text = if (s.isEnglish) "Go" else "Ir",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-                        // Right-side Protection & Security Indicator (always visible)
+                    } else {
+                        // Active webpage: Chrome rounded pill omnibox
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    when {
-                                        blockedMainHost != null -> kuro.danger.copy(alpha = 0.16f)
-                                        settings.adGuardDnsEnabled -> kuro.success.copy(alpha = 0.14f)
-                                        else -> kuro.bgElevated
-                                    }
-                                )
+                                .weight(1f)
+                                .heightIn(min = 42.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(if (incognitoMode) kuro.bgCard else kuro.bgInput)
                                 .border(
-                                    width = 0.8.dp,
+                                    width = if (isOmniboxFocused || blockedMainHost != null) 1.3.dp else 0.8.dp,
                                     color = when {
-                                        blockedMainHost != null -> kuro.danger.copy(alpha = 0.45f)
-                                        settings.adGuardDnsEnabled -> kuro.success.copy(alpha = 0.35f)
-                                        else -> kuro.border
+                                        blockedMainHost != null -> kuro.danger.copy(alpha = 0.7f)
+                                        isOmniboxFocused -> kuro.accent
+                                        settings.webTranslationEnabled -> kuro.accent.copy(alpha = 0.55f)
+                                        else -> kuro.border.copy(alpha = 0.7f)
                                     },
-                                    shape = RoundedCornerShape(10.dp)
+                                    shape = RoundedCornerShape(24.dp)
                                 )
-                                .clickable { showToolsSheet = true }
-                                .padding(horizontal = 7.dp, vertical = 5.dp)
-                                .testTag("web_top_security_indicator")
+                                .padding(start = 12.dp, end = 6.dp, top = 3.dp, bottom = 3.dp)
                         ) {
                             Icon(
                                 imageVector = when {
                                     blockedMainHost != null -> Icons.Default.GppBad
-                                    settings.adGuardDnsEnabled -> Icons.Default.GppGood
-                                    else -> Icons.Default.Shield
+                                    incognitoMode && !isOmniboxFocused -> Icons.Default.VisibilityOff
+                                    activeLoadedUrl.startsWith("https://") && !isOmniboxFocused -> Icons.Default.Lock
+                                    !isOmniboxFocused -> Icons.Default.Public
+                                    else -> Icons.Default.Search
                                 },
-                                contentDescription = if (settings.adGuardDnsEnabled) {
-                                    s.t("Protección AdGuard activa", "AdGuard protection active")
-                                } else {
-                                    s.t("Protección desactivada", "Protection disabled")
-                                },
+                                contentDescription = s.t("Seguridad", "Security"),
                                 tint = when {
                                     blockedMainHost != null -> kuro.danger
-                                    settings.adGuardDnsEnabled -> kuro.success
-                                    else -> kuro.textMuted
+                                    activeLoadedUrl.startsWith("https://") && !isOmniboxFocused -> kuro.success
+                                    else -> kuro.textSecondary
                                 },
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            if (settings.adGuardDnsEnabled && adGuardBlockedCount > 0) {
-                                Text(
-                                    text = "$adGuardBlockedCount",
-                                    fontFamily = KuroMonoFont,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = kuro.success,
-                                    maxLines = 1,
-                                    softWrap = false
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (omniboxText.isEmpty()) {
+                                    Text(
+                                        text = s.webGeneralSearchPlaceholder,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = kuro.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = omniboxText,
+                                    onValueChange = { omniboxText = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = kuro.textPrimary),
+                                    cursorBrush = SolidColor(kuro.accent),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { submitInput(omniboxText) }),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onFocusChanged { isOmniboxFocused = it.isFocused }
+                                        .testTag("web_omnibox_input")
                                 )
                             }
+                            if (omniboxText.isNotEmpty() && isOmniboxFocused) {
+                                IconButton(
+                                    onClick = { omniboxText = "" },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = s.t("Limpiar", "Clear"),
+                                        tint = kuro.textMuted,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            } else if (settings.adGuardDnsEnabled || blockedMainHost != null) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .clickable { showToolsSheet = true }
+                                        .testTag("web_top_security_indicator")
+                                ) {
+                                    Icon(
+                                        imageVector = if (blockedMainHost != null) Icons.Default.GppBad else Icons.Default.GppGood,
+                                        contentDescription = s.t("AdGuard", "AdGuard"),
+                                        tint = if (blockedMainHost != null) kuro.danger else kuro.success,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
                         }
-                    }
 
-                    if (currentUrl != null) {
+                        // Compact Reload / Stop button on active page
                         IconButton(
                             onClick = { if (isPageLoading) webView.stopLoading() else webView.reload() },
                             modifier = Modifier
-                                .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(kuro.bgElevated)
-                                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                                .size(36.dp)
                                 .testTag("web_reload_stop_button")
                         ) {
                             Icon(
                                 imageVector = if (isPageLoading) Icons.Default.Close else Icons.Default.Refresh,
-                                contentDescription = if (isPageLoading) s.t("Detener carga", "Stop loading") else s.t("Recargar página", "Reload page"),
+                                contentDescription = if (isPageLoading) s.t("Detener", "Stop") else s.t("Recargar", "Reload"),
                                 tint = kuro.textPrimary,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    // Chrome-style tab counter badge ([ N ])
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable { showTabSwitcherSheet = true }
+                            .testTag("web_tab_switcher_button")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .border(
+                                    width = 1.6.dp,
+                                    color = if (currentUrl == null) kuro.textPrimary else kuro.textSecondary,
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                        ) {
+                            Text(
+                                text = if (webTabs.size > 99) ":D" else "${webTabs.size}",
+                                fontFamily = KuroMonoFont,
+                                fontSize = if (webTabs.size > 9) 9.sp else 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (currentUrl == null) kuro.textPrimary else kuro.textSecondary
+                            )
+                        }
+                    }
+
+                    // Chrome-style Three-Dots Overflow Menu (⋮) containing bookmarks, history, downloads & all tools
+                    Box {
+                        IconButton(
+                            onClick = { showChromeOverflowMenu = true },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("web_chrome_overflow_button")
+                        ) {
+                            Box {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = s.t("Más opciones", "More options"),
+                                    tint = if (currentUrl == null) kuro.textPrimary else kuro.textSecondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                if (activeBackgroundTasksCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .align(Alignment.TopEnd)
+                                            .clip(CircleShape)
+                                            .background(kuro.accent)
+                                    )
+                                }
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showChromeOverflowMenu,
+                            onDismissRequest = { showChromeOverflowMenu = false },
+                            containerColor = kuro.bgCard,
+                            modifier = Modifier.widthIn(min = 248.dp, max = 290.dp)
+                        ) {
+                            // Top icon bar inside ⋮ menu (exact Google Chrome Android layout!)
+                            Row(
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        showChromeOverflowMenu = false
+                                        if (webView.canGoBack()) webView.goBack() else onOpenUrl(null)
+                                    },
+                                    enabled = currentUrl != null,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = s.t("Atrás", "Back"),
+                                        tint = if (currentUrl != null) kuro.textPrimary else kuro.textMuted.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        showChromeOverflowMenu = false
+                                        webView.goForward()
+                                    },
+                                    enabled = currentUrl != null && canGoForward,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = s.t("Adelante", "Forward"),
+                                        tint = if (currentUrl != null && canGoForward) kuro.textPrimary else kuro.textMuted.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        showChromeOverflowMenu = false
+                                        if (activeLoadedUrl.isNotBlank()) {
+                                            onToggleBookmark(pageTitle, activeLoadedUrl)
+                                        }
+                                    },
+                                    enabled = currentUrl != null && activeLoadedUrl.isNotBlank(),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isBookmarked) Icons.Default.Star else Icons.Default.BookmarkBorder,
+                                        contentDescription = s.t("Marcador", "Bookmark"),
+                                        tint = when {
+                                            currentUrl == null -> kuro.textMuted.copy(alpha = 0.4f)
+                                            isBookmarked -> kuro.accent
+                                            else -> kuro.textPrimary
+                                        },
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        showChromeOverflowMenu = false
+                                        onOpenDownloadsTab()
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDownload,
+                                        contentDescription = s.tabDownloads,
+                                        tint = if (activeBackgroundTasksCount > 0) kuro.accent else kuro.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        showChromeOverflowMenu = false
+                                        if (currentUrl != null) {
+                                            if (isPageLoading) webView.stopLoading() else webView.reload()
+                                        }
+                                    },
+                                    enabled = currentUrl != null,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = s.t("Recargar", "Reload"),
+                                        tint = if (currentUrl != null) kuro.textPrimary else kuro.textMuted.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+
+                            DropdownMenuItem(
+                                text = { Text(s.t("Nueva pestaña", "New tab"), color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
+                                leadingIcon = { Icon(Icons.Default.Add, null, tint = kuro.textSecondary, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    onNewTab(null)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (incognitoMode) s.t("Salir de incógnito", "Exit incognito") else s.t("Nueva pestaña de incógnito", "New incognito tab"),
+                                        color = kuro.textPrimary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.VisibilityOff, null, tint = if (incognitoMode) kuro.accent else kuro.textSecondary, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    incognitoMode = !incognitoMode
+                                    if (incognitoMode) {
+                                        onShowMessage(s.t("Modo incógnito activado (no guarda historial)", "Incognito mode enabled (no history saved)"))
+                                    }
+                                }
+                            )
+                            HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(s.t("Marcadores", "Bookmarks"), color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                                        Text("${settings.webBookmarks.size}", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                                    }
+                                },
+                                leadingIcon = { Icon(Icons.Default.Star, null, tint = kuro.accent, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    showBookmarksSheet = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(s.tabHistory, color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                                        Text("${settings.webHistory.size}", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                                    }
+                                },
+                                leadingIcon = { Icon(Icons.Default.History, null, tint = kuro.infoAccent, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    showHistorySheet = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(s.tabDownloads, color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                                        if (activeBackgroundTasksCount > 0) {
+                                            Text("$activeBackgroundTasksCount", style = MaterialTheme.typography.labelSmall, color = kuro.accent, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                },
+                                leadingIcon = { Icon(Icons.Default.CloudDownload, null, tint = if (activeBackgroundTasksCount > 0) kuro.success else kuro.textSecondary, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    onOpenDownloadsTab()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(s.t("Fijar acceso rápido", "Pin shortcut"), color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
+                                leadingIcon = { Icon(Icons.Default.PushPin, null, tint = kuro.textSecondary, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    if (currentUrl != null && activeLoadedUrl.isNotBlank()) {
+                                        showSavePageDialog = true
+                                    } else {
+                                        showAddShortcutDialog = true
+                                    }
+                                }
+                            )
+
+                            HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+
+                            if (currentUrl != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (settings.webTranslationEnabled) {
+                                                s.t("Traducir: Activo (${langOption.code.uppercase()})", "Translate: On (${langOption.code.uppercase()})")
+                                            } else {
+                                                s.t("Traducir página", "Translate page")
+                                            },
+                                            color = if (settings.webTranslationEnabled) kuro.accent else kuro.textPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.Translate, null, tint = if (settings.webTranslationEnabled) kuro.accent else kuro.textSecondary, modifier = Modifier.size(20.dp)) },
+                                    onClick = {
+                                        showChromeOverflowMenu = false
+                                        if (!settings.webTranslationEnabled) {
+                                            showExternalTranslateConfirm = true
+                                        } else {
+                                            onUpdateSettings { it.copy(webTranslationEnabled = false) }
+                                            applyInPageTranslationState(false, langOption.code)
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(s.t("Copiar enlace", "Copy link"), color = kuro.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Default.ContentCopy, null, tint = kuro.textSecondary, modifier = Modifier.size(20.dp)) },
+                                    onClick = {
+                                        showChromeOverflowMenu = false
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("url", activeLoadedUrl))
+                                        onShowMessage(s.t("Enlace copiado", "Link copied"))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(s.t("Abrir en navegador externo", "Open in external browser"), color = kuro.textPrimary) },
+                                    leadingIcon = { Icon(Icons.Default.OpenInBrowser, null, tint = kuro.textSecondary, modifier = Modifier.size(20.dp)) },
+                                    onClick = {
+                                        showChromeOverflowMenu = false
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(activeLoadedUrl)))
+                                        }
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(s.t("Manga por URL", "Manga by URL"), color = kuro.textPrimary) },
+                                leadingIcon = { Icon(Icons.Default.Collections, null, tint = kuro.accentSecondary, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    onOpenAutoMangaPipeline(activeLoadedUrl.takeIf { it.startsWith("http") }.orEmpty())
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(s.t("Novela por URL", "Novel by URL"), color = kuro.textPrimary) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.accentSecondary, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    onOpenAutoNovelPipeline(activeLoadedUrl.takeIf { it.startsWith("http") }.orEmpty())
+                                }
+                            )
+
+                            HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (settings.adGuardDnsEnabled) {
+                                            s.t("Escudo AdGuard ($adGuardBlockedCount)", "AdGuard Shield ($adGuardBlockedCount)")
+                                        } else {
+                                            s.t("Escudo AdGuard: Apagado", "AdGuard Shield: Off")
+                                        },
+                                        color = if (settings.adGuardDnsEnabled) kuro.success else kuro.textPrimary
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.Shield, null, tint = if (settings.adGuardDnsEnabled) kuro.success else kuro.textMuted, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    showToolsSheet = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(s.t("Borrar cookies y caché", "Clear cookies & cache"), color = kuro.danger) },
+                                leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = kuro.danger, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    showClearCookiesConfirm = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(s.t("Configuración", "Settings"), color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
+                                leadingIcon = { Icon(Icons.Default.Settings, null, tint = kuro.textSecondary, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    showBrowserSettingsSheet = true
+                                }
                             )
                         }
                     }
                 }
 
-                HorizontalDivider(color = kuro.border, thickness = 0.8.dp)
+                if (currentUrl != null) {
+                    HorizontalDivider(color = kuro.border.copy(alpha = 0.65f), thickness = 0.7.dp)
+                }
 
                 if (currentUrl != null && isPageLoading && loadProgress in 1..99) {
                     LinearProgressIndicator(
                         progress = { loadProgress / 100f },
                         color = kuro.accent,
-                        trackColor = kuro.bgElevated,
+                        trackColor = Color.Transparent,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(2.5.dp)
+                            .height(2.dp)
                     )
+                }
+            }
+        }
+
+        // Subtle recovery notice if Chromium renderer crashed on a heavy webpage (instead of closing the app)
+        AnimatedVisibility(visible = rendererCrashNotice != null && currentUrl != null) {
+            Surface(
+                color = kuro.bgElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.6.dp, kuro.accent.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = rendererCrashNotice.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { rendererCrashNotice = null },
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(Icons.Default.Close, null, tint = kuro.textMuted, modifier = Modifier.size(14.dp))
+                    }
                 }
             }
         }
@@ -2656,7 +3302,7 @@ fun WebBrowserScreen(
             }
         }
 
-        // Main Content: Kuro Browser Home Portal OR Live Multi-Tab WebView
+        // Main Content: Chrome-inspired Start Page OR Live Multi-Tab WebView
         if (currentUrl == null) {
             WebStartPortal(
                 settings = settings,
@@ -2665,6 +3311,16 @@ fun WebBrowserScreen(
                 stagedWebChaptersCount = stagedWebChaptersCount,
                 stagedWebPagesCount = stagedWebPagesCount,
                 stagedMangaTitle = stagedMangaTitle,
+                incognitoMode = incognitoMode,
+                onToggleIncognito = {
+                    incognitoMode = !incognitoMode
+                    if (incognitoMode) {
+                        onShowMessage(s.t("Modo incógnito activado (no guarda historial)", "Incognito mode enabled (no history saved)"))
+                    }
+                },
+                onOpenBookmarksSheet = { showBookmarksSheet = true },
+                onOpenHistorySheet = { showHistorySheet = true },
+                onOpenAddShortcut = { showAddShortcutDialog = true },
                 onOpenStagedMangaReview = onOpenStagedMangaReview,
                 onDiscardStagedManga = onDiscardStagedManga,
                 onOpenUrl = { submitInput(it) },
@@ -2699,7 +3355,7 @@ fun WebBrowserScreen(
                 var fabOffsetX by remember { mutableFloatStateOf(0f) }
                 var fabOffsetY by remember { mutableFloatStateOf(0f) }
 
-                androidx.compose.runtime.key(activeWebTabId) {
+                androidx.compose.runtime.key(activeWebTabId, webViewGeneration) {
                     AndroidView(
                         factory = {
                             (webView.parent as? ViewGroup)?.removeView(webView)
@@ -3311,129 +3967,6 @@ fun WebBrowserScreen(
             }
         }
 
-        // 4. Barra Inferior Durante la Navegación (Atrás, Adelante, Inicio, Pestañas, Herramientas)
-        Surface(
-            color = kuro.bgSurface,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column {
-                HorizontalDivider(color = kuro.border, thickness = 0.8.dp)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .padding(horizontal = 4.dp, vertical = 3.dp)
-                ) {
-                    val backEnabled = currentUrl != null
-                    BottomNavActionItem(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        label = if (s.isEnglish) "Back" else "Atrás",
-                        enabled = backEnabled,
-                        highlighted = false,
-                        onClick = {
-                            if (webView.canGoBack()) webView.goBack() else onOpenUrl(null)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("web_bottom_back_button")
-                    )
-
-                    val forwardEnabled = currentUrl != null && canGoForward
-                    BottomNavActionItem(
-                        icon = Icons.AutoMirrored.Filled.ArrowForward,
-                        label = if (s.isEnglish) "Forward" else "Adelante",
-                        enabled = forwardEnabled,
-                        highlighted = false,
-                        onClick = { webView.goForward() },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("web_bottom_forward_button")
-                    )
-
-                    val isAtHome = currentUrl == null ||
-                        (settings.webHomepageMode == "custom" &&
-                            activeLoadedUrl.equals(settings.webHomepageUrl.trim(), ignoreCase = true))
-                    BottomNavActionItem(
-                        icon = Icons.Default.Home,
-                        label = if (s.isEnglish) "Home" else "Inicio",
-                        enabled = true,
-                        highlighted = isAtHome,
-                        onClick = {
-                            if (settings.webHomepageMode == "custom" && settings.webHomepageUrl.isNotBlank()) {
-                                val target = resolveUrlOrSearch(settings.webHomepageUrl, settings.webSearchEngine)
-                                if (target != null && currentUrl != target) {
-                                    blockedMainHost = null
-                                    allowOnceHost = null
-                                    onOpenUrl(target)
-                                    if (webView.url != target) webView.loadUrl(target)
-                                } else {
-                                    onOpenUrl(null)
-                                }
-                            } else {
-                                onOpenUrl(null)
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("web_home_button")
-                    )
-
-                    // Pestañas abiertas con contador
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { showTabSwitcherSheet = true }
-                            .padding(vertical = 4.dp)
-                            .testTag("web_tab_switcher_button")
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(kuro.accentSubtle)
-                                .border(1.4.dp, kuro.accent, RoundedCornerShape(6.dp))
-                        ) {
-                            Text(
-                                text = "${webTabs.size}",
-                                fontFamily = KuroMonoFont,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.accent
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = if (s.isEnglish) "Tabs" else "Pestañas",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = kuro.textSecondary,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    // Menú de herramientas
-                    BottomNavActionItem(
-                        icon = Icons.Default.Tune,
-                        label = if (s.isEnglish) "Tools" else "Menú",
-                        enabled = true,
-                        highlighted = showToolsSheet || showBrowserSettingsSheet,
-                        badgeCount = activeBackgroundTasksCount,
-                        onClick = { showToolsSheet = true },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("web_chrome_overflow_button")
-                    )
-                }
-            }
-        }
     }
 
     // 5. Gestión de Pestañas (Título, Favicon, Nueva, Cerrar individual, Cerrar todas)
@@ -4096,6 +4629,21 @@ fun WebBrowserScreen(
         )
     }
 
+    if (showAddShortcutDialog) {
+        SaveOrEditWebPageDialog(
+            initialTitle = "",
+            initialUrl = "",
+            initialCategory = "General",
+            initialNotes = "",
+            isEditing = false,
+            onConfirm = { t, u, c, n ->
+                onSaveOrUpdatePage(null, t, u, c, n)
+                showAddShortcutDialog = false
+            },
+            onDismiss = { showAddShortcutDialog = false }
+        )
+    }
+
     if (showLinkContextModal) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -4368,7 +4916,15 @@ fun WebBrowserScreen(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+private data class ChromeShortcut(
+    val key: String,
+    val title: String,
+    val url: String,
+    val isPinnedPage: Boolean,
+    val savedPage: SavedWebPage? = null
+)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WebStartPortal(
     settings: AppSettings,
@@ -4377,6 +4933,11 @@ private fun WebStartPortal(
     stagedWebChaptersCount: Int = 0,
     stagedWebPagesCount: Int = 0,
     stagedMangaTitle: String = "",
+    incognitoMode: Boolean = false,
+    onToggleIncognito: () -> Unit = {},
+    onOpenBookmarksSheet: () -> Unit = {},
+    onOpenHistorySheet: () -> Unit = {},
+    onOpenAddShortcut: () -> Unit = {},
     onOpenStagedMangaReview: () -> Unit = {},
     onDiscardStagedManga: () -> Unit = {},
     onOpenUrl: (String) -> Unit,
@@ -4401,1132 +4962,634 @@ private fun WebStartPortal(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
-
-    fun folderLabel(raw: String): String = when (raw.lowercase()) {
-        "todas" -> s.allWord
-        "novelas" -> s.t("Novelas", "Novels")
-        "archivo" -> s.t("Archivo", "Archive")
-        "buscadores" -> s.t("Buscadores", "Search Engines")
-        "guías" -> s.t("Guías", "Guides")
-        "descargas" -> s.t("Descargas", "Downloads")
-        "lectura" -> s.t("Lectura", "Reading")
-        "favoritos" -> s.t("Favoritos", "Favorites")
-        else -> raw
-    }
-
-    var historyExpanded by remember { mutableStateOf(false) }
-    var selectedQuickCategory by remember { mutableStateOf("Todas") }
-    var selectedBookmarkFolder by remember { mutableStateOf("Todas") }
-    var bookmarkSelectionMode by remember { mutableStateOf(false) }
-    var selectedBookmarkIds by remember { mutableStateOf(emptySet<String>()) }
-    var showMoveBookmarkFolderDialog by remember { mutableStateOf(false) }
-    var singleMoveBookmarkTarget by remember { mutableStateOf<WebBookmark?>(null) }
-
-    var deleteBookmarkTarget by remember { mutableStateOf<WebBookmark?>(null) }
-    var showBatchDeleteBookmarksConfirm by remember { mutableStateOf(false) }
-    var deleteSavedPageTarget by remember { mutableStateOf<SavedWebPage?>(null) }
-    var showClearHistoryConfirm by remember { mutableStateOf(false) }
-    var deleteHistoryTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
-
-    var editingSavedPage by remember { mutableStateOf<SavedWebPage?>(null) }
-    var showCreateSavedPage by remember { mutableStateOf(false) }
-    var editingBookmark by remember { mutableStateOf<WebBookmark?>(null) }
-    var showAddBookmark by remember { mutableStateOf(false) }
-
-    val coreFolders = remember { listOf("Manga", "Novelas", "Archivo", "Buscadores", "General") }
-    val bookmarkFolders = remember(settings.webBookmarks) {
-        val existing = settings.webBookmarks.map { it.folder.ifBlank { "General" } }.distinct()
-        listOf("Todas") + (coreFolders + existing.filter { f -> coreFolders.none { it.equals(f, ignoreCase = true) } }.sorted())
-    }
-    val filteredBookmarks = remember(settings.webBookmarks, selectedBookmarkFolder) {
-        if (selectedBookmarkFolder == "Todas") settings.webBookmarks
-        else settings.webBookmarks.filter { it.folder.ifBlank { "General" }.equals(selectedBookmarkFolder, ignoreCase = true) }
-    }
-
-    val quickCategories = remember(settings.savedWebPages) {
-        listOf("Todas") + settings.savedWebPages.map { it.category.ifBlank { "General" } }.distinct().sorted()
-    }
-    val filteredSavedPages = remember(settings.savedWebPages, selectedQuickCategory) {
-        if (selectedQuickCategory == "Todas") settings.savedWebPages
-        else settings.savedWebPages.filter { it.category.ifBlank { "General" }.equals(selectedQuickCategory, ignoreCase = true) }
-    }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchFocused by remember { mutableStateOf(false) }
+    var editingShortcut by remember { mutableStateOf<SavedWebPage?>(null) }
+    var deleteShortcutTarget by remember { mutableStateOf<SavedWebPage?>(null) }
     val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
 
-    Box(contentAlignment = Alignment.TopCenter, modifier = modifier.fillMaxSize()) {
+    val shortcuts = remember(settings.savedWebPages, settings.webBookmarks) {
+        val seenUrls = HashSet<String>()
+        val list = mutableListOf<ChromeShortcut>()
+        settings.savedWebPages.forEach { page ->
+            val norm = page.url.trim().lowercase().removeSuffix("/")
+            if (norm.isNotBlank() && seenUrls.add(norm)) {
+                list.add(
+                    ChromeShortcut(
+                        key = "sp_${page.id}",
+                        title = page.title.ifBlank { page.url.removePrefix("https://").removePrefix("http://").substringBefore("/") },
+                        url = page.url,
+                        isPinnedPage = true,
+                        savedPage = page
+                    )
+                )
+            }
+        }
+        settings.webBookmarks.forEach { bm ->
+            val norm = bm.url.trim().lowercase().removeSuffix("/")
+            if (norm.isNotBlank() && seenUrls.add(norm)) {
+                list.add(
+                    ChromeShortcut(
+                        key = "bm_${bm.id}",
+                        title = bm.title.ifBlank { bm.url.removePrefix("https://").removePrefix("http://").substringBefore("/") },
+                        url = bm.url,
+                        isPinnedPage = false
+                    )
+                )
+            }
+        }
+        list.take(16)
+    }
+
+    val recentHistory = remember(settings.webHistory) {
+        settings.webHistory.take(5)
+    }
+
+    val pageBg = if (incognitoMode) kuro.bgElevated else kuro.bgBase
+    val pillBg = if (incognitoMode) kuro.bgCard else kuro.accentSubtle.copy(alpha = 0.72f)
+    val cardBg = if (incognitoMode) kuro.bgCard.copy(alpha = 0.92f) else kuro.bgSurface
+
+    Box(
+        contentAlignment = Alignment.TopCenter,
+        modifier = modifier
+            .fillMaxSize()
+            .background(pageBg)
+    ) {
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-                .widthIn(max = 780.dp)
+                .widthIn(max = 640.dp)
                 .fillMaxSize()
         ) {
-            // B. Explorador Web de Lectura (Compacto e independiente de la barra superior)
+            // 1. Centered Chrome-style Wordmark (or Incognito emblem)
             item {
-                Surface(
-                    color = kuro.bgCard,
-                    shape = RoundedCornerShape(18.dp),
+                Spacer(modifier = Modifier.height(14.dp))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (incognitoMode) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(62.dp)
+                                .clip(CircleShape)
+                                .background(kuro.bgCard)
+                                .border(1.dp, kuro.border, CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VisibilityOff,
+                                contentDescription = null,
+                                tint = kuro.textPrimary,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                        Text(
+                            text = s.t("Incógnito", "Incognito"),
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = kuro.textPrimary,
+                            letterSpacing = (-0.5).sp
+                        )
+                        Text(
+                            text = s.t(
+                                "Las páginas visitadas no se guardarán en tu historial de Kuro.",
+                                "Visited pages won't be saved to your Kuro history."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        )
+                    } else {
+                        Text(
+                            text = "Kuro",
+                            fontSize = 46.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.accent,
+                            letterSpacing = (-1.2).sp
+                        )
+                    }
+                }
+            }
+
+            // 2. Chrome-style big rounded pill search bar
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.accent.copy(alpha = 0.32f), RoundedCornerShape(18.dp))
+                        .heightIn(min = 56.dp)
+                        .clip(RoundedCornerShape(32.dp))
+                        .background(pillBg)
+                        .border(
+                            width = if (searchFocused) 1.4.dp else 0.8.dp,
+                            color = if (searchFocused) kuro.accent else kuro.border.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(32.dp)
+                        )
+                        .padding(start = 18.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = if (incognitoMode) kuro.textSecondary else kuro.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = s.t("Buscar o escribir URL", "Search or type URL"),
+                                fontSize = 16.sp,
+                                color = kuro.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = kuro.textPrimary,
+                                fontSize = 16.sp
+                            ),
+                            cursorBrush = SolidColor(kuro.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    val q = searchQuery.trim()
+                                    if (q.isNotBlank()) {
+                                        searchQuery = ""
+                                        onOpenUrl(q)
+                                    }
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { searchFocused = it.isFocused }
+                                .testTag("web_ntp_search_input")
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = s.t("Limpiar", "Clear"),
+                                tint = kuro.textMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(kuro.accent)
+                                .clickable {
+                                    val q = searchQuery.trim()
+                                    if (q.isNotBlank()) {
+                                        searchQuery = ""
+                                        onOpenUrl(q)
+                                    }
+                                }
+                                .size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = s.t("Buscar", "Search"),
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3. Two Chrome-style rounded quick-action pills (Modo Manga | Incógnito)
+            item {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Surface(
+                        color = pillBg,
+                        shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
-                            .background(Brush.linearGradient(listOf(kuro.accent.copy(alpha = 0.10f), Color.Transparent)))
-                            .padding(14.dp)
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .clickable {
+                                if (stagedWebChaptersCount > 0) {
+                                    onOpenStagedMangaReview()
+                                } else {
+                                    onOpenAutoMangaPipeline("")
+                                }
+                            }
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp)
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(kuro.accentSubtle)
-                            ) {
-                                Icon(Icons.Default.TravelExplore, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                            Icon(
+                                imageVector = if (stagedWebChaptersCount > 0) Icons.Default.CheckCircle else Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = if (incognitoMode) kuro.textPrimary else kuro.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (stagedWebChaptersCount > 0) {
+                                    s.t("Finalizar ($stagedWebChaptersCount)", "Finish ($stagedWebChaptersCount)")
+                                } else {
+                                    s.t("Modo Manga", "Manga Mode")
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = kuro.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = if (incognitoMode) kuro.accent.copy(alpha = 0.22f) else pillBg,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .border(
+                                width = if (incognitoMode) 1.dp else 0.dp,
+                                color = if (incognitoMode) kuro.accent.copy(alpha = 0.55f) else Color.Transparent,
+                                shape = RoundedCornerShape(24.dp)
+                            )
+                            .clickable { onToggleIncognito() }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VisibilityOff,
+                                contentDescription = null,
+                                tint = if (incognitoMode) kuro.accentSecondary else kuro.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = s.t("Incógnito", "Incognito"),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = if (incognitoMode) kuro.accentSecondary else kuro.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Chrome-style rounded horizontal Shortcuts Card (circular favicons + pin icon + label)
+            item {
+                Surface(
+                    color = cardBg,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.8.dp, kuro.border.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                ) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(shortcuts, key = { it.key }) { item ->
+                            var itemMenuOpen by remember { mutableStateOf(false) }
+                            Box {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                                    modifier = Modifier
+                                        .width(66.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .combinedClickable(
+                                            onClick = { onOpenUrl(item.url) },
+                                            onLongClick = { if (item.isPinnedPage) itemMenuOpen = true }
+                                        )
+                                        .padding(vertical = 2.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(50.dp)
+                                            .clip(CircleShape)
+                                            .background(kuro.bgInput.copy(alpha = 0.78f))
+                                    ) {
+                                        SiteFaviconAvatar(
+                                            url = item.url,
+                                            faviconPath = null,
+                                            showFavicons = settings.webShowFavicons,
+                                            fallbackIcon = Icons.Default.Public,
+                                            tint = kuro.textSecondary,
+                                            containerColor = Color.Transparent,
+                                            size = 34.dp
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        if (item.isPinnedPage) {
+                                            Icon(
+                                                imageVector = Icons.Default.PushPin,
+                                                contentDescription = null,
+                                                tint = kuro.textMuted,
+                                                modifier = Modifier.size(10.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = itemMenuOpen,
+                                    onDismissRequest = { itemMenuOpen = false },
+                                    containerColor = kuro.bgCard
+                                ) {
+                                    item.savedPage?.let { sp ->
+                                        DropdownMenuItem(
+                                            text = { Text(s.t("Editar", "Edit"), color = kuro.textPrimary) },
+                                            leadingIcon = { Icon(Icons.Default.Edit, null, tint = kuro.textSecondary) },
+                                            onClick = {
+                                                itemMenuOpen = false
+                                                editingShortcut = sp
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(s.deleteWord, color = kuro.danger) },
+                                            leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = kuro.danger) },
+                                            onClick = {
+                                                itemMenuOpen = false
+                                                deleteShortcutTarget = sp
+                                            }
+                                        )
+                                    }
+                                }
                             }
-                            Column(modifier = Modifier.weight(1f)) {
+                        }
+
+                        // "+" circle at end to pin a new shortcut directly
+                        item(key = "add_shortcut_btn") {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                                modifier = Modifier
+                                    .width(66.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onOpenAddShortcut() }
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(50.dp)
+                                        .clip(CircleShape)
+                                        .background(kuro.bgInput.copy(alpha = 0.55f))
+                                        .border(1.dp, kuro.border.copy(alpha = 0.6f), CircleShape)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = s.t("Añadir acceso rápido", "Add shortcut"),
+                                        tint = kuro.textSecondary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                                 Text(
-                                    text = s.webStartTitle,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = kuro.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = s.webStartSubtitle,
+                                    text = s.t("Añadir", "Add"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = kuro.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            IconButton(
-                                onClick = onOpenBrowserSettings,
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Settings,
-                                    contentDescription = s.t("Configuración del navegador", "Browser settings"),
-                                    tint = kuro.textSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
                         }
+                    }
+                }
+            }
 
-                        // Controles de protección y procesos + acciones de lectura directa
+            // 5. Optional pending staged manga card (only appears if user has captured chapters waiting)
+            if (stagedWebChaptersCount > 0) {
+                item {
+                    Surface(
+                        color = cardBg,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                            .clickable { onOpenStagedMangaReview() }
+                    ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(16.dp)
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .heightIn(min = 36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (settings.adGuardDnsEnabled) kuro.success.copy(alpha = 0.14f) else kuro.bgElevated)
-                                    .border(1.dp, if (settings.adGuardDnsEnabled) kuro.success.copy(alpha = 0.50f) else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onToggleAdGuard(!settings.adGuardDnsEnabled) }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(kuro.accentSubtle)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Icon(
-                                        Icons.Default.Shield,
-                                        null,
-                                        tint = if (settings.adGuardDnsEnabled) kuro.success else kuro.textMuted,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = if (settings.adGuardDnsEnabled) "AdGuard ($adGuardBlockedCount)" else s.adGuardOff,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (settings.adGuardDnsEnabled) kuro.success else kuro.textMuted,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
+                                Icon(Icons.Default.Collections, null, tint = kuro.accent, modifier = Modifier.size(22.dp))
                             }
-
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .heightIn(min = 36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (activeBackgroundTasksCount > 0) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (activeBackgroundTasksCount > 0) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onOpenBackgroundTasks() }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    .testTag("portal_background_tasks_chip")
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Icon(
-                                        Icons.Default.CloudDownload,
-                                        null,
-                                        tint = if (activeBackgroundTasksCount > 0) kuro.accent else kuro.textSecondary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = if (activeBackgroundTasksCount > 0) s.t("Procesos ($activeBackgroundTasksCount)", "Tasks ($activeBackgroundTasksCount)") else s.t("Procesos", "Tasks"),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (activeBackgroundTasksCount > 0) kuro.accent else kuro.textSecondary,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-
-                        // Herramientas de lectura directa: Manga por URL y Novela por URL
-                        val prefillUrl = ""
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
-                                Button(
-                                    onClick = { onOpenAutoMangaPipeline(prefillUrl) },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = kuro.accent,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
-                                    ),
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 44.dp)
-                                        .testTag("portal_auto_manga_pipeline_button")
-                                ) {
-                                    Icon(Icons.Default.Collections, null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = s.t("Manga por URL", "Manga by URL"),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = { onOpenAutoNovelPipeline(prefillUrl) },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 44.dp)
-                                    .testTag("portal_auto_novel_pipeline_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.infoAccent, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = s.t("Novela por URL", "Novel by URL"),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
+                                    text = stagedMangaTitle.ifBlank { s.t("Manga en progreso", "Manga in progress") },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = kuro.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Reanudar manga manual si hay capítulos capturados en espera
-            if (stagedWebChaptersCount > 0) {
-                item {
-                    Surface(
-                        color = kuro.accentSubtle.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.2.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                            .testTag("portal_resume_manual_manga_card")
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(14.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(kuro.accent)
-                                ) {
-                                    Icon(Icons.Default.Collections, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = s.t(
-                                            "Manga manual guardado: ${stagedMangaTitle.ifBlank { "Sin título" }}",
-                                            "Saved manual manga: ${stagedMangaTitle.ifBlank { "Untitled" }}"
-                                        ),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = kuro.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = s.t(
-                                            "$stagedWebChaptersCount capítulo(s) · $stagedWebPagesCount páginas listas",
-                                            "$stagedWebChaptersCount chapter(s) · $stagedWebPagesCount pages ready"
-                                        ),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.textSecondary
-                                    )
-                                }
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                OutlinedButton(
-                                    onClick = onDiscardStagedManga,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 42.dp)
-                                        .testTag("portal_discard_manual_manga_btn")
-                                ) {
-                                    Text(s.t("Descartar", "Discard"), color = kuro.danger, maxLines = 1, softWrap = false)
-                                }
-                                Button(
-                                    onClick = onOpenStagedMangaReview,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = kuro.accent,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                Text(
+                                    text = s.t(
+                                        "$stagedWebChaptersCount cap. · $stagedWebPagesCount págs. listas",
+                                        "$stagedWebChaptersCount ch. · $stagedWebPagesCount pgs. ready"
                                     ),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 42.dp)
-                                        .testTag("portal_resume_manual_manga_btn")
-                                ) {
-                                    Text(s.t("Reanudar / Guardar", "Resume / Save"), maxLines = 1, softWrap = false)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // C. Marcadores y favoritos (Compacto, carpetas preservadas, 3 puntos, selección múltiple, contraíble)
-            item {
-                CollapsibleWebSectionCard(
-                    title = s.t("Marcadores y favoritos (${settings.webBookmarks.size})", "Bookmarks & favorites (${settings.webBookmarks.size})"),
-                    subtitle = if (selectedBookmarkFolder == "Todas") s.t("Carpetas y acceso compacto", "Folders & compact access") else s.t("Carpeta: ${folderLabel(selectedBookmarkFolder)}", "Folder: ${folderLabel(selectedBookmarkFolder)}"),
-                    icon = Icons.Default.Star,
-                    expanded = settings.webBookmarksExpanded,
-                    onToggle = {
-                        onUpdateSettings { it.copy(webBookmarksExpanded = !it.webBookmarksExpanded) }
-                    },
-                    headerAction = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = {
-                                    if (!settings.webBookmarksExpanded) {
-                                        onUpdateSettings { it.copy(webBookmarksExpanded = true) }
-                                    }
-                                    bookmarkSelectionMode = !bookmarkSelectionMode
-                                    if (!bookmarkSelectionMode) selectedBookmarkIds = emptySet()
-                                },
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("web_bookmarks_multiselect_toggle")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Checklist,
-                                    contentDescription = s.t("Selección múltiple", "Multi-select"),
-                                    tint = if (bookmarkSelectionMode) kuro.accent else kuro.textSecondary,
-                                    modifier = Modifier.size(19.dp)
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = kuro.textSecondary
                                 )
                             }
                             IconButton(
-                                onClick = { showAddBookmark = true },
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("web_add_bookmark_button")
+                                onClick = onDiscardStagedManga,
+                                modifier = Modifier.size(34.dp)
                             ) {
-                                Icon(Icons.Default.Add, s.t("Añadir marcador", "Add bookmark"), tint = kuro.accent, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                    },
-                    modifier = Modifier.testTag("web_section_bookmarks")
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // Carpetas (Todas, Manga, Novelas, Archivo, Buscadores, General + personalizadas)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.horizontalScroll(rememberScrollState())
-                        ) {
-                            bookmarkFolders.forEach { folder ->
-                                val sel = selectedBookmarkFolder.equals(folder, ignoreCase = true)
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .heightIn(min = 34.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                        .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
-                                        .clickable { selectedBookmarkFolder = folder }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (folder != "Todas") {
-                                            Icon(Icons.Default.Folder, null, tint = if (sel) kuro.accent else kuro.textMuted, modifier = Modifier.size(12.dp))
-                                        }
-                                        Text(
-                                            text = folderLabel(folder),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (sel) kuro.accent else kuro.textSecondary,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Barra de acciones en selección múltiple
-                        AnimatedVisibility(visible = bookmarkSelectionMode) {
-                            Surface(
-                                color = kuro.accentSubtle.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "${selectedBookmarkIds.size}/${filteredBookmarks.size}",
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = kuro.accent
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
-                                            onClick = {
-                                                selectedBookmarkIds = if (selectedBookmarkIds.size == filteredBookmarks.size && filteredBookmarks.isNotEmpty()) {
-                                                    emptySet()
-                                                } else {
-                                                    filteredBookmarks.map { it.id }.toSet()
-                                                }
-                                            },
-                                            modifier = Modifier.size(44.dp)
-                                        ) {
-                                            Icon(Icons.Default.SelectAll, s.t("Seleccionar todos", "Select all"), tint = kuro.textPrimary, modifier = Modifier.size(19.dp))
-                                        }
-                                        IconButton(
-                                            enabled = selectedBookmarkIds.isNotEmpty(),
-                                            onClick = { showMoveBookmarkFolderDialog = true },
-                                            modifier = Modifier.size(44.dp)
-                                        ) {
-                                            Icon(Icons.Default.DriveFileMove, s.t("Mover a carpeta", "Move to folder"), tint = kuro.accent, modifier = Modifier.size(19.dp))
-                                        }
-                                        val deletableCount = selectedBookmarkIds.count { !isProtectedDefaultBookmark(it) }
-                                        IconButton(
-                                            enabled = deletableCount > 0,
-                                            onClick = { showBatchDeleteBookmarksConfirm = true },
-                                            modifier = Modifier.size(44.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.DeleteOutline,
-                                                s.t("Eliminar seleccionados", "Delete selected"),
-                                                tint = if (deletableCount > 0) kuro.danger else kuro.textMuted,
-                                                modifier = Modifier.size(19.dp)
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                bookmarkSelectionMode = false
-                                                selectedBookmarkIds = emptySet()
-                                            },
-                                            modifier = Modifier.size(44.dp)
-                                        ) {
-                                            Icon(Icons.Default.Close, s.t("Cerrar selección", "Close selection"), tint = kuro.textMuted, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (filteredBookmarks.isEmpty()) {
-                            Text(
-                                text = s.t(
-                                    "No hay marcadores en la carpeta \"$selectedBookmarkFolder\".",
-                                    "No bookmarks in folder \"${folderLabel(selectedBookmarkFolder)}\"."
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = kuro.textMuted,
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
-                        } else {
-                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                                val columns = if (settings.webCompactBookmarks && maxWidth >= 460.dp) 2 else 1
-                                val rows = remember(filteredBookmarks, columns) {
-                                    filteredBookmarks.chunked(columns)
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                    rows.forEach { rowItems ->
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            rowItems.forEach { bm ->
-                                                val isSelected = bm.id in selectedBookmarkIds
-                                                val isProtected = isProtectedDefaultBookmark(bm.id)
-                                                var menuOpen by remember(bm.id) { mutableStateOf(false) }
-
-                                                Surface(
-                                                    color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.35f) else kuro.bgElevated,
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .border(
-                                                            width = if (isSelected) 1.4.dp else 1.dp,
-                                                            color = if (isSelected) kuro.accent else kuro.border,
-                                                            shape = RoundedCornerShape(12.dp)
-                                                        )
-                                                        .clip(RoundedCornerShape(12.dp))
-                                                        .combinedClickable(
-                                                            onClick = {
-                                                                if (bookmarkSelectionMode) {
-                                                                    selectedBookmarkIds = if (isSelected) selectedBookmarkIds - bm.id else selectedBookmarkIds + bm.id
-                                                                } else {
-                                                                    onOpenUrl(bm.url)
-                                                                }
-                                                            },
-                                                            onLongClick = {
-                                                                bookmarkSelectionMode = true
-                                                                selectedBookmarkIds = selectedBookmarkIds + bm.id
-                                                            }
-                                                        )
-                                                        .testTag("web_bookmark_${bm.id}")
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        modifier = Modifier.padding(
-                                                            start = 10.dp,
-                                                            end = 2.dp,
-                                                            top = if (settings.webCompactBookmarks) 6.dp else 9.dp,
-                                                            bottom = if (settings.webCompactBookmarks) 6.dp else 9.dp
-                                                        )
-                                                    ) {
-                                                        if (bookmarkSelectionMode) {
-                                                            Box(
-                                                                contentAlignment = Alignment.Center,
-                                                                modifier = Modifier
-                                                                    .size(32.dp)
-                                                                    .clip(RoundedCornerShape(9.dp))
-                                                                    .background(kuro.accentSubtle)
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                                                    contentDescription = null,
-                                                                    tint = kuro.accent,
-                                                                    modifier = Modifier.size(18.dp)
-                                                                )
-                                                            }
-                                                        } else {
-                                                            SiteFaviconAvatar(
-                                                                url = bm.url,
-                                                                faviconPath = null,
-                                                                showFavicons = settings.webShowFavicons,
-                                                                fallbackIcon = if (isProtected) Icons.Default.Star else Icons.Default.Public,
-                                                                tint = kuro.accent,
-                                                                containerColor = kuro.accentSubtle,
-                                                                size = 32.dp
-                                                            )
-                                                        }
-                                                        Spacer(modifier = Modifier.width(8.dp))
-                                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                            Text(
-                                                                text = bm.title,
-                                                                style = MaterialTheme.typography.labelLarge,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                color = kuro.textPrimary,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                            Row(
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                            ) {
-                                                                Text(
-                                                                    text = bm.url.removePrefix("https://").removePrefix("http://").substringBefore('/'),
-                                                                    fontFamily = KuroMonoFont,
-                                                                    fontSize = 11.sp,
-                                                                    color = kuro.textMuted,
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis,
-                                                                    modifier = Modifier.weight(1f, fill = false)
-                                                                )
-                                                                if (selectedBookmarkFolder == "Todas") {
-                                                                    Text(
-                                                                        text = "· ${folderLabel(bm.folder.ifBlank { "General" })}",
-                                                                        fontSize = 10.sp,
-                                                                        color = kuro.accentSecondary,
-                                                                        maxLines = 1,
-                                                                        softWrap = false
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
-                                                        if (!bookmarkSelectionMode) {
-                                                            Box {
-                                                                IconButton(
-                                                                    onClick = { menuOpen = true },
-                                                                    modifier = Modifier
-                                                                        .size(40.dp)
-                                                                        .testTag("web_bookmark_menu_${bm.id}")
-                                                                ) {
-                                                                    Icon(
-                                                                        Icons.Default.MoreVert,
-                                                                        s.t("Opciones de ${bm.title}", "Options for ${bm.title}"),
-                                                                        tint = kuro.textMuted,
-                                                                        modifier = Modifier.size(18.dp)
-                                                                    )
-                                                                }
-                                                                DropdownMenu(
-                                                                    expanded = menuOpen,
-                                                                    onDismissRequest = { menuOpen = false },
-                                                                    containerColor = kuro.bgCard
-                                                                ) {
-                                                                    DropdownMenuItem(
-                                                                        text = { Text(s.t("Abrir", "Open"), color = kuro.textPrimary) },
-                                                                        leadingIcon = { Icon(Icons.Default.OpenInBrowser, null, tint = kuro.accent) },
-                                                                        onClick = { menuOpen = false; onOpenUrl(bm.url) }
-                                                                    )
-                                                                    DropdownMenuItem(
-                                                                        text = { Text(s.t("Editar", "Edit"), color = kuro.textPrimary) },
-                                                                        leadingIcon = { Icon(Icons.Default.Edit, null, tint = kuro.textSecondary) },
-                                                                        onClick = { menuOpen = false; editingBookmark = bm }
-                                                                    )
-                                                                    DropdownMenuItem(
-                                                                        text = { Text(s.t("Mover a carpeta", "Move to folder"), color = kuro.textPrimary) },
-                                                                        leadingIcon = { Icon(Icons.Default.DriveFileMove, null, tint = kuro.accentSecondary) },
-                                                                        onClick = { menuOpen = false; singleMoveBookmarkTarget = bm }
-                                                                    )
-                                                                    if (!isProtected) {
-                                                                        DropdownMenuItem(
-                                                                            text = { Text(s.deleteWord, color = kuro.danger) },
-                                                                            leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = kuro.danger) },
-                                                                            onClick = {
-                                                                                menuOpen = false
-                                                                                deleteBookmarkTarget = bm
-                                                                            }
-                                                                        )
-                                                                    } else {
-                                                                        DropdownMenuItem(
-                                                                            enabled = false,
-                                                                            text = { Text(s.t("Predeterminado protegido", "Protected default"), color = kuro.textMuted) },
-                                                                            leadingIcon = { Icon(Icons.Default.Lock, null, tint = kuro.textMuted) },
-                                                                            onClick = { menuOpen = false }
-                                                                        )
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            if (columns == 2 && rowItems.size == 1) {
-                                                Spacer(modifier = Modifier.weight(1f))
-                                            }
-                                        }
-                                    }
-                                }
+                                Icon(Icons.Default.Close, s.t("Descartar", "Discard"), tint = kuro.textMuted, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
                 }
             }
 
-            // D. Accesos rápidos (Añadir, editar, eliminar y reorganizar páginas favoritas)
-            if (settings.webShowQuickAccess) {
+            // 6. Clean Chrome Discover-style card with latest recent visits (hidden in Incognito)
+            if (!incognitoMode && recentHistory.isNotEmpty()) {
                 item {
-                    CollapsibleWebSectionCard(
-                        title = s.t("Accesos rápidos (${settings.savedWebPages.size})", "Quick access (${settings.savedWebPages.size})"),
-                        subtitle = s.t("Añade, edita, elimina o reordena tus páginas favoritas", "Add, edit, delete, or reorder your favorite pages"),
-                        icon = Icons.Default.Bookmark,
-                        expanded = settings.webQuickAccessExpanded,
-                        onToggle = {
-                            onUpdateSettings { it.copy(webQuickAccessExpanded = !it.webQuickAccessExpanded) }
-                        },
-                        headerAction = {
-                            IconButton(
-                                onClick = { showCreateSavedPage = true },
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("web_add_saved_page_button")
-                            ) {
-                                Icon(Icons.Default.Add, s.t("Añadir acceso rápido", "Add quick access"), tint = kuro.accent, modifier = Modifier.size(20.dp))
-                            }
-                        },
-                        modifier = Modifier.testTag("web_section_saved_pages")
+                    Surface(
+                        color = cardBg,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(0.8.dp, kuro.border.copy(alpha = 0.4f), RoundedCornerShape(24.dp))
                     ) {
-                        if (settings.savedWebPages.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp)
+                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(kuro.bgElevated)
-                                    .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                                    .clickable { showCreateSavedPage = true }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .padding(start = 18.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = s.t("Sin accesos rápidos todavía", "No quick access links yet"),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = kuro.textPrimary
-                                    )
-                                    Text(
-                                        text = s.t("Guarda tus sitios favoritos para entrar con un toque y ordenarlos.", "Save your favorite sites for one-tap access and easy sorting."),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.textMuted
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = s.t("+ Añadir", "+ Add"),
+                                    text = s.t("Recientes", "Recent"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = kuro.textSecondary
+                                )
+                                Text(
+                                    text = s.t("Ver todo", "See all"),
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = kuro.accent
+                                    fontWeight = FontWeight.Medium,
+                                    color = kuro.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { onOpenHistorySheet() }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (quickCategories.size > 2) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.horizontalScroll(rememberScrollState())
-                                    ) {
-                                        quickCategories.forEach { cat ->
-                                            val sel = selectedQuickCategory.equals(cat, ignoreCase = true)
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .heightIn(min = 34.dp)
-                                                    .clip(RoundedCornerShape(9.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
-                                                    .clickable { selectedQuickCategory = cat }
-                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                                            ) {
-                                                Text(
-                                                    text = folderLabel(cat),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (sel) kuro.accent else kuro.textSecondary,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
 
-                                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                                    val columns = if (maxWidth >= 460.dp) 2 else 1
-                                    val indexedPages = filteredSavedPages.mapIndexed { idx, p -> idx to p }
-                                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                        indexedPages.chunked(columns).forEach { rowPairs ->
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                rowPairs.forEach { (idx, page) ->
-                                                    var pageMenuOpen by remember(page.id) { mutableStateOf(false) }
-                                                    Surface(
-                                                        color = kuro.bgElevated,
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                                                            .clip(RoundedCornerShape(12.dp))
-                                                            .clickable { onOpenUrl(page.url) }
-                                                    ) {
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 7.dp, bottom = 7.dp)
-                                                        ) {
-                                                            SiteFaviconAvatar(
-                                                                url = page.url,
-                                                                faviconPath = null,
-                                                                showFavicons = settings.webShowFavicons,
-                                                                fallbackIcon = Icons.Default.Bookmark,
-                                                                tint = kuro.accentSecondary,
-                                                                containerColor = kuro.accentSubtle,
-                                                                size = 32.dp
-                                                            )
-                                                            Spacer(modifier = Modifier.width(8.dp))
-                                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                                    Text(
-                                                                        text = page.title,
-                                                                        style = MaterialTheme.typography.labelLarge,
-                                                                        fontWeight = FontWeight.SemiBold,
-                                                                        color = kuro.textPrimary,
-                                                                        maxLines = 1,
-                                                                        overflow = TextOverflow.Ellipsis,
-                                                                        modifier = Modifier.weight(1f, fill = false)
-                                                                    )
-                                                                    Box(
-                                                                        modifier = Modifier
-                                                                            .clip(RoundedCornerShape(5.dp))
-                                                                            .background(kuro.accentSubtle)
-                                                                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                                                                    ) {
-                                                                        Text(
-                                                                            text = folderLabel(page.category.ifBlank { "General" }),
-                                                                            fontSize = 10.sp,
-                                                                            color = kuro.accent,
-                                                                            maxLines = 1,
-                                                                            softWrap = false
-                                                                        )
-                                                                    }
-                                                                }
-                                                                Text(
-                                                                    text = page.url.removePrefix("https://").removePrefix("http://"),
-                                                                    fontFamily = KuroMonoFont,
-                                                                    fontSize = 11.sp,
-                                                                    color = kuro.textMuted,
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis
-                                                                )
-                                                            }
-                                                            Box {
-                                                                IconButton(
-                                                                    onClick = { pageMenuOpen = true },
-                                                                    modifier = Modifier.size(40.dp)
-                                                                ) {
-                                                                    Icon(Icons.Default.MoreVert, s.t("Opciones de acceso rápido", "Quick access options"), tint = kuro.textMuted, modifier = Modifier.size(18.dp))
-                                                                }
-                                                                DropdownMenu(
-                                                                    expanded = pageMenuOpen,
-                                                                    onDismissRequest = { pageMenuOpen = false },
-                                                                    containerColor = kuro.bgCard
-                                                                ) {
-                                                                    DropdownMenuItem(
-                                                                        text = { Text(s.t("Abrir", "Open"), color = kuro.textPrimary) },
-                                                                        leadingIcon = { Icon(Icons.Default.OpenInBrowser, null, tint = kuro.accent) },
-                                                                        onClick = { pageMenuOpen = false; onOpenUrl(page.url) }
-                                                                    )
-                                                                    if (selectedQuickCategory == "Todas" && idx > 0) {
-                                                                        DropdownMenuItem(
-                                                                            text = { Text(s.t("Mover antes", "Move earlier"), color = kuro.textPrimary) },
-                                                                            leadingIcon = { Icon(Icons.Default.ArrowUpward, null, tint = kuro.textSecondary) },
-                                                                            onClick = { pageMenuOpen = false; onMoveSavedPage(page.id, -1) }
-                                                                        )
-                                                                    }
-                                                                    if (selectedQuickCategory == "Todas" && idx < filteredSavedPages.lastIndex) {
-                                                                        DropdownMenuItem(
-                                                                            text = { Text(s.t("Mover después", "Move later"), color = kuro.textPrimary) },
-                                                                            leadingIcon = { Icon(Icons.Default.ArrowDownward, null, tint = kuro.textSecondary) },
-                                                                            onClick = { pageMenuOpen = false; onMoveSavedPage(page.id, 1) }
-                                                                        )
-                                                                    }
-                                                                    DropdownMenuItem(
-                                                                        text = { Text(s.t("Editar", "Edit"), color = kuro.textPrimary) },
-                                                                        leadingIcon = { Icon(Icons.Default.Edit, null, tint = kuro.accentSecondary) },
-                                                                        onClick = { pageMenuOpen = false; editingSavedPage = page }
-                                                                    )
-                                                                    DropdownMenuItem(
-                                                                        text = { Text(s.deleteWord, color = kuro.danger) },
-                                                                        leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = kuro.danger) },
-                                                                        onClick = { pageMenuOpen = false; deleteSavedPageTarget = page }
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                if (columns == 2 && rowPairs.size == 1) {
-                                                    Spacer(modifier = Modifier.weight(1f))
-                                                }
-                                            }
-                                        }
-                                    }
+                            recentHistory.forEachIndexed { idx, entry ->
+                                val hostLabel = remember(entry.url) {
+                                    entry.url
+                                        .removePrefix("https://")
+                                        .removePrefix("http://")
+                                        .substringBefore("/")
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // E. Historial reciente (Contraíble)
-            item {
-                CollapsibleWebSectionCard(
-                    title = s.t("Historial (${settings.webHistory.size})", "History (${settings.webHistory.size})"),
-                    subtitle = s.t("Páginas visitadas recientemente", "Recently visited pages"),
-                    icon = Icons.Default.History,
-                    expanded = historyExpanded,
-                    onToggle = { historyExpanded = !historyExpanded },
-                    headerAction = {
-                        if (settings.webHistory.isNotEmpty()) {
-                            TextButton(
-                                onClick = { showClearHistoryConfirm = true },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 42.dp)
-                                    .testTag("web_clear_history_button")
-                            ) {
-                                Text(s.t("Borrar todo", "Clear all"), style = MaterialTheme.typography.labelSmall, color = kuro.danger, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    },
-                    modifier = Modifier.testTag("web_section_history")
-                ) {
-                    if (settings.webHistory.isEmpty()) {
-                        Text(s.t("Tu historial web está vacío.", "Your web history is empty."), style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            settings.webHistory.take(25).forEach { hItem ->
-                                Surface(
-                                    color = kuro.bgElevated,
-                                    shape = RoundedCornerShape(11.dp),
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .border(1.dp, kuro.border, RoundedCornerShape(11.dp))
-                                        .clip(RoundedCornerShape(11.dp))
-                                        .clickable { onOpenUrl(hItem.url) }
+                                        .clickable { onOpenUrl(entry.url) }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp)
-                                    ) {
-                                        SiteFaviconAvatar(
-                                            url = hItem.url,
-                                            faviconPath = null,
-                                            showFavicons = settings.webShowFavicons,
-                                            fallbackIcon = Icons.Default.History,
-                                            tint = kuro.infoAccent,
-                                            containerColor = kuro.infoAccent.copy(alpha = 0.14f),
-                                            size = 28.dp
+                                    SiteFaviconAvatar(
+                                        url = entry.url,
+                                        faviconPath = null,
+                                        showFavicons = settings.webShowFavicons,
+                                        fallbackIcon = Icons.Default.Public,
+                                        tint = kuro.textSecondary,
+                                        containerColor = kuro.bgInput.copy(alpha = 0.7f),
+                                        size = 38.dp
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.title.ifBlank { hostLabel },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = hItem.title,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = kuro.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${dateFmt.format(Date(hItem.visitedAt))} · ${hItem.url}",
-                                                fontFamily = KuroMonoFont,
-                                                fontSize = 11.sp,
-                                                color = kuro.textMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        IconButton(onClick = { deleteHistoryTarget = hItem.id to hItem.title }, modifier = Modifier.size(40.dp)) {
-                                            Icon(Icons.Default.Close, s.t("Eliminar del historial", "Remove from history"), tint = kuro.textMuted, modifier = Modifier.size(17.dp))
-                                        }
+                                        Text(
+                                            text = "$hostLabel · ${dateFmt.format(Date(entry.visitedAt))}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = null,
+                                        tint = kuro.textMuted.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                if (idx < recentHistory.lastIndex) {
+                                    HorizontalDivider(
+                                        color = kuro.border.copy(alpha = 0.28f),
+                                        modifier = Modifier.padding(start = 66.dp, end = 16.dp)
+                                    )
                                 }
                             }
                         }
                     }
                 }
             }
+
+            item { Spacer(modifier = Modifier.height(24.dp)) }
         }
     }
 
-    if (showCreateSavedPage || editingSavedPage != null) {
-        val target = editingSavedPage
+    editingShortcut?.let { existing ->
         SaveOrEditWebPageDialog(
-            initialTitle = target?.title.orEmpty(),
-            initialUrl = target?.url.orEmpty(),
-            initialCategory = target?.category ?: "General",
-            initialNotes = target?.notes.orEmpty(),
-            isEditing = target != null,
+            initialTitle = existing.title,
+            initialUrl = existing.url,
+            initialCategory = existing.category.ifBlank { "General" },
+            initialNotes = existing.notes,
+            isEditing = true,
             onConfirm = { t, u, c, n ->
-                onSaveOrUpdatePage(target?.id, t, u, c, n)
-                showCreateSavedPage = false
-                editingSavedPage = null
+                onSaveOrUpdatePage(existing.id, t, u, c, n)
+                editingShortcut = null
             },
-            onDismiss = {
-                showCreateSavedPage = false
-                editingSavedPage = null
-            }
+            onDismiss = { editingShortcut = null }
         )
     }
 
-    if (showAddBookmark || editingBookmark != null) {
-        val bm = editingBookmark
-        BookmarkEditDialog(
-            initialTitle = bm?.title.orEmpty(),
-            initialUrl = bm?.url.orEmpty(),
-            initialFolder = bm?.folder ?: "General",
-            existingFolders = bookmarkFolders.filter { it != "Todas" },
-            isEditing = bm != null,
-            onConfirm = { t, u, folder ->
-                if (bm != null) {
-                    onEditBookmark(bm.id, t, u, folder)
-                } else {
-                    onAddBookmarkWithFolder(t, u, folder)
-                }
-                showAddBookmark = false
-                editingBookmark = null
-            },
-            onDismiss = {
-                showAddBookmark = false
-                editingBookmark = null
-            }
-        )
-    }
-
-    if (showMoveBookmarkFolderDialog || singleMoveBookmarkTarget != null) {
-        val targets = singleMoveBookmarkTarget?.let { setOf(it.id) } ?: selectedBookmarkIds
-        BookmarkFolderPickerDialog(
-            count = targets.size,
-            existingFolders = bookmarkFolders.filter { it != "Todas" },
-            onConfirm = { chosenFolder ->
-                onBatchAssignBookmarkFolder(targets, chosenFolder)
-                showMoveBookmarkFolderDialog = false
-                singleMoveBookmarkTarget = null
-                bookmarkSelectionMode = false
-                selectedBookmarkIds = emptySet()
-            },
-            onDismiss = {
-                showMoveBookmarkFolderDialog = false
-                singleMoveBookmarkTarget = null
-            }
-        )
-    }
-
-    deleteBookmarkTarget?.let { bm ->
+    deleteShortcutTarget?.let { target ->
         AlertDialog(
-            onDismissRequest = { deleteBookmarkTarget = null },
+            onDismissRequest = { deleteShortcutTarget = null },
             containerColor = kuro.bgCard,
-            title = { Text(s.t("¿Eliminar marcador?", "Delete bookmark?"), color = kuro.textPrimary) },
-            text = { Text(s.t("Se eliminará \"${bm.title}\" de tus marcadores web.", "\"${bm.title}\" will be removed from your web bookmarks."), color = kuro.textSecondary) },
+            title = { Text(s.t("¿Quitar acceso rápido?", "Remove shortcut?"), color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text(s.t("Se quitará «${target.title}» de la pantalla de inicio.", "\"${target.title}\" will be removed from the start page."), color = kuro.textSecondary) },
             confirmButton = {
                 Button(
                     onClick = {
-                        onRemoveBookmarkById(bm.id)
-                        selectedBookmarkIds = selectedBookmarkIds - bm.id
-                        deleteBookmarkTarget = null
+                        onDeleteSavedPage(target.id)
+                        deleteShortcutTarget = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
                 ) { Text(s.deleteWord) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteBookmarkTarget = null }) { Text(s.cancelWord, color = kuro.textMuted) }
-            }
-        )
-    }
-
-    if (showBatchDeleteBookmarksConfirm) {
-        val deletableCount = selectedBookmarkIds.count { !isProtectedDefaultBookmark(it) }
-        AlertDialog(
-            onDismissRequest = { showBatchDeleteBookmarksConfirm = false },
-            containerColor = kuro.bgCard,
-            title = { Text(s.t("¿Eliminar $deletableCount marcador(es)?", "Delete $deletableCount bookmark(s)?"), color = kuro.textPrimary) },
-            text = { Text(s.t("Los favoritos predeterminados protegidos permanecerán intactos.", "Protected default bookmarks will remain intact."), color = kuro.textSecondary) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onBatchDeleteBookmarks(selectedBookmarkIds)
-                        selectedBookmarkIds = emptySet()
-                        bookmarkSelectionMode = false
-                        showBatchDeleteBookmarksConfirm = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text(s.deleteWord) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBatchDeleteBookmarksConfirm = false }) { Text(s.cancelWord, color = kuro.textMuted) }
-            }
-        )
-    }
-
-    deleteSavedPageTarget?.let { page ->
-        AlertDialog(
-            onDismissRequest = { deleteSavedPageTarget = null },
-            containerColor = kuro.bgCard,
-            title = { Text(s.t("¿Eliminar acceso rápido?", "Delete quick access?"), color = kuro.textPrimary) },
-            text = { Text(s.t("Se eliminará \"${page.title}\" de tus accesos rápidos.", "\"${page.title}\" will be removed from your quick access links."), color = kuro.textSecondary) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteSavedPage(page.id)
-                        deleteSavedPageTarget = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text(s.deleteWord) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteSavedPageTarget = null }) { Text(s.cancelWord, color = kuro.textMuted) }
-            }
-        )
-    }
-
-    if (showClearHistoryConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearHistoryConfirm = false },
-            containerColor = kuro.bgCard,
-            title = { Text(s.t("¿Borrar todo el historial web?", "Clear all web history?"), color = kuro.textPrimary) },
-            text = { Text(s.t("Esta acción vaciará el registro de páginas visitadas recientemente.", "This will clear the list of recently visited pages."), color = kuro.textSecondary) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onClearHistory()
-                        showClearHistoryConfirm = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text(s.t("Borrar todo", "Clear all")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearHistoryConfirm = false }) { Text(s.cancelWord, color = kuro.textMuted) }
-            }
-        )
-    }
-
-    deleteHistoryTarget?.let { (historyId, historyTitle) ->
-        AlertDialog(
-            onDismissRequest = { deleteHistoryTarget = null },
-            containerColor = kuro.bgCard,
-            title = { Text(s.t("¿Eliminar del historial?", "Remove from history?"), color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
-            text = { Text(s.t("Se quitará «$historyTitle» del historial web.", "\"$historyTitle\" will be removed from web history."), color = kuro.textSecondary) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteHistoryItem(historyId)
-                        deleteHistoryTarget = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text(s.deleteWord) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteHistoryTarget = null }) { Text(s.cancelWord, color = kuro.textMuted) }
+                TextButton(onClick = { deleteShortcutTarget = null }) { Text(s.cancelWord, color = kuro.textMuted) }
             }
         )
     }
 }
+
 
 @Composable
 private fun BottomNavActionItem(

@@ -3691,6 +3691,17 @@ object WebSeriesCrawler {
                     val networkImgPattern = Regex("""\.(?:jpe?g|png|webp|avif|bmp)(?:\?|$)""", RegexOption.IGNORE_CASE)
                     webView.webChromeClient = WebChromeClient()
                     webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: android.webkit.WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                    view?.destroy()
+                }
+                return true
+            }
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
                             request: WebResourceRequest?
@@ -4178,6 +4189,17 @@ object WebSeriesCrawler {
 
                     webView.webChromeClient = WebChromeClient()
                     webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: android.webkit.WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                    view?.destroy()
+                }
+                return true
+            }
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
                             request: WebResourceRequest?
@@ -4624,6 +4646,17 @@ object WebSeriesCrawler {
 
                         webView.webChromeClient = WebChromeClient()
                         webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: android.webkit.WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                    view?.destroy()
+                }
+                return true
+            }
                             override fun shouldInterceptRequest(
                                 view: WebView?,
                                 request: WebResourceRequest?
@@ -4912,6 +4945,17 @@ object WebSeriesCrawler {
                                         }
 
                                         webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: android.webkit.WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                    view?.destroy()
+                }
+                return true
+            }
                                             override fun shouldInterceptRequest(
                                                 view: WebView?,
                                                 request: WebResourceRequest?
@@ -5363,6 +5407,17 @@ object WebSeriesCrawler {
 
                     webView.webChromeClient = WebChromeClient()
                     webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: android.webkit.WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                    view?.destroy()
+                }
+                return true
+            }
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             val reqUrl = request?.url?.toString().orEmpty()
                             if (AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) return true
@@ -5505,6 +5560,17 @@ object WebSeriesCrawler {
 
                     webView.webChromeClient = WebChromeClient()
                     webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: android.webkit.WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                    view?.destroy()
+                }
+                return true
+            }
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             val reqUrl = request?.url?.toString().orEmpty()
                             if (AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) return true
@@ -5762,6 +5828,17 @@ object WebSeriesCrawler {
 
                     webView.webChromeClient = WebChromeClient()
                     webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: android.webkit.WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                    view?.destroy()
+                }
+                return true
+            }
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             val reqUrl = request?.url?.toString().orEmpty()
                             if (AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) return true

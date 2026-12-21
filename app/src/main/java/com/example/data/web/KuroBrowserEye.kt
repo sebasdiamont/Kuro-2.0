@@ -905,6 +905,17 @@ object KuroBrowserEye {
 
                     webView.webChromeClient = WebChromeClient()
                     webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: android.webkit.WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                    view?.destroy()
+                }
+                return true
+            }
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             val reqUrl = request?.url?.toString().orEmpty()
                             if (AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) return true
@@ -1243,6 +1254,17 @@ object KuroBrowserEye {
 
                     webView.webChromeClient = WebChromeClient()
                     webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: android.webkit.WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                    view?.destroy()
+                }
+                return true
+            }
                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                             if (!adGuardEnabled) return null
                             val host = request?.url?.host?.lowercase(Locale.ROOT) ?: return null

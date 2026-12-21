@@ -361,6 +361,17 @@ object ChromiumManifestAndPipeEngine {
 
                     webView.addJavascriptInterface(bridge, PIPE_BRIDGE_NAME)
                     webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: android.webkit.WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                    view?.destroy()
+                }
+                return true
+            }
                         override fun shouldInterceptRequest(
                             view: WebView?,
                             request: WebResourceRequest?

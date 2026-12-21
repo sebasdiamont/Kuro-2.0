@@ -1562,6 +1562,17 @@ object DocumentWebTranslatorEngine {
                                 settings.javaScriptEnabled = true
                                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                 webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: android.webkit.WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                    view?.destroy()
+                }
+                return true
+            }
                                     override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
                                         val targetUrl = req?.url?.toString().orEmpty()
                                         if (targetUrl.startsWith("http", ignoreCase = true) && !completed.get()) {
@@ -1936,6 +1947,17 @@ object DocumentWebTranslatorEngine {
                     }
 
                     webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(
+                view: android.webkit.WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                    view?.destroy()
+                }
+                return true
+            }
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             val reqUrl = request?.url?.toString().orEmpty()
                             return AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)
