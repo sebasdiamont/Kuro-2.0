@@ -113,7 +113,9 @@ object AiChatGgufEngine {
         userPrompt: String,
         maxOutputTokens: Int,
         stream: Boolean,
-        onDelta: (String) -> Unit
+        onDelta: (String) -> Unit,
+        charName: String = "",
+        thinkingLevel: AiChatThinkingLevel = AiChatThinkingLevel.AUTO
     ): AiChatCompletionResult = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
 
@@ -181,7 +183,18 @@ object AiChatGgufEngine {
         }
 
         val threads = resolveThreads(model)
-        val rawSystem = systemPrompt.trim().ifEmpty { "Eres un asistente útil. Responde de forma clara y natural." }
+        val safeChar = charName.trim()
+        val defaultSys = if (safeChar.isNotEmpty()) {
+            "Eres $safeChar. Habla y actúa SIEMPRE en primera persona como $safeChar. Nunca respondas como un asistente de IA ni salgas del personaje."
+        } else {
+            "Responde de forma directa, natural y fiel al rol indicado."
+        }
+        val baseSystem = systemPrompt.trim().ifEmpty { defaultSys }
+        val rawSystem = if (safeChar.isNotEmpty() && !baseSystem.contains("en primera persona", ignoreCase = true)) {
+            "Eres $safeChar. Habla y actúa SIEMPRE en primera persona como $safeChar. No salgas del personaje ni antepongas «$safeChar:».\n\n$baseSystem"
+        } else {
+            baseSystem
+        }
         val safeMaxTokens = maxOutputTokens.coerceIn(
             32,
             (effectiveContextTokens / 2).coerceIn(32, 1024)
@@ -190,10 +203,35 @@ object AiChatGgufEngine {
         val safeSystem = trimToApproxTokens(rawSystem, (inputBudgetTokens / 2).coerceAtLeast(64))
         val sysTokens = AiChatLocalModelValidator.estimateTokens(safeSystem)
         val userBudgetTokens = (inputBudgetTokens - sysTokens).coerceAtLeast(64)
-        val safePrompt = trimTailToApproxTokens(
+        val basePrompt = trimTailToApproxTokens(
             userPrompt.trim().ifEmpty { "Continúa la conversación de forma natural." },
             userBudgetTokens
         )
+        val isQwen3Model = model.displayName.contains("qwen 3", ignoreCase = true) ||
+            model.displayName.contains("qwen3", ignoreCase = true) ||
+            model.fileName.contains("qwen3", ignoreCase = true) ||
+            detectedArch.equals("qwen3", ignoreCase = true)
+        val isReasoningModel = model.displayName.contains("deepseek", ignoreCase = true) ||
+            model.displayName.contains("r1", ignoreCase = true) ||
+            catalogSpec?.badgeLabel.orEmpty().contains("razonamiento", ignoreCase = true)
+        val thinkingHint = when (thinkingLevel) {
+            AiChatThinkingLevel.OFF -> if (isReasoningModel) "\nResponde directamente sin razonamiento largo." else ""
+            AiChatThinkingLevel.LOW -> "\nPiensa de forma muy breve antes de responder."
+            AiChatThinkingLevel.MEDIUM -> "\nPiensa de forma equilibrada antes de responder."
+            AiChatThinkingLevel.HIGH -> "\nAnaliza con profundidad antes de responder."
+            AiChatThinkingLevel.AUTO -> ""
+        }
+        val safePrompt = when {
+            isQwen3Model && !basePrompt.contains("/no_think") && !basePrompt.contains("/think") -> {
+                when (thinkingLevel) {
+                    AiChatThinkingLevel.AUTO, AiChatThinkingLevel.OFF -> "$basePrompt\n/no_think"
+                    AiChatThinkingLevel.LOW, AiChatThinkingLevel.MEDIUM, AiChatThinkingLevel.HIGH ->
+                        "$basePrompt$thinkingHint\n/think"
+                }
+            }
+            thinkingHint.isNotEmpty() -> "$basePrompt$thinkingHint"
+            else -> basePrompt
+        }
 
         activeConversationId = conversationId
         cancelRequested.set(false)
@@ -222,7 +260,15 @@ object AiChatGgufEngine {
                 return@withContext AiChatCompletionResult.Cancelled("")
             }
 
-            val finalText = rawText.trim()
+            val parsed = AiChatTextParser.splitThinking(rawText.trim())
+            val cleanedAnswer = AiChatTextParser.stripSpeakerPrefix(parsed.answer.trim(), safeChar).trim()
+            val finalText = when {
+                parsed.thinking.isNotEmpty() && cleanedAnswer.isNotEmpty() ->
+                    "<think>\n${parsed.thinking}\n</think>\n\n$cleanedAnswer"
+                parsed.thinking.isNotEmpty() ->
+                    "<think>\n${parsed.thinking}\n</think>"
+                else -> cleanedAnswer
+            }
             if (finalText.isEmpty()) {
                 return@withContext AiChatCompletionResult.Failure(
                     "El modelo «${model.displayName}» finalizó sin devolver texto. Pulsa Reintentar o prueba con otra indicación."

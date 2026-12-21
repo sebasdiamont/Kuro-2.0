@@ -298,6 +298,26 @@ data class AiChatProxyConfig(
     val username: String = ""
 )
 
+enum class AiChatThinkingLevel(
+    val id: String,
+    val shortLabel: String,
+    val menuLabel: String,
+    val descriptionEs: String
+) {
+    AUTO("auto", "Auto", "Automático", "Rápido en Qwen 3 local / por defecto en API"),
+    OFF("off", "Off", "Desactivado", "Respuesta directa y más rápida"),
+    LOW("low", "Mínimo", "Mínimo", "Razonamiento breve"),
+    MEDIUM("medium", "Medio", "Medio", "Razonamiento equilibrado"),
+    HIGH("high", "Alto", "Alto", "Razonamiento profundo");
+
+    companion object {
+        fun fromId(raw: String?): AiChatThinkingLevel {
+            val clean = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.id == clean } ?: AUTO
+        }
+    }
+}
+
 @Serializable
 data class AiChatGenerationParams(
     val temperature: Float = 0.85f,
@@ -306,8 +326,12 @@ data class AiChatGenerationParams(
     val frequencyPenalty: Float? = null,
     val presencePenalty: Float? = null,
     val maxOutputTokens: Int = 1024,
-    val stopSequences: List<String> = emptyList()
+    val stopSequences: List<String> = emptyList(),
+    val thinkingLevel: String = AiChatThinkingLevel.AUTO.id
 ) {
+    val resolvedThinkingLevel: AiChatThinkingLevel
+        get() = AiChatThinkingLevel.fromId(thinkingLevel)
+
     /**
      * Returns a copy strictly clamped and stripped to what [format] supports so
      * unsupported fields (such as top_k on OpenAI) are never transmitted.
@@ -334,7 +358,8 @@ data class AiChatGenerationParams(
                 null
             },
             maxOutputTokens = maxOutputTokens.coerceIn(32, caps.maxOutputTokensLimit),
-            stopSequences = cleanStops
+            stopSequences = cleanStops,
+            thinkingLevel = AiChatThinkingLevel.fromId(thinkingLevel).id
         )
     }
 
@@ -1255,7 +1280,14 @@ object AiChatPromptBuilder {
             }
         }
 
-        addPiece(AiChatPromptSectionKey.IDENTITY, "Identidad del personaje", "Nombre: ${character.name.trim()}", true, 0)
+        val safeCharName = character.name.trim().ifEmpty { "Personaje" }
+        addPiece(
+            AiChatPromptSectionKey.IDENTITY,
+            "Identidad del personaje",
+            "Eres $safeCharName. Habla y actúa SIEMPRE en primera persona como $safeCharName, manteniendo tu personalidad y contexto. Nunca respondas como un asistente de IA ni salgas del personaje. No antepongas «$safeCharName:» al inicio de tu respuesta.",
+            true,
+            0
+        )
         addPiece(AiChatPromptSectionKey.DESCRIPTION, "Descripción", character.description, control.includeDescription, 2)
         addPiece(AiChatPromptSectionKey.PERSONALITY, "Personalidad", character.personality, control.includePersonality, 3)
         addPiece(AiChatPromptSectionKey.BEHAVIOR, "Instrucciones de comportamiento", character.behaviorInstructions, control.includeBehaviorInstructions, 4)
@@ -1683,13 +1715,73 @@ sealed class AiChatTextBlock {
     data class CodeBlock(val language: String, val code: String) : AiChatTextBlock()
 }
 
+data class AiChatParsedThinking(
+    val thinking: String,
+    val answer: String,
+    val isUnclosedThinking: Boolean = false
+)
+
 /**
  * Pure-JVM markdown & roleplay text parser.
  * Recognizes fenced code blocks (```), inline code (`), bold-italic (***),
- * bold (**), italic (*), and quoted dialogues ("...", “...”, «...») while
- * preserving newlines and leaving unclosed markers safely as plain text.
+ * bold (**), italic (*), quoted dialogues ("...", “...”, «...»), and
+ * collapsible reasoning tags (<think>...</think>, <thought>...</thought>, <reasoning>...</reasoning>).
  */
 object AiChatTextParser {
+
+    private val THINK_BLOCK_REGEX = Regex(
+        pattern = "<(think|thought|reasoning)>([\\s\\S]*?)</\\1>",
+        option = RegexOption.IGNORE_CASE
+    )
+    private val UNCLOSED_THINK_REGEX = Regex(
+        pattern = "<(think|thought|reasoning)>([\\s\\S]*)$",
+        option = RegexOption.IGNORE_CASE
+    )
+
+    fun splitThinking(raw: String): AiChatParsedThinking {
+        if (raw.isEmpty() || !raw.contains('<')) {
+            return AiChatParsedThinking(thinking = "", answer = raw)
+        }
+        val thoughts = mutableListOf<String>()
+        var working = THINK_BLOCK_REGEX.replace(raw) { match ->
+            val inner = match.groupValues.getOrNull(2)?.trim().orEmpty()
+            if (inner.isNotEmpty()) {
+                thoughts += inner
+            }
+            ""
+        }
+        var unclosed = false
+        val unclosedMatch = UNCLOSED_THINK_REGEX.find(working)
+        if (unclosedMatch != null) {
+            val inner = unclosedMatch.groupValues.getOrNull(2)?.trim().orEmpty()
+            if (inner.isNotEmpty()) {
+                thoughts += inner
+            }
+            working = working.substring(0, unclosedMatch.range.first)
+            unclosed = true
+        }
+        val mergedThought = thoughts.joinToString("\n\n").trim()
+        val cleanAnswer = if (mergedThought.isNotEmpty() || raw.contains("think", ignoreCase = true) ||
+            raw.contains("thought", ignoreCase = true) || raw.contains("reasoning", ignoreCase = true)
+        ) {
+            working.replace(Regex("^\\s+"), "").trimEnd()
+        } else {
+            working
+        }
+        return AiChatParsedThinking(
+            thinking = mergedThought,
+            answer = cleanAnswer,
+            isUnclosedThinking = unclosed
+        )
+    }
+
+    fun stripSpeakerPrefix(text: String, charName: String): String {
+        val safeChar = charName.trim()
+        if (safeChar.isEmpty() || text.isEmpty()) return text
+        val escaped = Regex.escape(safeChar)
+        val regex = Regex("^\\s*(?:\\*\\*)?$escaped(?:\\*\\*)?\\s*[:\\-–—]\\s*", RegexOption.IGNORE_CASE)
+        return text.replaceFirst(regex, "")
+    }
 
     fun parseBlocks(raw: String): List<AiChatTextBlock> {
         if (raw.isEmpty()) return emptyList()
@@ -1954,15 +2046,18 @@ object AiChatLocalModelValidator {
         if (nonEmpty.size == 1 && nonEmpty.first().role == "user") {
             return nonEmpty.first().content.trim()
         }
+        val last = nonEmpty.last()
+        val prior = nonEmpty.dropLast(1)
         return buildString {
-            appendLine("Historial reciente de la conversación:")
-            appendLine()
-            nonEmpty.forEach { msg ->
-                val speaker = if (msg.role == "user") safeUser else safeChar
-                appendLine("$speaker: ${msg.content.trim()}")
+            if (prior.isNotEmpty()) {
+                appendLine("Conversación previa:")
+                prior.forEach { msg ->
+                    val speaker = if (msg.role == "user") safeUser else safeChar
+                    appendLine("$speaker: ${msg.content.trim()}")
+                }
                 appendLine()
             }
-            append("Continúa la conversación respondiendo ahora como $safeChar (sin repetir el prefijo «$safeChar:»):")
+            append(last.content.trim())
         }
     }
 }

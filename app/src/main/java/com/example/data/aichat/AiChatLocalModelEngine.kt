@@ -151,7 +151,9 @@ object AiChatLocalModelEngine {
                     userPrompt = userText,
                     maxOutputTokens = maxOutput,
                     stream = stream,
-                    onDelta = onDelta
+                    onDelta = onDelta,
+                    charName = charName,
+                    thinkingLevel = validated.resolvedThinkingLevel
                 )
             } catch (ce: CancellationException) {
                 AiChatCompletionResult.Cancelled("")

@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -55,6 +58,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -131,6 +136,10 @@ fun AiChatGeneralSettingsSheet(
 
     var section by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 7)) }
     var localModelTab by remember { mutableIntStateOf(0) } // 0 = Instalados, 1 = Catálogo, 2 = Avanzado
+    var catalogSearch by remember { mutableStateOf("") }
+    var catalogFilter by remember { mutableStateOf("Todos") }
+    var catalogSort by remember { mutableStateOf("Recomendados") }
+    var catalogSortMenuExpanded by remember { mutableStateOf(false) }
     var providerSlot by remember { mutableIntStateOf(0) } // 0 = Mensajes, 1 = Traducir
     var profileTab by remember { mutableIntStateOf(0) } // 0 = Identidad, 1 = Parámetros, 2 = Reglas
 
@@ -595,6 +604,70 @@ fun AiChatGeneralSettingsSheet(
                             }
 
                             1 -> {
+                                val filterOptions = listOf(
+                                    "Todos",
+                                    "Abliterated",
+                                    "Sin censura",
+                                    "< 1 GB",
+                                    "1–3 GB",
+                                    "4–6 GB",
+                                    "7+ GB",
+                                    "Razonamiento",
+                                    "Código",
+                                    "Roleplay",
+                                    "GGUF",
+                                    "LiteRT"
+                                )
+                                val sortOptions = listOf(
+                                    "Recomendados",
+                                    "Menor peso",
+                                    "Mayor peso",
+                                    "Menor RAM",
+                                    "Nombre A–Z"
+                                )
+                                val filteredCatalog = remember(catalogSearch, catalogFilter, catalogSort) {
+                                    val query = catalogSearch.trim().lowercase(Locale.ROOT)
+                                    val mb = 1024L * 1024L
+                                    val base = AiChatUncensoredCatalog.models.filter { spec ->
+                                        val hay = "${spec.displayName} ${spec.author} ${spec.badgeLabel} ${spec.summaryEs} ${spec.quantizationLabel}".lowercase(Locale.ROOT)
+                                        val matchesSearch = query.isEmpty() || hay.contains(query)
+                                        val sizeMb = spec.sizeBytes / mb
+                                        val matchesFilter = when (catalogFilter) {
+                                            "Abliterated" -> spec.displayName.contains("abliterat", ignoreCase = true) ||
+                                                spec.badgeLabel.contains("abliterat", ignoreCase = true) ||
+                                                spec.summaryEs.contains("abliterad", ignoreCase = true)
+                                            "Sin censura" -> spec.badgeLabel.contains("sin censura", ignoreCase = true) ||
+                                                spec.displayName.contains("uncensored", ignoreCase = true) ||
+                                                spec.displayName.contains("dolphin", ignoreCase = true) ||
+                                                spec.displayName.contains("heretic", ignoreCase = true)
+                                            "< 1 GB" -> sizeMb < 1024L
+                                            "1–3 GB" -> sizeMb in 1024L..3584L
+                                            "4–6 GB" -> sizeMb in 3585L..6656L
+                                            "7+ GB" -> sizeMb > 6656L
+                                            "Razonamiento" -> spec.badgeLabel.contains("razonamiento", ignoreCase = true) ||
+                                                spec.displayName.contains("deepseek", ignoreCase = true) ||
+                                                spec.badgeLabel.contains("lógica", ignoreCase = true)
+                                            "Código" -> spec.badgeLabel.contains("código", ignoreCase = true) ||
+                                                spec.displayName.contains("coder", ignoreCase = true)
+                                            "Roleplay" -> spec.badgeLabel.contains("roleplay", ignoreCase = true) ||
+                                                spec.summaryEs.contains("roleplay", ignoreCase = true) ||
+                                                spec.displayName.contains("hermes", ignoreCase = true) ||
+                                                spec.displayName.contains("gemmasutra", ignoreCase = true)
+                                            "GGUF" -> spec.isGguf
+                                            "LiteRT" -> !spec.isGguf
+                                            else -> true
+                                        }
+                                        matchesSearch && matchesFilter
+                                    }
+                                    when (catalogSort) {
+                                        "Menor peso" -> base.sortedBy { it.sizeBytes }
+                                        "Mayor peso" -> base.sortedByDescending { it.sizeBytes }
+                                        "Menor RAM" -> base.sortedWith(compareBy({ it.minRamMb }, { it.sizeBytes }))
+                                        "Nombre A–Z" -> base.sortedBy { it.displayName.lowercase(Locale.ROOT) }
+                                        else -> base
+                                    }
+                                }
+
                                 Text(
                                     text = "Mini repositorio privado y sin censura · Modelos ligeros offline verificados (GGUF llama.cpp y LiteRT-LM).",
                                     style = MaterialTheme.typography.bodySmall,
@@ -602,7 +675,149 @@ fun AiChatGeneralSettingsSheet(
                                     modifier = Modifier.padding(horizontal = 4.dp)
                                 )
 
-                                AiChatUncensoredCatalog.models.forEach { spec ->
+                                OutlinedTextField(
+                                    value = catalogSearch,
+                                    onValueChange = { catalogSearch = it },
+                                    placeholder = { Text("Buscar modelo, familia o tamaño…", style = MaterialTheme.typography.bodySmall) },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Search, contentDescription = null, tint = kuro.textMuted, modifier = Modifier.size(18.dp))
+                                    },
+                                    trailingIcon = {
+                                        if (catalogSearch.isNotEmpty()) {
+                                            IconButton(onClick = { catalogSearch = "" }, modifier = Modifier.size(28.dp)) {
+                                                Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                ) {
+                                    filterOptions.forEach { option ->
+                                        val selected = catalogFilter == option
+                                        Surface(
+                                            color = if (selected) kuro.accent else kuro.bgCard.copy(alpha = 0.85f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(
+                                                    0.8.dp,
+                                                    if (selected) kuro.accent else kuro.border.copy(alpha = 0.55f),
+                                                    RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable { catalogFilter = option }
+                                        ) {
+                                            Text(
+                                                text = option,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) Color.White else kuro.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "${filteredCatalog.size} de ${AiChatUncensoredCatalog.models.size} modelos",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textMuted
+                                    )
+                                    Box {
+                                        Surface(
+                                            color = kuro.bgCard.copy(alpha = 0.9f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(0.8.dp, kuro.border.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                                .clickable { catalogSortMenuExpanded = true }
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Orden: $catalogSort",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = kuro.textPrimary
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.Default.ArrowDropDown,
+                                                    contentDescription = "Cambiar orden",
+                                                    tint = kuro.textSecondary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                        DropdownMenu(
+                                            expanded = catalogSortMenuExpanded,
+                                            onDismissRequest = { catalogSortMenuExpanded = false }
+                                        ) {
+                                            sortOptions.forEach { sortOpt ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = sortOpt,
+                                                            fontWeight = if (catalogSort == sortOpt) FontWeight.Bold else FontWeight.Normal,
+                                                            color = if (catalogSort == sortOpt) kuro.accentSecondary else kuro.textPrimary
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        catalogSort = sortOpt
+                                                        catalogSortMenuExpanded = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (filteredCatalog.isEmpty()) {
+                                    Surface(
+                                        color = kuro.bgCard.copy(alpha = 0.85f),
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(20.dp)
+                                        ) {
+                                            Text(
+                                                text = "No hay modelos que coincidan con los filtros.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = kuro.textSecondary
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    catalogSearch = ""
+                                                    catalogFilter = "Todos"
+                                                    catalogSort = "Recomendados"
+                                                }
+                                            ) {
+                                                Text("Limpiar filtros", color = kuro.accentSecondary, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                filteredCatalog.forEach { spec ->
                                     val installedModel = global.localModels.firstOrNull {
                                         it.repoCatalogId == spec.id || it.id == spec.localModelId
                                     }

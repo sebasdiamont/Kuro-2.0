@@ -2355,6 +2355,12 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         showStatus("Parámetros de generación restaurados.")
     }
 
+    fun setQuickThinkingLevel(level: AiChatThinkingLevel) {
+        updateGlobalConfig { cfg ->
+            cfg.copy(defaultGenerationParams = cfg.defaultGenerationParams.copy(thinkingLevel = level.id))
+        }
+    }
+
     fun resetGlobalMemoryConfig() {
         updateGlobalConfig { it.copy(defaultMemoryConfig = AiChatMemoryConfig.DEFAULT) }
         showStatus("Ajustes de memoria predeterminados restaurados.")

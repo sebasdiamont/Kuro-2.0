@@ -153,7 +153,7 @@ object AiChatApiClient {
             )
 
         val requestBodyJson = when (provider.format) {
-            AiChatProviderFormat.GEMINI_API -> buildGeminiBody(prompt, validatedParams)
+            AiChatProviderFormat.GEMINI_API -> buildGeminiBody(cleanModel, prompt, validatedParams)
             AiChatProviderFormat.OPENAI_COMPATIBLE -> buildOpenAiBody(
                 modelId = cleanModel,
                 baseUrl = provider.baseUrl,
@@ -413,6 +413,15 @@ object AiChatApiClient {
         }
         if (isOpenAiReasoning) {
             body.put("max_completion_tokens", params.maxOutputTokens)
+            val effort = when (params.resolvedThinkingLevel) {
+                AiChatThinkingLevel.LOW, AiChatThinkingLevel.OFF -> "low"
+                AiChatThinkingLevel.MEDIUM -> "medium"
+                AiChatThinkingLevel.HIGH -> "high"
+                AiChatThinkingLevel.AUTO -> null
+            }
+            if (effort != null) {
+                body.put("reasoning_effort", effort)
+            }
         } else {
             body.put("max_tokens", params.maxOutputTokens)
         }
@@ -427,6 +436,7 @@ object AiChatApiClient {
     }
 
     private fun buildGeminiBody(
+        modelId: String,
         prompt: AiChatBuiltPrompt,
         params: AiChatGenerationParams
     ): JSONObject {
@@ -465,6 +475,18 @@ object AiChatApiClient {
         params.topK?.let { genCfg.put("topK", it) }
         params.frequencyPenalty?.let { genCfg.put("frequencyPenalty", it.toDouble()) }
         params.presencePenalty?.let { genCfg.put("presencePenalty", it.toDouble()) }
+        val lowerModel = modelId.lowercase()
+        val supportsGeminiThinking = lowerModel.contains("2.5") || lowerModel.contains("gemini-3")
+        val thinkingBudget = when (params.resolvedThinkingLevel) {
+            AiChatThinkingLevel.OFF -> 0
+            AiChatThinkingLevel.LOW -> 512
+            AiChatThinkingLevel.MEDIUM -> 2048
+            AiChatThinkingLevel.HIGH -> 8192
+            AiChatThinkingLevel.AUTO -> null
+        }
+        if (supportsGeminiThinking && thinkingBudget != null) {
+            genCfg.put("thinkingConfig", JSONObject().put("thinkingBudget", thinkingBudget))
+        }
         if (params.stopSequences.isNotEmpty()) {
             val stops = JSONArray()
             params.stopSequences.forEach { stops.put(it) }
