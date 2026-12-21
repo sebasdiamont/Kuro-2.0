@@ -336,11 +336,12 @@ object WebPageImageScanner {
               if (/cdn\.3hentai\.net\/d\/[^\/]+\/\d+t\.(jpe?g|png|webp|avif)/i.test(s)) {
                 return s.replace(/\/(\d+)t\.(jpe?g|png|webp|avif)/i, '/$1.$2');
               }
-              if (/t\d*\.nhentai\.net\/galleries\/[^\/]+\/\d+t\.(jpe?g|png|webp|avif)/i.test(s)) {
-                return s.replace(/t(\d*)\.nhentai\.net/i, 'i$1.nhentai.net').replace(/\/(\d+)t\.(jpe?g|png|webp|avif)/i, '/$1.$2');
+              if (/t\d*\.nhentai\.net\/galleries\/[^\/]+\/\d+t\.(jpe?g|png|webp|avif|gif)(?:\.(jpe?g|png|webp|avif|gif))?/i.test(s)) {
+                return s.replace(/t(\d*)\.nhentai\.net/i, 'i$1.nhentai.net')
+                  .replace(/\/(\d+)t\.(jpe?g|png|webp|avif|gif)(?:\.(jpe?g|png|webp|avif|gif))?/i, '/$1.$2');
               }
-              if (/\/\d+t\.(jpe?g|png|webp|avif)(?:[?#]|$)/i.test(s)) {
-                return s.replace(/\/(\d+)t\.(jpe?g|png|webp|avif)/i, '/$1.$2');
+              if (/\/\d+t\.(jpe?g|png|webp|avif|gif)(?:[?#]|$)/i.test(s)) {
+                return s.replace(/\/(\d+)t\.(jpe?g|png|webp|avif|gif)/i, '/$1.$2');
               }
               return '';
             }

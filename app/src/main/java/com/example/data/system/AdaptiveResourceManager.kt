@@ -139,11 +139,11 @@ object AdaptiveResourceManager {
         val coreBoost = ((cpuCores - 4).coerceAtLeast(0) * 2)
         val ceiling = when {
             profile.isLowRamDevice -> (16 + coreBoost).coerceAtMost(24)
-            profile.totalRamMb >= 5600L -> (28 + coreBoost).coerceAtMost(36)
-            else -> (24 + coreBoost).coerceAtMost(32)
+            profile.totalRamMb >= 5600L -> (40 + coreBoost).coerceAtMost(52)
+            else -> (30 + coreBoost).coerceAtMost(40)
         }
         val adjusted = (ceiling - adaptivePenaltyLevel * 2) / activeHeavyOperations.coerceIn(1, 3)
-        return adjusted.coerceIn(12, 36)
+        return adjusted.coerceIn(12, 52)
     }
 
     fun ensureFreeSpace(

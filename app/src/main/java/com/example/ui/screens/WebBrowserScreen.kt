@@ -256,6 +256,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
+private val SNIFFED_IMAGE_EXT_REGEX = Regex("""\.(?:jpe?g|png|webp|avif|gif|bmp)(?:\?|$)""", RegexOption.IGNORE_CASE)
+
 class PersistentKuroWebHolder(
     private val context: Context,
     private val scope: CoroutineScope
@@ -1728,7 +1730,7 @@ fun WebBrowserScreen(
                         )
                     } else if (reqUrl.startsWith("http", ignoreCase = true) &&
                         (request.requestHeaders?.get("Sec-Fetch-Dest").equals("image", ignoreCase = true) ||
-                            Regex("""\.(?:jpe?g|png|webp|avif|bmp)(?:\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(reqUrl))
+                            SNIFFED_IMAGE_EXT_REGEX.containsMatchIn(reqUrl))
                     ) {
                         webHolder.recordSniffedImage(tabIdSnapshot, reqUrl)
                     }
@@ -7538,7 +7540,7 @@ private suspend fun resolveDraftViewerLinksInvisibly(
                 com.example.data.web.ChromiumManifestAndPipeEngine.raceOriginalCandidatesViaWebView(
                     webView = webView,
                     items = chromiumLeftovers,
-                    concurrency = 16,
+                    concurrency = 24,
                     onProgress = { done, total ->
                         onProgress((base + done).coerceAtMost(probeTotal), maxOf(probeTotal, base + total))
                     }

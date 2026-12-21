@@ -232,8 +232,8 @@ object ChromiumManifestAndPipeEngine {
             pageReferer.trim().takeIf { it.startsWith("http", true) }
                 ?: extractOriginUrl(firstUrl).ifBlank { firstUrl }
         }
-        val safeConcurrency = jsConcurrency.coerceIn(4, 24)
-        val dynamicTimeoutMs = maxOf(45_000L, (cleanItems.size * 1_600L).coerceAtMost(240_000L))
+        val safeConcurrency = jsConcurrency.coerceIn(6, 32)
+        val dynamicTimeoutMs = maxOf(35_000L, (cleanItems.size * 1_200L).coerceAtMost(180_000L))
         val successCount = AtomicInteger(0)
 
         withTimeoutOrNull(dynamicTimeoutMs) {
@@ -571,19 +571,46 @@ object ChromiumManifestAndPipeEngine {
             }
 
             // 3. Inline <script> gallery JSON harvesting (nhentai/3hentai/similar)
+            // Detect real CDN subdomain already used on the page (e.g. t3.nhentai.net -> i3.nhentai.net)
+            var detectedNhHost = '';
+            try {
+              var probeNodes = document.querySelectorAll('img');
+              for (var pn = 0; pn < probeNodes.length; pn++) {
+                var ps = probeNodes[pn].currentSrc || probeNodes[pn].getAttribute('data-src') || probeNodes[pn].getAttribute('src') || '';
+                var pm = ps.match(/^https?:\/\/([it]\d*\.nhentai\.net)\//i);
+                if (pm) {
+                  var ph = pm[1].toLowerCase();
+                  detectedNhHost = ph.charAt(0) === 't' ? ('i' + ph.slice(1)) : ph;
+                  if (ph.charAt(0) === 'i') break;
+                }
+              }
+              if (!detectedNhHost && resources.length > 0) {
+                for (var ri = 0; ri < resources.length; ri++) {
+                  var rm = resources[ri].match(/^https?:\/\/([it]\d*\.nhentai\.net)\//i);
+                  if (rm) {
+                    var rh = rm[1].toLowerCase();
+                    detectedNhHost = rh.charAt(0) === 't' ? ('i' + rh.slice(1)) : rh;
+                    if (rh.charAt(0) === 'i') break;
+                  }
+                }
+              }
+            } catch (e) {}
+
             var scripts = document.querySelectorAll('script');
             for (var s = 0; s < scripts.length; s++) {
-              var txt = scripts[s].textContent || '';
-              if (!txt || txt.length > 400000) continue;
-              if (txt.indexOf('media_id') !== -1 && txt.indexOf('pages') !== -1) {
+              var rawTxt = scripts[s].textContent || '';
+              if (!rawTxt || rawTxt.length > 450000) continue;
+              if (rawTxt.indexOf('media_id') !== -1 && rawTxt.indexOf('pages') !== -1) {
+                var txt = rawTxt.indexOf('\\"media_id\\"') !== -1 ? rawTxt.replace(/\\"/g, '"') : rawTxt;
                 var midMatch = txt.match(/["']?media_id["']?\s*[:=]\s*["']?(\d{3,14})["']?/);
                 var pagesArrMatch = txt.match(/["']pages["']\s*:\s*(\[\s*\{[\s\S]*?\}\s*\])/);
                 if (midMatch && pagesArrMatch) {
                   var mediaId = midMatch[1];
                   try {
                     var pArr = JSON.parse(pagesArrMatch[1]);
+                    var nhHost = detectedNhHost || 'i.nhentai.net';
                     var hostBase = /nhentai/i.test(location.hostname)
-                      ? ('https://i.nhentai.net/galleries/' + mediaId)
+                      ? ('https://' + nhHost + '/galleries/' + mediaId)
                       : ('https://cdn.' + location.hostname.replace(/^www\./i, '') + '/d/' + mediaId);
                     for (var pi = 0; pi < pArr.length; pi++) {
                       var tCode = (pArr[pi] && pArr[pi].t) ? String(pArr[pi].t).toLowerCase() : 'j';
@@ -709,7 +736,7 @@ object ChromiumManifestAndPipeEngine {
 
           async function probeUrl(url) {
             var ctrl = new AbortController();
-            var timer = setTimeout(function() { ctrl.abort(); }, 2800);
+            var timer = setTimeout(function() { ctrl.abort(); }, 2200);
             try {
               var resp = await fetch(url, { method: 'HEAD', credentials: 'include', signal: ctrl.signal });
               var ct = (resp.headers.get('content-type') || '').toLowerCase();
@@ -801,7 +828,7 @@ object ChromiumManifestAndPipeEngine {
             return new Promise(function(resolve) {
               var img = new Image();
               var done = false;
-              var t = setTimeout(function() { if (!done) { done = true; resolve(null); } }, 12000);
+              var t = setTimeout(function() { if (!done) { done = true; resolve(null); } }, 6500);
               img.crossOrigin = 'anonymous';
               img.decoding = 'async';
               img.onload = function() {
@@ -836,7 +863,7 @@ object ChromiumManifestAndPipeEngine {
 
           async function fetchOneCandidate(url, refPolicy) {
             var ctrl = new AbortController();
-            var t = setTimeout(function() { ctrl.abort(); }, 18000);
+            var t = setTimeout(function() { ctrl.abort(); }, 8000);
             try {
               var resp = await fetch(url, {
                 method: 'GET',
@@ -844,7 +871,9 @@ object ChromiumManifestAndPipeEngine {
                 referrerPolicy: refPolicy,
                 signal: ctrl.signal
               });
-              if (!resp || !resp.ok) return null;
+              if (!resp) return null;
+              if (resp.status === 404 || resp.status === 410) return { notFound: true };
+              if (!resp.ok) return null;
               var ct = (resp.headers.get('content-type') || '').toLowerCase();
               if (ct.indexOf('html') !== -1 || ct.indexOf('json') !== -1 || ct.indexOf('svg') !== -1) return null;
               var ab = await resp.arrayBuffer();
@@ -865,7 +894,9 @@ object ChromiumManifestAndPipeEngine {
               for (var ci = 0; ci < it.urls.length && !saved; ci++) {
                 var u = it.urls[ci];
                 var got = await fetchOneCandidate(u, 'no-referrer-when-downgrade');
+                if (got && got.notFound) continue;
                 if (!got) got = await fetchOneCandidate(u, 'no-referrer');
+                if (got && got.notFound) continue;
                 if (!got) got = await tryCanvasFallback(u);
                 if (got && got.ab && got.ab.byteLength >= 256) {
                   saved = sendBufferToKotlin(it.k, u, got.mime, got.ab);

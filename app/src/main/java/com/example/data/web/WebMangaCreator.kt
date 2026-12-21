@@ -70,7 +70,7 @@ object WebMangaCreator {
     private const val MAX_DIAGNOSTICS_IN_MEMORY = 1000
     private const val RESUME_ROOT_DIR_NAME = "kuro_build_resume"
     private const val STALE_RESUME_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
-    private const val MAX_PARSED_VISUAL_HASH_FULL_PACK = 250
+    private const val MAX_PARSED_VISUAL_HASH_FULL_PACK = 40
     private const val MAX_CHAPTER_VISUAL_WINDOW = 160
     private const val PREFETCH_BUFFER_FILE_LIMIT = 2 * 1024 * 1024
 
@@ -97,10 +97,10 @@ object WebMangaCreator {
             .dispatcher(httpDispatcher)
             .connectionPool(ConnectionPool(256, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(7, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
-            .callTimeout(18, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
+            .writeTimeout(9, TimeUnit.SECONDS)
+            .callTimeout(14, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -112,10 +112,10 @@ object WebMangaCreator {
             .dispatcher(http1Dispatcher)
             .protocols(listOf(Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(128, 5, TimeUnit.MINUTES))
-            .connectTimeout(7, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
-            .callTimeout(18, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
+            .writeTimeout(9, TimeUnit.SECONDS)
+            .callTimeout(14, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -126,9 +126,19 @@ object WebMangaCreator {
         httpClient.newBuilder()
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .callTimeout(40, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(32, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val probeHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
             .build()
     }
 
@@ -166,7 +176,7 @@ object WebMangaCreator {
 
     private fun hostStateFor(hostKey: String): HostTrafficState =
         hostTrafficStates.computeIfAbsent(hostKey) {
-            HostTrafficState(initialLimit = if (isCloudflareSensitiveGalleryHost(hostKey)) 16 else 32)
+            HostTrafficState(initialLimit = if (isCloudflareSensitiveGalleryHost(hostKey)) 18 else 48)
         }
 
     private fun recordHostOutcome(
@@ -180,7 +190,7 @@ object WebMangaCreator {
         val hostKey = extractHostKey(urlStr)
         if (hostKey.isBlank()) return
         val state = hostStateFor(hostKey)
-        val maxCap = if (isCloudflareSensitiveGalleryHost(hostKey)) 20 else 64
+        val maxCap = if (isCloudflareSensitiveGalleryHost(hostKey)) 28 else 80
         val nowMono = System.nanoTime() / 1_000_000L
         synchronized(state.lock) {
             when {
@@ -189,8 +199,8 @@ object WebMangaCreator {
                     state.consecutiveTransient = 0
                     state.consecutiveOk++
                     // AIMD additive increase: ramp healthy CDNs smoothly (capped lower on Cloudflare-sensitive galleries)
-                    if (state.consecutiveOk >= 4 && state.maxPermits < maxCap) {
-                        state.maxPermits = (state.maxPermits + 6).coerceAtMost(maxCap)
+                    if (state.consecutiveOk >= 3 && state.maxPermits < maxCap) {
+                        state.maxPermits = (state.maxPermits + 8).coerceAtMost(maxCap)
                         state.consecutiveOk = 0
                     }
                     state.lock.notifyAll()
@@ -268,7 +278,7 @@ object WebMangaCreator {
     private val predictableGalleryPatternCache = ConcurrentHashMap<String, GalleryCdnPattern>()
 
     private val threeHentaiPathRe = Regex("""^(/(?:d|data)(?:/\d+|\d+))/(\d+)(t?)\.(jpe?g|png|webp|avif)$""", RegexOption.IGNORE_CASE)
-    private val nHentaiPathRe = Regex("""^(/galleries/\d+)/(\d+)(t?)\.(jpe?g|png|webp|avif)$""", RegexOption.IGNORE_CASE)
+    private val nHentaiPathRe = Regex("""^(/galleries/\d+)/(\d+)(t?)\.(jpe?g|png|webp|avif|gif)(?:\.(?:jpe?g|png|webp|avif|gif))?$""", RegexOption.IGNORE_CASE)
 
     private fun extractGalleryCacheKey(urlStr: String): String? {
         return runCatching {
@@ -341,7 +351,10 @@ object WebMangaCreator {
                     val idDigits = m.groupValues[1].substringAfterLast('/')
                     val pattern = predictableGalleryPatternCache["nh:$idDigits"] ?: return@runCatching null
                     val pageNum = m.groupValues[2]
-                    "${pattern.origin}${pattern.dirPrefix}/$pageNum.${pattern.ext}"
+                    val isThumb = m.groupValues[3].isNotEmpty()
+                    val ownExt = m.groupValues[4].lowercase()
+                    val chosenExt = if (isThumb) pattern.ext else ownExt
+                    "${pattern.origin}${pattern.dirPrefix}/$pageNum.$chosenExt"
                 }
                 else -> null
             }
@@ -401,7 +414,7 @@ object WebMangaCreator {
                         acquired = true
                         break
                     }
-                    val waitMs = if (cooldownLeft > 0L) minOf(cooldownLeft, 80L) else 60L
+                    val waitMs = if (cooldownLeft > 0L) minOf(cooldownLeft, 25L) else 20L
                     try {
                         state.lock.wait(waitMs)
                     } catch (ie: InterruptedException) {
@@ -1105,10 +1118,10 @@ object WebMangaCreator {
 
         val maxWorkers = when {
             resourceProfile.isLowRamDevice -> 20
-            totalToDownload >= 1500 -> 36
-            else -> 32
+            totalToDownload >= 1500 -> 52
+            else -> 44
         }
-        val workerCount = concurrency.coerceIn(10, maxWorkers).coerceAtMost(pendingTasks.size.coerceAtLeast(1))
+        val workerCount = concurrency.coerceIn(12, maxWorkers).coerceAtMost(pendingTasks.size.coerceAtLeast(1))
 
         val tempStagingCbz = File(filesDir, "${cbzFile.name}.${System.nanoTime()}.tmp")
         var packagingSucceeded = false
@@ -1723,7 +1736,7 @@ object WebMangaCreator {
                 if (pass2Slots.isNotEmpty()) {
                     val sampleUrls = pass2Slots.mapNotNull { it.img.highResUrl ?: it.img.url }
                     val isCfGalleryBatch = sampleUrls.any { isCloudflareSensitiveGalleryHost(extractHostKey(it)) }
-                    val settleMs = if (wasAnyHostRateLimited(sampleUrls)) 500L else 50L
+                    val settleMs = if (wasAnyHostRateLimited(sampleUrls)) 250L else 10L
                     resetHostTrafficBurstFlags(sampleUrls)
                     runCatching { android.webkit.CookieManager.getInstance()?.flush() }
                     sampleUrls.forEach { invalidateHostCookies(it) }
@@ -1732,7 +1745,7 @@ object WebMangaCreator {
                     onProgress(initialSaved, totalToDownload)
 
                     val pass2Calls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
-                    val pass2Sem = Semaphore(if (isCfGalleryBatch) 6 else 10)
+                    val pass2Sem = Semaphore(if (isCfGalleryBatch) 12 else 20)
                     val urlConn403Count = AtomicInteger(0)
                     coroutineScope {
                         val rescueJob = coroutineContext[Job]
@@ -1831,7 +1844,7 @@ object WebMangaCreator {
                 }
                 if (pass3Slots.isNotEmpty()) {
                     val pass3Calls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
-                    val pass3Sem = Semaphore(3)
+                    val pass3Sem = Semaphore(6)
                     coroutineScope {
                         val rescueJob = coroutineContext[Job]
                         val isRescueCancelled = { rescueJob?.isActive == false }
@@ -3999,7 +4012,7 @@ object WebMangaCreator {
                 }
             }
 
-            // 0b. nhentai: t[0-9]?.nhentai.net/galleries/{id}/{page}t.{ext} -> i[0-9]?.nhentai.net/galleries/{id}/{page}.{ext}
+            // 0b. nhentai: t[0-9]?.nhentai.net/galleries/{id}/{page}t.{ext}(.{ext2})? -> i[0-9]?.nhentai.net/galleries/{id}/{page}.{ext}
             if (host.contains("nhentai.net") && path.contains("/galleries/")) {
                 val targetHost = if (host.startsWith("t")) "i" + host.substring(1) else "i.nhentai.net"
                 val match = nHentaiPathRe.find(path)
@@ -4008,15 +4021,20 @@ object WebMangaCreator {
                     val pageNum = match.groupValues[2]
                     val origExt = match.groupValues[4].lowercase()
                     val idDigits = basePath.substringAfterLast('/')
+                    val mirrorHosts = linkedSetOf(targetHost, "i.nhentai.net", "i1.nhentai.net", "i2.nhentai.net", "i3.nhentai.net", "i4.nhentai.net", "i5.nhentai.net", "i7.nhentai.net", "i9.nhentai.net")
                     predictableGalleryPatternCache["nh:$idDigits"]?.let { pat ->
-                        out.add("${pat.origin}${pat.dirPrefix}/$pageNum.${pat.ext}")
+                        out.add("${pat.origin}${pat.dirPrefix}/$pageNum.$origExt")
+                        if (pat.ext != origExt) out.add("${pat.origin}${pat.dirPrefix}/$pageNum.${pat.ext}")
                     }
                     out.add("https://$targetHost$basePath/$pageNum.$origExt")
-                    if (origExt != "png") out.add("https://$targetHost$basePath/$pageNum.png")
                     if (origExt != "webp") out.add("https://$targetHost$basePath/$pageNum.webp")
                     if (origExt != "jpg" && origExt != "jpeg") out.add("https://$targetHost$basePath/$pageNum.jpg")
-                    if (targetHost != "i.nhentai.net") {
-                        out.add("https://i.nhentai.net$basePath/$pageNum.$origExt")
+                    if (origExt != "png") out.add("https://$targetHost$basePath/$pageNum.png")
+                    if (origExt != "gif") out.add("https://$targetHost$basePath/$pageNum.gif")
+                    for (mh in mirrorHosts) {
+                        if (mh != targetHost) {
+                            out.add("https://$mh$basePath/$pageNum.$origExt")
+                        }
                     }
                 }
             }
@@ -4268,8 +4286,8 @@ object WebMangaCreator {
             add(2 to "")
         }.distinctBy { it.second }
         val imageExtPathRe = Regex("""\.(?:jpe?g|png|webp|avif|gif|bmp)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
-        val workerCount = (if (context != null) AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context) else 16)
-            .coerceIn(8, 24)
+        val workerCount = (if (context != null) AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context) else 24)
+            .coerceIn(12, 40)
             .coerceAtMost(total)
 
         fun buildProbeRequest(urlStr: String, activeReferer: String, useHead: Boolean): Request {
@@ -4361,11 +4379,11 @@ object WebMangaCreator {
                         if (isCancelled() || resolved != null) break
                         var tries = 0
                         var shouldSwitchRef = false
-                        while (tries < 3 && resolved == null && !isCancelled()) {
+                        while (tries < 2 && resolved == null && !isCancelled()) {
                             tries++
                             val (okHead, headInfo) = withHostConcurrencyPermit(candUrl, isCancelled) {
                                 executeCallInterruptibly(
-                                    viewerHttpClient,
+                                    probeHttpClient,
                                     buildProbeRequest(candUrl, activeRef, useHead = true),
                                     isCancelled,
                                     activeCalls
@@ -4376,7 +4394,7 @@ object WebMangaCreator {
                                 resolved = headInfo
                                 break
                             }
-                            if (headInfo == "RATE_LIMIT" && tries < 3) {
+                            if (headInfo == "RATE_LIMIT" && tries < 2) {
                                 continue
                             }
                             if (headInfo == "HTTP_405" || headInfo == "HTTP_403" || headInfo == "HTTP_501" ||
@@ -4387,7 +4405,7 @@ object WebMangaCreator {
                                     rangeTries++
                                     val (okRange, rangeInfo) = withHostConcurrencyPermit(candUrl, isCancelled) {
                                         executeCallInterruptibly(
-                                            viewerHttpClient,
+                                            probeHttpClient,
                                             buildProbeRequest(candUrl, activeRef, useHead = false),
                                             isCancelled,
                                             activeCalls
@@ -4447,7 +4465,7 @@ object WebMangaCreator {
 
         try {
             if (seedItems.isNotEmpty() && !isCancelled()) {
-                val seedSem = Semaphore(workerCount.coerceIn(1, 8))
+                val seedSem = Semaphore(workerCount.coerceIn(1, 16))
                 coroutineScope {
                     seedItems.map { (itemId, candList) ->
                         launch(Dispatchers.IO) {

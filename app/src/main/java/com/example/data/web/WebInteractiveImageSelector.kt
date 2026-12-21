@@ -478,18 +478,32 @@ object WebInteractiveImageSelector {
                 }
               }
 
-              // nhentai: t*.nhentai.net/galleries/{id}/{page}t.{ext} -> i*.nhentai.net/galleries/{id}/{page}.{ext}
+              // nhentai: t*.nhentai.net/galleries/{id}/{page}t.{ext}(.{ext2})? -> i*.nhentai.net/galleries/{id}/{page}.{ext}
               if (host.indexOf('nhentai.net') !== -1 && path.indexOf('/galleries/') !== -1) {
-                var mn = path.match(/^(.*)\/(\d+)t\.(jpe?g|png|webp|avif)$/i);
+                var mn = path.match(/^(.*)\/(\d+)t\.(jpe?g|png|webp|avif|gif)(?:\.(jpe?g|png|webp|avif|gif))?$/i);
                 if (mn) {
                   var nBase = mn[1];
                   var nPage = mn[2];
                   var nExt = mn[3].toLowerCase();
+                  var nExt2 = mn[4] ? mn[4].toLowerCase() : '';
                   var iHost = host.charAt(0) === 't' ? ('i' + host.slice(1)) : 'i.nhentai.net';
-                  pushD('https://' + iHost + nBase + '/' + nPage + '.' + nExt);
-                  if (nExt !== 'png') pushD('https://' + iHost + nBase + '/' + nPage + '.png');
-                  if (nExt !== 'webp') pushD('https://' + iHost + nBase + '/' + nPage + '.webp');
-                  if (nExt !== 'jpg' && nExt !== 'jpeg') pushD('https://' + iHost + nBase + '/' + nPage + '.jpg');
+                  var nHosts = [iHost];
+                  if (nHosts.indexOf('i.nhentai.net') === -1) nHosts.push('i.nhentai.net');
+                  ['i1.nhentai.net', 'i2.nhentai.net', 'i3.nhentai.net', 'i4.nhentai.net'].forEach(function(mh) {
+                    if (nHosts.indexOf(mh) === -1) nHosts.push(mh);
+                  });
+                  var nExts = [nExt];
+                  if (nExt2 && nExts.indexOf(nExt2) === -1) nExts.push(nExt2);
+                  ['webp', 'jpg', 'png', 'gif'].forEach(function(ex) {
+                    if (nExts.indexOf(ex) === -1 && !(nExt === 'jpeg' && ex === 'jpg')) nExts.push(ex);
+                  });
+                  nExts.forEach(function(ex) {
+                    pushD('https://' + iHost + nBase + '/' + nPage + '.' + ex);
+                  });
+                  nHosts.slice(1, 4).forEach(function(nh) {
+                    pushD('https://' + nh + nBase + '/' + nPage + '.' + nExt);
+                    if (nExt2 && nExt2 !== nExt) pushD('https://' + nh + nBase + '/' + nPage + '.' + nExt2);
+                  });
                 }
               }
 
