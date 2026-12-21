@@ -110,7 +110,6 @@ import com.example.data.model.MangaItem
 import com.example.data.model.PrivateContentType
 import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.PrivateVaultItemMeta
-import com.example.data.model.SupportedFormat
 import com.example.data.model.VideoFolder
 import com.example.data.model.VideoItem
 import com.example.ui.theme.KuroMonoFont

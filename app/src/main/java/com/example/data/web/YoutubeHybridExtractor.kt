@@ -8,7 +8,6 @@ import com.example.data.music.bitchord.BitChordHttp
 import com.example.data.music.bitchord.BitChordInnertube
 import com.example.data.music.bitchord.BitChordPlayerClient
 import com.example.data.music.bitchord.BitChordStreamResolver
-import com.example.data.music.bitchord.PoTokenGenerator
 import com.example.data.music.bitchord.PoTokenWebView
 import com.example.data.music.bitchord.YouTubeAddressFamily
 import com.yausername.ffmpeg.FFmpeg
@@ -64,10 +63,6 @@ object YoutubeHybridExtractor {
 
     private const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
-    private const val VR_UA =
-        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-    private const val TV_UA =
-        "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15"
 
     private const val YTDLP_PREFS = "kuro_ytdlp_prefs"
     private const val KEY_LAST_YTDLP_UPDATE_MS = "last_ytdlp_update_ms"
@@ -76,7 +71,6 @@ object YoutubeHybridExtractor {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val initMutex = Mutex()
     private val updateMutex = Mutex()
-    private val poGenMutex = Mutex()
     private val jsDeobfMutex = Mutex()
     private val activeYtdlpProcessIds = java.util.Collections.synchronizedSet(HashSet<String>())
     private val poBundleCache = ConcurrentHashMap<String, Pair<Long, YoutubePoBundle>>()
@@ -84,9 +78,6 @@ object YoutubeHybridExtractor {
 
     private const val PO_CACHE_TTL_MS = 8L * 60L * 1000L
     private const val CANDIDATE_CACHE_TTL_MS = 18L * 60L * 1000L
-
-    @Volatile
-    private var sharedPoTokenGenerator: PoTokenGenerator? = null
 
     private val youtubeProbeClient by lazy {
         BitChordHttp.client.newBuilder()

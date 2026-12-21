@@ -921,9 +921,6 @@ object AiChatCharacterImportParser {
         }
     }
 
-    private fun extractFirstArrayString(el: JsonElement?): String =
-        extractAllArrayStrings(el).firstOrNull().orEmpty()
-
     private fun extractCharacterBookSummary(bookEl: JsonElement?): String {
         val book = bookEl as? JsonObject ?: return ""
         val entries = findKeyCaseInsensitive(book, "entries") as? JsonArray ?: return ""

@@ -10,7 +10,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.example.data.model.CrawlTargetType
@@ -54,10 +53,8 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
-import kotlinx.coroutines.sync.withPermit
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -3141,24 +3138,6 @@ object WebSeriesCrawler {
                 images = combinedList
             )
         )
-    }
-
-    private suspend fun runOffscreenScriptWithRetry(
-        context: Context,
-        targetUrl: String,
-        script: String,
-        adGuardEnabled: Boolean,
-        allowImagesAndLazyScroll: Boolean = false,
-        onStatus: ((String) -> Unit)? = null
-    ): String? {
-        return runOffscreenScriptWithRetryOutcome(
-            context = context,
-            targetUrl = targetUrl,
-            script = script,
-            adGuardEnabled = adGuardEnabled,
-            allowImagesAndLazyScroll = allowImagesAndLazyScroll,
-            onStatus = onStatus
-        ).rawJson
     }
 
     private suspend fun runOffscreenScriptWithRetryOutcome(

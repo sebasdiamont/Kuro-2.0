@@ -23,7 +23,6 @@ import com.example.data.editor.EditorSubtitleCue
 import com.example.data.editor.EditorTextAnimation
 import com.example.data.editor.EditorTextStyle
 import com.example.data.editor.EditorTimelineMarker
-import com.example.data.editor.EditorTrack
 import com.example.data.editor.EditorTrackType
 import com.example.data.editor.EditorTransform
 import com.example.data.editor.SrtSubtitleParser

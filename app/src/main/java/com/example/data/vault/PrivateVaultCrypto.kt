@@ -236,6 +236,4 @@ object PrivateVaultCrypto {
         }
         return total
     }
-
-    private fun longToBytes(v: Long): ByteArray = ByteBuffer.allocate(8).putLong(v).array()
 }

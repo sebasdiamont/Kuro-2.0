@@ -15,7 +15,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -251,120 +250,6 @@ object DeviceDownloadExporter {
             mimeType = res.mimeType,
             byteCount = res.byteCount
         )
-    }
-
-    @Suppress("unused")
-    private suspend fun legacyStreamHttpDownloadToFile(
-        urlStr: String,
-        destFile: File,
-        initialCookies: String = "",
-        userAgent: String = "",
-        referer: String = "",
-        onProgressBytes: (Long, Long) -> Unit = { _, _ -> }
-    ): StreamedDownloadResult = withContext(Dispatchers.IO) {
-        var currentUrl = urlStr.trim()
-        var currentReferer = referer
-        val mergedCookies = LinkedHashMap<String, String>()
-
-        fun absorbCookieHeader(header: String?) {
-            header?.split(';')?.forEach { part ->
-                val eq = part.indexOf('=')
-                if (eq > 0) {
-                    val k = part.substring(0, eq).trim()
-                    val v = part.substring(eq + 1).trim()
-                    if (k.isNotEmpty()) mergedCookies[k] = v
-                }
-            }
-        }
-        absorbCookieHeader(initialCookies)
-
-        val ua = userAgent.ifBlank { DEFAULT_UA }
-        var hop = 0
-        while (hop < 10) {
-            hop++
-            val parsedUrl = URL(currentUrl)
-            val webViewCookies = runCatching { CookieManager.getInstance().getCookie(currentUrl).orEmpty() }.getOrDefault("")
-            absorbCookieHeader(webViewCookies)
-            val cookieHeader = mergedCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
-
-            val conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 30_000
-                readTimeout = 120_000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", ua)
-                setRequestProperty("Accept", "*/*")
-                if (cookieHeader.isNotBlank()) setRequestProperty("Cookie", cookieHeader)
-                if (currentReferer.isNotBlank()) setRequestProperty("Referer", currentReferer)
-            }
-
-            try {
-                val code = conn.responseCode
-                conn.headerFields?.forEach { (k, vals) ->
-                    if (k.equals("Set-Cookie", ignoreCase = true)) {
-                        vals.forEach { sc -> absorbCookieHeader(sc.substringBefore(';')) }
-                    }
-                }
-                if (code in 300..399) {
-                    val loc = conn.getHeaderField("Location")
-                        ?: throw IOException("Redirección sin destino (HTTP $code)")
-                    currentReferer = currentUrl
-                    currentUrl = URL(parsedUrl, loc).toString()
-                    continue
-                }
-                if (code !in 200..299) {
-                    throw IOException("El servidor respondió HTTP $code al descargar.")
-                }
-
-                val contentDisposition = conn.getHeaderField("Content-Disposition")
-                val mime = conn.contentType?.substringBefore(';')?.trim()
-                val totalLen = conn.contentLengthLong
-
-                destFile.parentFile?.mkdirs()
-                val tmp = File(destFile.parentFile, "${destFile.name}.part")
-                var bytesWritten = 0L
-                conn.inputStream.use { inp ->
-                    FileOutputStream(tmp).use { out ->
-                        val buf = ByteArray(32 * 1024)
-                        while (true) {
-                            val n = inp.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                            bytesWritten += n
-                            onProgressBytes(bytesWritten, totalLen)
-                        }
-                        out.flush()
-                    }
-                }
-                if (!tmp.exists() || tmp.length() <= 0L) {
-                    runCatching { tmp.delete() }
-                    throw IOException("El archivo descargado está vacío (0 bytes).")
-                }
-                if (destFile.exists()) destFile.delete()
-                if (!tmp.renameTo(destFile)) {
-                    tmp.copyTo(destFile, overwrite = true)
-                    tmp.delete()
-                }
-
-                val urlPathName = runCatching {
-                    Uri.decode(parsedUrl.path.substringAfterLast('/')).substringBefore('?')
-                }.getOrDefault("")
-                val rawName = extractFilenameFromDisposition(contentDisposition)
-                    ?: urlPathName.takeIf { it.isNotBlank() }
-                    ?: "descarga_kuro"
-                val finalName = resolveFilenameWithExtension(rawName, mime, destFile)
-
-                return@withContext StreamedDownloadResult(
-                    file = destFile,
-                    filename = finalName,
-                    mimeType = mime,
-                    byteCount = destFile.length()
-                )
-            } finally {
-                conn.disconnect()
-            }
-        }
-        throw IOException("Demasiadas redirecciones al descargar el archivo.")
     }
 
     /**

@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Base64
 import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.SupportedFormat
-import com.example.data.web.DocxConverter
 import com.example.data.web.EpubBuilder
 import com.example.data.web.WebTextStorage
 import com.github.junrar.Archive
@@ -13,7 +12,6 @@ import org.w3c.dom.Element
 import org.w3c.dom.Node
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
-import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream

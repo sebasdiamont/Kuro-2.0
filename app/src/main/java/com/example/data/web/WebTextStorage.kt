@@ -6,7 +6,6 @@ import com.example.data.model.EditableTextChapter
 import com.example.data.model.EditableWebBookPayload
 import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.MangaItem
-import com.example.data.model.SupportedFormat
 import com.example.data.parser.FileParserService
 import com.example.data.system.AdaptiveResourceManager
 import kotlinx.coroutines.Dispatchers

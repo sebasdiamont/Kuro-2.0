@@ -84,7 +84,6 @@ import com.example.data.editor.EditorColorWheel
 import com.example.data.editor.EditorLutPreset
 import com.example.data.editor.EditorMaskType
 import com.example.data.editor.EditorProjectTemplate
-import com.example.data.editor.EditorShapeStyle
 import com.example.data.editor.EditorShapeType
 import com.example.data.editor.EditorSpeedCurvePreset
 import com.example.data.editor.EditorTextAlign

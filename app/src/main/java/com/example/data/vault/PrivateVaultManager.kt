@@ -11,7 +11,6 @@ import com.example.data.model.MangaItem
 import com.example.data.model.PrivateContentType
 import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.PrivateVaultItemMeta
-import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import com.example.data.model.VideoItem
 import com.example.data.parser.FileParserService
@@ -25,7 +24,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream

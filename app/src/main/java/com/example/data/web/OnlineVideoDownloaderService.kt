@@ -9,9 +9,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -2189,31 +2186,6 @@ object OnlineVideoDownloaderService {
             serviceUsed = "Navegador Inteligente Kuro"
         )
     }
-
-    private fun httpPostJson(
-        targetUrl: String,
-        jsonBody: String,
-        userAgent: String,
-        referer: String
-    ): String? = runCatching {
-        val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 7_000
-            readTimeout = 10_000
-            doOutput = true
-            setRequestProperty("User-Agent", userAgent)
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("Accept", "application/json")
-            if (referer.isNotBlank()) setRequestProperty("Referer", referer)
-        }
-        try {
-            conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) return@runCatching null
-            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
-    }.getOrNull()
 
     private fun extractBalancedJsonObject(text: String, marker: String): String? {
         val idx = text.indexOf(marker)

@@ -34,10 +34,6 @@ import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.WebMangaCreator
 import com.example.data.web.WebPageImageScanner
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -63,14 +59,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -85,13 +77,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Close
@@ -101,14 +91,10 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GppBad
-import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
@@ -116,18 +102,15 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -192,7 +175,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.AppSettings
 import com.example.data.model.CrawlTargetType
-import com.example.data.model.DEFAULT_WEB_BOOKMARKS
 import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.MangaAutoPilotState
@@ -224,7 +206,6 @@ import com.example.data.web.WebNovelExtractor
 import com.example.data.web.WebPageVideoScanner
 import com.example.data.web.WebSeriesCrawler
 import com.example.ui.theme.KuroMonoFont
-import com.example.ui.theme.KuroStrings
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.isKuroEnglish
@@ -6305,66 +6286,6 @@ private fun WebStartPortal(
 
 
 @Composable
-private fun BottomNavActionItem(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    highlighted: Boolean,
-    badgeCount: Int = 0,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val kuro = LocalKuroColors.current
-    val tint = when {
-        !enabled -> kuro.textMuted.copy(alpha = 0.42f)
-        highlighted -> kuro.accent
-        else -> kuro.textSecondary
-    }
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (highlighted) kuro.accentSubtle.copy(alpha = 0.55f) else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 4.dp, horizontal = 2.dp)
-    ) {
-        Box(contentAlignment = Alignment.TopEnd) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
-            if (badgeCount > 0) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .offset(x = 6.dp, y = (-4).dp)
-                        .size(14.dp)
-                        .clip(CircleShape)
-                        .background(kuro.accent)
-                ) {
-                    Text(
-                        text = if (badgeCount > 9) "9+" else "$badgeCount",
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = label,
-            fontSize = 10.sp,
-            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
-            color = tint,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
 private fun ToolsMenuTile(
     icon: ImageVector,
     title: String,
@@ -7413,61 +7334,6 @@ private fun WebBrowserSettingsSheet(
                     ) {
                         Text("${count}x", fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CollapsibleWebSectionCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
-    headerAction: @Composable () -> Unit = {},
-    content: @Composable () -> Unit
-) {
-    val kuro = LocalKuroColors.current
-    val s = LocalKuroStrings.current
-    Surface(
-        color = kuro.bgCard,
-        shape = RoundedCornerShape(18.dp),
-        modifier = modifier
-            .fillMaxWidth()
-            .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(kuro.accentSubtle)
-                ) {
-                    Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
-                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                headerAction()
-                IconButton(onClick = onToggle, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        if (expanded) s.t("Contraer", "Collapse") else s.t("Desplegar", "Expand"),
-                        tint = kuro.textSecondary
-                    )
-                }
-            }
-            AnimatedVisibility(visible = expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                Column {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    content()
                 }
             }
         }

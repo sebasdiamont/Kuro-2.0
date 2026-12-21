@@ -1,7 +1,6 @@
 package com.example.data.web
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.os.Build
@@ -53,7 +52,6 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
-import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.FileInputStream
 import java.io.InputStream
@@ -66,7 +64,6 @@ import okhttp3.Request
 
 object WebMangaCreator {
 
-    private const val MAX_PER_HOST_CONNECTIONS = 512
     private const val MAX_DIAGNOSTICS_IN_MEMORY = 1000
     private const val RESUME_ROOT_DIR_NAME = "kuro_build_resume"
     private const val STALE_RESUME_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L

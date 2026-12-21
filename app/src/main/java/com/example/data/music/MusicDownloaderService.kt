@@ -2,7 +2,6 @@ package com.example.data.music
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
-import com.example.data.music.bitchord.BitChordHttp
 import com.example.data.music.bitchord.BitChordInnertube
 import com.example.data.music.bitchord.BitChordStreamResolver
 import com.example.data.web.FastDownloadResult
@@ -62,7 +61,6 @@ class MusicDownloaderService(
     val queue: StateFlow<List<MusicDownloadTask>> = _queue.asStateFlow()
 
     companion object {
-        private const val YTM_WEB_REMIX_VERSION = "1.20241127.01.00"
         private const val YTM_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
     }

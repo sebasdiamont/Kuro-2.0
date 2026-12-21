@@ -19,16 +19,12 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.File
 import java.net.URL
 import java.util.Locale
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Multi-engine, self-healing video extraction & recovery engine for Kuro 2.0.
@@ -57,14 +53,6 @@ object UniversalVideoExtractorEngine {
     private fun JsonElement?.asArr(): JsonArray? = this as? JsonArray
     private fun JsonObject?.str(key: String, fallback: String = ""): String =
         (this?.get(key)?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }) ?: fallback
-    private fun JsonObject?.intVal(key: String, fallback: Int = 0): Int =
-        (this?.get(key)?.let { runCatching { it.jsonPrimitive.intOrNull }.getOrNull() })
-            ?: str(key).toIntOrNull()
-            ?: fallback
-    private fun JsonObject?.longVal(key: String, fallback: Long = 0L): Long =
-        (this?.get(key)?.let { runCatching { it.jsonPrimitive.longOrNull }.getOrNull() })
-            ?: str(key).toLongOrNull()
-            ?: fallback
 
     /**
      * Runs all [tasks] concurrently and returns the FIRST non-null result immediately,

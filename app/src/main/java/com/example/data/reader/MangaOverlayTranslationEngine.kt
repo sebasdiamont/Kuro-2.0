@@ -3770,15 +3770,6 @@ class MangaChapterTranslationCoordinator(
         return if (abs(avg) < 5f) 0f else avg.coerceIn(-45f, 45f)
     }
 
-    private fun ensureSoftwareBitmap(bitmap: Bitmap): Bitmap {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
-            bitmap.config == Bitmap.Config.HARDWARE
-        ) {
-            return bitmap.copy(Bitmap.Config.ARGB_8888, false)
-        }
-        return bitmap
-    }
-
     private suspend fun getOrCreateRecognizer(script: MangaOcrScript): TextRecognizer {
         textRecognizers[script]?.let { return it }
         return clientMutex.withLock {

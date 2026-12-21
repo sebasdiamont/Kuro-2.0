@@ -8,7 +8,6 @@ import com.example.data.model.DiscoveredChapterStatus
 import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.system.AdaptiveResourceManager
-import com.example.data.system.DiagnosticSeverity
 import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel

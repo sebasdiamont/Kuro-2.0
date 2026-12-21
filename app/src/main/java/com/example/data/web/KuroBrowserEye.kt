@@ -2,7 +2,6 @@ package com.example.data.web
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -12,10 +11,7 @@ import android.webkit.WebViewClient
 import com.example.data.model.CrawlTargetType
 import com.example.data.model.DiscoveredChapterLink
 import com.example.data.model.DiscoveredChapterStatus
-import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.WebSeriesCrawlDraft
-import com.example.data.system.KuroDiagnostics
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,7 +23,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONArray
 import org.json.JSONObject

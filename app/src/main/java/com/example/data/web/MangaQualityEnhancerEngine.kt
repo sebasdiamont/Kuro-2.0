@@ -41,7 +41,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.UUID
@@ -866,16 +865,6 @@ object MangaQualityEnhancerEngine {
         } else {
             "$clean $suffix"
         }
-    }
-
-    private fun inferSourcePrefersLosslessPng(src: PageSource): Boolean {
-        val name = when (src) {
-            is PageSource.ZipEntrySource -> src.entryName
-            is PageSource.LocalFileSource -> src.file.name
-            is PageSource.SafUriSource -> src.name
-            is PageSource.PdfPageSource -> ""
-        }.lowercase(Locale.ROOT)
-        return name.endsWith(".png") || name.endsWith(".webp") || name.endsWith(".bmp")
     }
 
     fun enhanceBitmap(

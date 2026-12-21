@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.example.data.ai.AiDeviceCompatibilityGrade
-import com.example.data.ai.GenerativeAiModelSpec
 import com.example.data.model.AppThemeMode
 import com.example.data.model.BackupExportFormat
 import com.example.data.model.ChapterDownloadStatus
@@ -733,22 +732,6 @@ fun AiDeviceCompatibilityGrade.localizedLabel(s: KuroStrings): String = if (!s.i
     AiDeviceCompatibilityGrade.LIMITADA -> "Limited"
     AiDeviceCompatibilityGrade.NO_RECOMENDADA -> "Not recommended"
     AiDeviceCompatibilityGrade.INCOMPATIBLE -> "Incompatible"
-}
-
-fun GenerativeAiModelSpec.localizedBadge(s: KuroStrings): String = if (!s.isEnglish) shortBadge else when (id) {
-    "sd15_anything_v5" -> "Top Anime & Manga"
-    "sd15_realistic_vision_v6" -> "Realistic Photo"
-    "sdxl_base_0_9" -> "SDXL 1024px"
-    "flux_schnell_quant" -> "Fast FLUX"
-    else -> if (shortBadge == "Personalizado") "Custom" else shortBadge
-}
-
-fun GenerativeAiModelSpec.localizedDescription(s: KuroStrings): String = if (!s.isEnglish) description else when (id) {
-    "sd15_anything_v5" -> "Reference model for anime, manga illustration, and detailed characters with crisp line art."
-    "sd15_realistic_vision_v6" -> "Leading photorealistic model for faces, skin textures, and portraits with natural lighting."
-    "sdxl_base_0_9" -> "Native 1024×1024 SDXL model with strong realism, advanced composition, and complex prompt understanding."
-    "flux_schnell_quant" -> "Optimized FLUX model for fast integrated text rendering, cinematic lighting, and high photorealism."
-    else -> description
 }
 
 fun com.example.ui.editor.EditorToolTab.localizedLabel(s: KuroStrings): String = if (!s.isEnglish) label else when (this) {

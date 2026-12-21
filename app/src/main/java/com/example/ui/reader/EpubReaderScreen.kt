@@ -77,7 +77,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -115,7 +114,6 @@ import com.example.data.model.MangaItem
 import com.example.data.model.ReaderSettings
 import com.example.data.model.ReadingTimeStats
 import com.example.data.model.SavedCustomFont
-import com.example.data.model.TranslationApiFormat
 import com.example.data.model.TranslationProviderProfile
 import com.example.data.parser.EpubBookSession
 import com.example.data.parser.FileParserService
@@ -138,7 +136,6 @@ import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch

@@ -24,24 +24,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.LibraryBooks
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.CollectionsBookmark
-import androidx.compose.material.icons.filled.FolderSpecial
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
@@ -52,16 +36,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
-import android.view.View
 import android.webkit.CookieManager
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -69,9 +50,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MovieFilter
-import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -89,7 +67,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -110,7 +87,6 @@ import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import com.example.data.video.VideoDownloadForegroundService
-import com.example.data.web.BackgroundTaskStatus
 import com.example.data.web.BraveShieldsEngine
 import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.KuroDownloadWorker
@@ -168,7 +144,6 @@ import com.example.ui.screens.createPersistentKuroWebHolder
 import com.example.ui.theme.KuroTheme
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
-import com.example.ui.theme.localizedLabel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -216,21 +191,6 @@ class MainActivity : ComponentActivity() {
             pendingLaunchTab = NavTab.DOWNLOADS
         }
     }
-}
-
-private fun NavTab.icon(): ImageVector = when (this) {
-    NavTab.HOME -> Icons.Default.Home
-    NavTab.LIBRARY -> Icons.AutoMirrored.Filled.LibraryBooks
-    NavTab.MULTIMEDIA -> Icons.Default.MusicNote
-    NavTab.EDITOR -> Icons.Default.MovieFilter
-    NavTab.PRIVATE -> Icons.Default.Lock
-    NavTab.WEB -> Icons.Default.Public
-    NavTab.DOWNLOADS -> Icons.Default.CloudDownload
-    NavTab.SERIES -> Icons.Default.CollectionsBookmark
-    NavTab.COLLECTIONS -> Icons.Default.FolderSpecial
-    NavTab.HISTORY -> Icons.Default.History
-    NavTab.SETTINGS -> Icons.Default.Settings
-    NavTab.AI_GENERATOR -> Icons.Default.AutoAwesome
 }
 
 @Composable

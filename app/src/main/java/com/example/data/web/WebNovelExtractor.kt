@@ -1,7 +1,6 @@
 package com.example.data.web
 
 import android.content.Context
-import android.net.Uri
 import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.MangaItem
 import com.example.data.model.ReadingDirection

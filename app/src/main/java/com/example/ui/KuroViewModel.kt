@@ -57,8 +57,6 @@ import com.example.data.model.BookBookmark
 import com.example.data.model.BookNote
 import com.example.data.model.BookReadingProfile
 import com.example.data.model.CapturedImageDiagnostic
-import com.example.data.model.DEFAULT_BOOK_PROFILES
-import com.example.data.model.DEFAULT_MANGA_PROFILES
 import com.example.data.model.DiscoveredChapterStatus
 import com.example.data.model.MangaReadingProfile
 import com.example.data.model.PrivateContentType
@@ -103,7 +101,6 @@ import com.example.data.music.KuroMusicTab
 import com.example.data.music.KuroMusicSearchFilter
 import com.example.data.music.KuroMusicShelfItem
 import com.example.data.music.MusicDownloaderService
-import com.example.data.music.MusicDownloadStatus
 import com.example.data.music.MusicDownloadTask
 import com.example.data.music.MusicLibraryManager
 import com.example.data.music.MusicLyricsEntry
@@ -146,7 +143,6 @@ import com.example.data.web.WebTranslatorService
 import com.example.data.web.WpDownloaderService
 import com.example.data.web.YoutubeHybridExtractor
 import com.example.ui.editor.VideoEditorController
-import com.example.data.editor.EditorExportConfig
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import com.example.data.ai.AiDeviceProfiler
@@ -195,8 +191,6 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale

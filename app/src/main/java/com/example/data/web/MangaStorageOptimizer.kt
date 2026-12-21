@@ -29,7 +29,6 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.TreeMap
-import java.util.UUID
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32

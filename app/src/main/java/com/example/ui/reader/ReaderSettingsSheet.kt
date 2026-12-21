@@ -1079,34 +1079,6 @@ private fun ReaderTileOption(
 }
 
 @Composable
-private fun SettingsOptionChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val kuro = LocalKuroColors.current
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .heightIn(min = 40.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) kuro.accentSubtle else kuro.bgCard)
-            .border(if (selected) 1.5.dp else 1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 8.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) kuro.accent else kuro.textPrimary,
-            maxLines = 1,
-            softWrap = false
-        )
-    }
-}
-
-@Composable
 private fun LabeledSliderHeader(
     label: String,
     valueLabel: String,

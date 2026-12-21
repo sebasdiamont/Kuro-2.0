@@ -23,7 +23,6 @@ import java.io.InputStreamReader
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.SocketTimeoutException
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 sealed class AiChatCompletionResult {

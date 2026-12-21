@@ -15,7 +15,6 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.URI
 import java.net.URL
-import java.net.URLDecoder
 import java.util.Locale
 
 enum class KuroNovelPlatform(val displayName: String) {
