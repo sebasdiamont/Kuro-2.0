@@ -447,9 +447,6 @@ object BraveShieldsEngine {
                     '[class*="ad-banner"]',
                     '[class*="ad_banner"]',
                     'a[href*="hentaicoins.com"]',
-                    'a[href*="parklogic.com"]',
-                    'a[href*="zorocdn.xyz"]',
-                    'a[href*="headlinelogic.com"]',
                     'a[href*="adsterra"]',
                     'a[href*="exoclick"]',
                     'a[href*="juicyads"]',
@@ -469,7 +466,8 @@ object BraveShieldsEngine {
                   (document.head || document.documentElement).appendChild(st);
                 }
 
-                var adHostRe = /(doubleclick|googlesyndication|googletagmanager|google-analytics|adsterra|highperformanceformat|effectivegatecpm|popads|popcash|propeller|monetag|onclick|exoclick|realsrv|magsrv|tsyndicate|clickadu|hilltopads|galaksion|evadav|admaven|adcash|mgid|adskeeper|juicyads|trafficjunky|trafficstars|1xbet|bet365|mostbet|parklogic|zorocdn|headlinelogic|hentaicoins|waust\.at)/i;
+                var adHostRe = /(doubleclick|googlesyndication|googletagmanager|google-analytics|adsterra|highperformanceformat|effectivegatecpm|popads|popcash|propeller|monetag|onclick|exoclick|realsrv|magsrv|tsyndicate|clickadu|hilltopads|galaksion|evadav|admaven|adcash|mgid|adskeeper|juicyads|trafficjunky|trafficstars|1xbet|bet365|mostbet|hentaicoins|waust\.at)/i;
+                var downloadBypassRe = /\.(zip|cbz|cbr|cb7|epub|pdf|rar|7z)(\?|$)|download\.php|action=download|[?&]download=|zorocdn\.xyz/i;
 
                 if ($aggressiveFlag && !window.__kuroBraveBeaconShield && navigator.sendBeacon) {
                   window.__kuroBraveBeaconShield = true;
@@ -477,7 +475,7 @@ object BraveShieldsEngine {
                   navigator.sendBeacon = function(url, data) {
                     try {
                       var u = (url || '').toString();
-                      if (adHostRe.test(u) || /\/(collect|beacon|analytics|track|log_event)/i.test(u)) return true;
+                      if (adHostRe.test(u) || /parklogic|headlinelogic|\/(collect|beacon|analytics|track|log_event)/i.test(u)) return true;
                     } catch(e) {}
                     return origBeacon(url, data);
                   };
@@ -490,7 +488,7 @@ object BraveShieldsEngine {
                     try {
                       var u = (url || '').toString().trim();
                       if (!u || u === 'about:blank') return null;
-                      if (/^(blob:|data:)/i.test(u)) return origOpen.apply(window, arguments);
+                      if (/^(blob:|data:)/i.test(u) || downloadBypassRe.test(u)) return origOpen.apply(window, arguments);
                       var a = document.createElement('a');
                       a.href = u;
                       var h = (a.hostname || '').toLowerCase();
@@ -503,14 +501,14 @@ object BraveShieldsEngine {
                     return origOpen.apply(window, arguments);
                   };
 
-                  // Bloquear clics en enlaces trampa/anuncios o capas transparentes de popunder antes de que disparen listeners del sitio
+                  // Bloquear clics en enlaces trampa/anuncios o capas transparentes de popunder (sin tocar enlaces de descarga)
                   document.addEventListener('click', function(ev) {
                     try {
                       var t = ev.target;
                       var anchor = t && t.closest ? t.closest('a[href]') : null;
                       if (anchor) {
                         var href = (anchor.getAttribute('href') || '').trim();
-                        if (href && !/^(#|javascript:|blob:|data:)/i.test(href)) {
+                        if (href && !/^(#|javascript:|blob:|data:)/i.test(href) && !downloadBypassRe.test(href)) {
                           var probe = document.createElement('a');
                           probe.href = href;
                           var ph = (probe.hostname || '').toLowerCase();

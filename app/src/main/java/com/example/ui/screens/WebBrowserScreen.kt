@@ -983,6 +983,7 @@ fun WebBrowserScreen(
     // Kuro Web UI menus & sheets
     var showTabSwitcherSheet by remember { mutableStateOf(false) }
     var showToolsSheet by remember { mutableStateOf(false) }
+    var showBraveShieldsSheet by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
     var showBrowserSettingsSheet by remember { mutableStateOf(false) }
@@ -1135,6 +1136,100 @@ fun WebBrowserScreen(
             mimeType = mimeType,
             contentLength = contentLength
         )
+    }
+
+    val verifiedNormalHtmlUrls = remember { Collections.synchronizedSet(HashSet<String>()) }
+
+    fun resolveGalleryZipFallbackOrPrompt(targetWebView: WebView?, sourceUrl: String, blockedEndpointUrl: String) {
+        val ua = runCatching { targetWebView?.settings?.userAgentString.orEmpty() }.getOrDefault("")
+        val cookies = runCatching {
+            listOfNotNull(
+                sourceUrl.takeIf { it.isNotBlank() }?.let { CookieManager.getInstance().getCookie(it) },
+                blockedEndpointUrl.takeIf { it.isNotBlank() && it != sourceUrl }?.let { CookieManager.getInstance().getCookie(it) }
+            ).filter { it.isNotBlank() }.joinToString("; ")
+        }.getOrDefault("")
+        if (targetWebView == null || webHolder.isWebViewDead(targetWebView)) {
+            showMessageState(
+                s.t(
+                    "Abre la galería del manga y vuelve a pulsar Descargar ZIP.",
+                    "Open the manga gallery and tap Download ZIP again."
+                )
+            )
+            return
+        }
+        targetWebView.post {
+            if (webHolder.isWebViewDead(targetWebView)) return@post
+            targetWebView.evaluateJavascript(GALLERY_ZIP_EXTRACTOR_JS) { raw ->
+                val parsed = parseGalleryZipMetadata(raw, sourceUrl)
+                if (parsed != null && parsed.second.isNotEmpty()) {
+                    val safeTitle = DeviceDownloadExporter.sanitizeFilename(
+                        parsed.first,
+                        fallback = "manga_kuro"
+                    ).removeSuffix(".zip").removeSuffix(".cbz")
+                    pendingExternalDownload = ExternalWebDownloadRequest(
+                        url = null,
+                        referer = sourceUrl,
+                        cookies = cookies,
+                        userAgent = ua,
+                        initialFilename = "$safeTitle.zip",
+                        mimeType = "application/zip",
+                        galleryPageUrls = parsed.second
+                    )
+                } else {
+                    val endpointHost = AdGuardDnsBlocker.extractHost(blockedEndpointUrl).orEmpty()
+                    val msg = if (blockedEndpointUrl.isNotBlank() && blockedEndpointUrl != sourceUrl && endpointHost.isNotBlank()) {
+                        s.t(
+                            "El enlace externo ($endpointHost) es publicidad o está caído. Usa 'Seleccionar imágenes' desde el menú para bajar este manga.",
+                            "The external link ($endpointHost) is an ad/dead mirror. Use 'Select images' from the menu to download this manga."
+                        )
+                    } else {
+                        s.t(
+                            "No se detectaron páginas de galería ZIP aquí. Abre la vista principal de la galería o usa 'Seleccionar imágenes'.",
+                            "No ZIP gallery pages detected here. Open the gallery overview or use 'Select images'."
+                        )
+                    }
+                    showMessageState(msg)
+                }
+            }
+        }
+    }
+
+    fun probeDownloadEndpointOrGalleryFallback(
+        targetWebView: WebView?,
+        candidateUrl: String,
+        sourceUrl: String
+    ) {
+        val ua = runCatching { targetWebView?.settings?.userAgentString.orEmpty() }.getOrDefault("")
+        ioScope.launch(Dispatchers.IO) {
+            val probe = probeExternalDownloadEndpoint(
+                urlStr = candidateUrl,
+                referer = sourceUrl,
+                userAgent = ua
+            )
+            withContext(Dispatchers.Main) {
+                when (probe) {
+                    is EndpointProbeOutcome.BinaryDownload -> {
+                        queueExternalHttpDownload(
+                            url = probe.finalUrl,
+                            disposition = probe.disposition,
+                            mimeType = probe.mimeType,
+                            contentLength = probe.contentLength,
+                            userAgent = ua
+                        )
+                    }
+                    is EndpointProbeOutcome.AdParkedDeadMirror -> {
+                        resolveGalleryZipFallbackOrPrompt(targetWebView, sourceUrl, probe.blockedUrl)
+                    }
+                    is EndpointProbeOutcome.NormalHtmlPage -> {
+                        if (targetWebView != null && !webHolder.isWebViewDead(targetWebView)) {
+                            verifiedNormalHtmlUrls.add(probe.finalUrl)
+                            val hdrs = if (sourceUrl.isNotBlank()) mapOf("Referer" to sourceUrl) else emptyMap()
+                            runCatching { targetWebView.loadUrl(probe.finalUrl, hdrs) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun applyInPageTranslationState(enabled: Boolean, targetLang: String) {
@@ -1660,93 +1755,6 @@ fun WebBrowserScreen(
                 AdGuardDnsBlocker.buildCosmeticAndPopupShieldJs(blockPopupsState)
             }
             targetWebView?.evaluateJavascript(script, null)
-        }
-
-        fun resolveGalleryZipFallbackOrPrompt(targetWebView: WebView?, sourceUrl: String, blockedEndpointUrl: String) {
-            val ua = runCatching { targetWebView?.settings?.userAgentString.orEmpty() }.getOrDefault("")
-            val cookies = runCatching {
-                listOfNotNull(
-                    sourceUrl.takeIf { it.isNotBlank() }?.let { CookieManager.getInstance().getCookie(it) },
-                    CookieManager.getInstance().getCookie(blockedEndpointUrl)
-                ).filter { it.isNotBlank() }.joinToString("; ")
-            }.getOrDefault("")
-            if (targetWebView == null || webHolder.isWebViewDead(targetWebView)) {
-                showMessageState(
-                    s.t(
-                        "Enlace de descarga caído o publicitario bloqueado. Abre la galería del manga y vuelve a pulsar Descargar.",
-                        "Dead or ad-parked download link blocked. Open the manga gallery and tap Download again."
-                    )
-                )
-                return
-            }
-            targetWebView.post {
-                if (webHolder.isWebViewDead(targetWebView)) return@post
-                targetWebView.evaluateJavascript(GALLERY_ZIP_EXTRACTOR_JS) { raw ->
-                    val parsed = parseGalleryZipMetadata(raw, sourceUrl)
-                    if (parsed != null && parsed.second.isNotEmpty()) {
-                        val safeTitle = DeviceDownloadExporter.sanitizeFilename(
-                            parsed.first,
-                            fallback = "manga_kuro"
-                        ).removeSuffix(".zip").removeSuffix(".cbz")
-                        pendingExternalDownload = ExternalWebDownloadRequest(
-                            url = null,
-                            referer = sourceUrl,
-                            cookies = cookies,
-                            userAgent = ua,
-                            initialFilename = "$safeTitle.zip",
-                            mimeType = "application/zip",
-                            galleryPageUrls = parsed.second
-                        )
-                    } else {
-                        showMessageState(
-                            s.t(
-                                "El enlace externo (${AdGuardDnsBlocker.extractHost(blockedEndpointUrl) ?: "CDN"}) es publicidad o está caído. Usa 'Capturar imágenes' desde el menú para bajar este manga.",
-                                "The external link (${AdGuardDnsBlocker.extractHost(blockedEndpointUrl) ?: "CDN"}) is an ad/dead mirror. Use 'Capture images' from the menu to download this manga."
-                            )
-                        )
-                    }
-                }
-            }
-        }
-
-        val verifiedNormalHtmlUrls = Collections.synchronizedSet(HashSet<String>())
-
-        fun probeDownloadEndpointOrGalleryFallback(
-            targetWebView: WebView?,
-            candidateUrl: String,
-            sourceUrl: String
-        ) {
-            val ua = runCatching { targetWebView?.settings?.userAgentString.orEmpty() }.getOrDefault("")
-            ioScope.launch(Dispatchers.IO) {
-                val probe = probeExternalDownloadEndpoint(
-                    urlStr = candidateUrl,
-                    referer = sourceUrl,
-                    userAgent = ua
-                )
-                withContext(Dispatchers.Main) {
-                    when (probe) {
-                        is EndpointProbeOutcome.BinaryDownload -> {
-                            queueExternalHttpDownload(
-                                url = probe.finalUrl,
-                                disposition = probe.disposition,
-                                mimeType = probe.mimeType,
-                                contentLength = probe.contentLength,
-                                userAgent = ua
-                            )
-                        }
-                        is EndpointProbeOutcome.AdParkedDeadMirror -> {
-                            resolveGalleryZipFallbackOrPrompt(targetWebView, sourceUrl, probe.blockedUrl)
-                        }
-                        is EndpointProbeOutcome.NormalHtmlPage -> {
-                            if (targetWebView != null && !webHolder.isWebViewDead(targetWebView)) {
-                                verifiedNormalHtmlUrls.add(probe.finalUrl)
-                                val hdrs = if (sourceUrl.isNotBlank()) mapOf("Referer" to sourceUrl) else emptyMap()
-                                runCatching { targetWebView.loadUrl(probe.finalUrl, hdrs) }
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         val recentMainRedirectKeys = ArrayDeque<Pair<Long, String>>()
@@ -2852,32 +2860,49 @@ fun WebBrowserScreen(
                                     color = kuro.textPrimary
                                 )
                             }
-                        } else if (settings.adGuardDnsEnabled) {
+                        } else {
+                            val braveOrange = Color(0xFFFB542B)
+                            val shieldActive = settings.braveShieldsEnabled || settings.adGuardDnsEnabled
+                            val pillColor = when {
+                                settings.braveShieldsEnabled -> braveOrange.copy(alpha = 0.14f)
+                                settings.adGuardDnsEnabled -> kuro.success.copy(alpha = 0.12f)
+                                else -> kuro.bgCard
+                            }
+                            val tintColor = when {
+                                settings.braveShieldsEnabled -> braveOrange
+                                settings.adGuardDnsEnabled -> kuro.success
+                                else -> kuro.textMuted
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(18.dp))
-                                    .background(kuro.success.copy(alpha = 0.12f))
-                                    .clickable { showToolsSheet = true }
-                                    .padding(horizontal = 9.dp, vertical = 6.dp)
+                                    .background(pillColor)
+                                    .border(0.8.dp, tintColor.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                                    .clickable { showBraveShieldsSheet = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
                                     .testTag("web_top_security_indicator")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.GppGood,
-                                    contentDescription = s.t("AdGuard activo", "AdGuard active"),
-                                    tint = kuro.success,
+                                    imageVector = if (shieldActive) Icons.Default.Shield else Icons.Default.GppBad,
+                                    contentDescription = s.t("Escudos Brave", "Brave Shields"),
+                                    tint = tintColor,
                                     modifier = Modifier.size(15.dp)
                                 )
-                                if (adGuardBlockedCount > 0) {
-                                    Text(
-                                        text = "$adGuardBlockedCount",
-                                        fontFamily = KuroMonoFont,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = kuro.success
-                                    )
-                                }
+                                Text(
+                                    text = when {
+                                        settings.braveShieldsEnabled && adGuardBlockedCount > 0 -> "Brave · $adGuardBlockedCount"
+                                        settings.braveShieldsEnabled -> "Brave"
+                                        settings.adGuardDnsEnabled && adGuardBlockedCount > 0 -> "DNS · $adGuardBlockedCount"
+                                        settings.adGuardDnsEnabled -> "DNS"
+                                        else -> "Off"
+                                    },
+                                    fontFamily = KuroMonoFont,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tintColor
+                                )
                             }
                         }
                     } else {
@@ -2957,21 +2982,39 @@ fun WebBrowserScreen(
                                         modifier = Modifier.size(15.dp)
                                     )
                                 }
-                            } else if (settings.adGuardDnsEnabled || blockedMainHost != null) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
+                            } else {
+                                val braveOrange = Color(0xFFFB542B)
+                                val shieldTint = when {
+                                    blockedMainHost != null -> kuro.danger
+                                    settings.braveShieldsEnabled -> braveOrange
+                                    settings.adGuardDnsEnabled -> kuro.success
+                                    else -> kuro.textMuted
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                                     modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .clickable { showToolsSheet = true }
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(shieldTint.copy(alpha = if (settings.braveShieldsEnabled || blockedMainHost != null) 0.14f else 0.08f))
+                                        .clickable { showBraveShieldsSheet = true }
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
                                         .testTag("web_top_security_indicator")
                                 ) {
                                     Icon(
-                                        imageVector = if (blockedMainHost != null) Icons.Default.GppBad else Icons.Default.GppGood,
-                                        contentDescription = s.t("AdGuard", "AdGuard"),
-                                        tint = if (blockedMainHost != null) kuro.danger else kuro.success,
-                                        modifier = Modifier.size(15.dp)
+                                        imageVector = if (blockedMainHost != null) Icons.Default.GppBad else Icons.Default.Shield,
+                                        contentDescription = s.t("Escudos Brave", "Brave Shields"),
+                                        tint = shieldTint,
+                                        modifier = Modifier.size(14.dp)
                                     )
+                                    if (adGuardBlockedCount > 0) {
+                                        Text(
+                                            text = "$adGuardBlockedCount",
+                                            fontFamily = KuroMonoFont,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = shieldTint
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3307,21 +3350,39 @@ fun WebBrowserScreen(
 
                             HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
 
+                            val braveOrange = Color(0xFFFB542B)
+                            val shieldsOn = settings.braveShieldsEnabled || settings.adGuardDnsEnabled
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = if (settings.adGuardDnsEnabled) {
-                                            s.t("Escudo AdGuard ($adGuardBlockedCount)", "AdGuard Shield ($adGuardBlockedCount)")
-                                        } else {
-                                            s.t("Escudo AdGuard: Apagado", "AdGuard Shield: Off")
+                                        text = when {
+                                            settings.braveShieldsEnabled -> s.t("Escudos Brave ($adGuardBlockedCount)", "Brave Shields ($adGuardBlockedCount)")
+                                            settings.adGuardDnsEnabled -> s.t("AdGuard DNS ($adGuardBlockedCount)", "AdGuard DNS ($adGuardBlockedCount)")
+                                            else -> s.t("Escudos Brave: Apagado", "Brave Shields: Off")
                                         },
-                                        color = if (settings.adGuardDnsEnabled) kuro.success else kuro.textPrimary
+                                        color = if (settings.braveShieldsEnabled) braveOrange else if (shieldsOn) kuro.success else kuro.textPrimary,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 },
-                                leadingIcon = { Icon(Icons.Default.Shield, null, tint = if (settings.adGuardDnsEnabled) kuro.success else kuro.textMuted, modifier = Modifier.size(20.dp)) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Shield,
+                                        null,
+                                        tint = if (settings.braveShieldsEnabled) braveOrange else if (shieldsOn) kuro.success else kuro.textMuted,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
                                 onClick = {
                                     showChromeOverflowMenu = false
-                                    showToolsSheet = true
+                                    showBraveShieldsSheet = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(s.t("Borrar caché 100% (con sesiones)", "Clear 100% cache (keep logins)"), color = kuro.accent, fontWeight = FontWeight.Medium) },
+                                leadingIcon = { Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(20.dp)) },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    onClearWebCacheOnly()
                                 }
                             )
                             DropdownMenuItem(
@@ -3609,6 +3670,7 @@ fun WebBrowserScreen(
                 onOpenUrl = { submitInput(it) },
                 onUpdateSettings = onUpdateSettings,
                 onToggleAdGuard = { enabled -> onUpdateSettings { it.copy(adGuardDnsEnabled = enabled) } },
+                onOpenBraveShields = { showBraveShieldsSheet = true },
                 onOpenBackgroundTasks = onOpenBackgroundTasks,
                 onOpenBrowserSettings = { showBrowserSettingsSheet = true },
                 onAddBookmark = { title, url -> onToggleBookmark(title, url) },
@@ -4103,6 +4165,22 @@ fun WebBrowserScreen(
                                 syncInteractiveSelectionToWebView(initState, activateIfNeeded = true)
                             },
                             modifier = Modifier.testTag("capture_mode_images")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    s.t("Descargar galería (ZIP)", "Download gallery (ZIP)"),
+                                    color = kuro.textPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Default.SaveAlt, null, tint = kuro.success) },
+                            onClick = {
+                                showCaptureMenu = false
+                                val liveUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl
+                                resolveGalleryZipFallbackOrPrompt(webView, liveUrl, liveUrl)
+                            },
+                            modifier = Modifier.testTag("capture_mode_gallery_zip")
                         )
                         DropdownMenuItem(
                             text = {
@@ -4761,6 +4839,285 @@ fun WebBrowserScreen(
         }
     }
 
+    if (showBraveShieldsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val currentHost = remember(activeLoadedUrl, currentUrl) {
+            AdGuardDnsBlocker.extractHost(activeLoadedUrl.ifBlank { currentUrl.orEmpty() }).orEmpty()
+        }
+        val braveOrange = Color(0xFFFB542B)
+        var braveRulesCount by remember { mutableIntStateOf(BraveShieldsEngine.activeRuleCount()) }
+        var braveSyncing by remember { mutableStateOf(BraveShieldsEngine.isSyncingNow()) }
+        val isSitePaused = currentHost.isNotBlank() && allowOnceHost == currentHost
+
+        ModalBottomSheet(
+            onDismissRequest = { showBraveShieldsSheet = false },
+            sheetState = sheetState,
+            containerColor = kuro.bgCard,
+            dragHandle = null
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(braveOrange.copy(alpha = 0.16f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Shield,
+                                contentDescription = null,
+                                tint = if (settings.braveShieldsEnabled) braveOrange else kuro.textMuted,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = s.t("Escudos Brave", "Brave Shields"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = if (currentHost.isNotBlank()) currentHost else s.t("Protección global del navegador", "Global browser protection"),
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.braveShieldsEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSettings { it.copy(braveShieldsEnabled = enabled) }
+                            if (currentUrl != null) webView.reload()
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = braveOrange
+                        )
+                    )
+                }
+
+                // Live stats card
+                Surface(
+                    color = kuro.bgElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, if (settings.braveShieldsEnabled) braveOrange.copy(alpha = 0.4f) else kuro.border, RoundedCornerShape(14.dp))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "$adGuardBlockedCount",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (settings.braveShieldsEnabled) braveOrange else kuro.textSecondary
+                            )
+                            Text(
+                                text = s.t("Rastreadores y anuncios bloqueados", "Trackers & ads blocked"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = s.t("$braveRulesCount dominios", "$braveRulesCount domains"),
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = s.t("Reiniciar contador", "Reset counter"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = braveOrange,
+                                modifier = Modifier.clickable { onResetBlocked() }
+                            )
+                        }
+                    }
+                }
+
+                // Mode selector (Standard vs Aggressive)
+                Text(
+                    text = s.t("Nivel de bloqueo", "Blocking level"),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.textSecondary
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    listOf(
+                        false to s.t("Estándar", "Standard"),
+                        true to s.t("Agresivo (Total)", "Aggressive (Full)")
+                    ).forEach { (isAggr, label) ->
+                        val selected = settings.braveShieldsAggressive == isAggr
+                        Surface(
+                            color = if (selected) braveOrange.copy(alpha = 0.16f) else kuro.bgElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(
+                                    1.dp,
+                                    if (selected) braveOrange else kuro.border,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    onUpdateSettings { it.copy(braveShieldsEnabled = true, braveShieldsAggressive = isAggr) }
+                                }
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) braveOrange else kuro.textPrimary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Pop-ups & AdGuard DNS extra switches
+                Surface(
+                    color = kuro.bgElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(s.t("Bloquear pop-ups y redirecciones", "Block pop-ups & redirects"), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = kuro.textPrimary)
+                                Text(s.t("Evita pestañas falsas sin bloquear descargas ZIP", "Stops fake tabs without blocking ZIP downloads"), style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                            }
+                            Switch(
+                                checked = settings.adGuardBlockPopups,
+                                onCheckedChange = { enabled -> onUpdateSettings { it.copy(adGuardBlockPopups = enabled) } },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = braveOrange)
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(s.t("Capa extra AdGuard DNS", "Extra AdGuard DNS layer"), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = kuro.textPrimary)
+                                Text(s.t("Refuerza el bloqueo con listas locales AdGuard", "Reinforces blocking with local AdGuard lists"), style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                            }
+                            Switch(
+                                checked = settings.adGuardDnsEnabled,
+                                onCheckedChange = { enabled -> onUpdateSettings { it.copy(adGuardDnsEnabled = enabled) } },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.success)
+                            )
+                        }
+                    }
+                }
+
+                if (currentHost.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            if (isSitePaused) {
+                                allowOnceHost = null
+                            } else {
+                                allowOnceHost = currentHost
+                                blockedMainHost = null
+                            }
+                            showBraveShieldsSheet = false
+                            webView.reload()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isSitePaused) {
+                                s.t("Reactivar Escudos Brave en $currentHost", "Re-enable Brave Shields on $currentHost")
+                            } else {
+                                s.t("Pausar Escudos temporalmente en $currentHost", "Pause Shields temporarily on $currentHost")
+                            },
+                            color = if (isSitePaused) braveOrange else kuro.textPrimary
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        enabled = !braveSyncing,
+                        onClick = {
+                            braveSyncing = true
+                            ioScope.launch {
+                                val total = BraveShieldsEngine.syncFilterListsIfNeeded(context, force = true)
+                                braveRulesCount = total
+                                braveSyncing = false
+                                onShowMessage(s.t("Listas Brave actualizadas ($total dominios)", "Brave lists updated ($total domains)"))
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = if (braveSyncing) s.t("Actualizando...", "Updating...") else s.t("Actualizar filtros", "Update filters"),
+                            color = braveOrange,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showBraveShieldsSheet = false
+                            onClearWebCacheOnly()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = s.t("Borrar caché 100%", "Clear 100% cache"),
+                            color = kuro.accent,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     if (showBookmarksSheet) {
         WebBookmarksQuickSheet(
             settings = settings,
@@ -5229,6 +5586,7 @@ private fun WebStartPortal(
     onOpenUrl: (String) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onToggleAdGuard: (Boolean) -> Unit,
+    onOpenBraveShields: () -> Unit = {},
     onOpenBackgroundTasks: () -> Unit,
     onOpenBrowserSettings: () -> Unit,
     onAddBookmark: (String, String) -> Unit,
@@ -5390,8 +5748,13 @@ private fun WebStartPortal(
                         modifier = Modifier.weight(1f)
                     ) {
                         if (searchQuery.isEmpty()) {
+                            val isBraveSearch = settings.webSearchEngine.equals("brave", ignoreCase = true)
                             Text(
-                                text = s.t("Buscar o escribir URL", "Search or type URL"),
+                                text = if (isBraveSearch) {
+                                    s.t("Buscar con Brave o escribir URL", "Search with Brave or type URL")
+                                } else {
+                                    s.t("Buscar o escribir URL", "Search or type URL")
+                                },
                                 fontSize = 16.sp,
                                 color = kuro.textSecondary,
                                 maxLines = 1,
@@ -5543,6 +5906,70 @@ private fun WebStartPortal(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                }
+            }
+
+            // 3b. Visible Brave Shields summary pill (opens Brave Shields sheet directly)
+            item {
+                val braveOrange = Color(0xFFFB542B)
+                val isBraveOn = settings.braveShieldsEnabled
+                val ruleCount = remember { BraveShieldsEngine.activeRuleCount() }
+                Surface(
+                    color = if (isBraveOn) braveOrange.copy(alpha = 0.11f) else cardBg,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .border(
+                            0.9.dp,
+                            if (isBraveOn) braveOrange.copy(alpha = 0.45f) else kuro.border.copy(alpha = 0.55f),
+                            RoundedCornerShape(20.dp)
+                        )
+                        .clickable { onOpenBraveShields() }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = if (isBraveOn) braveOrange else kuro.textMuted,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isBraveOn) {
+                                    if (settings.braveShieldsAggressive) {
+                                        s.t("Escudos Brave: Agresivo", "Brave Shields: Aggressive")
+                                    } else {
+                                        s.t("Escudos Brave: Activo", "Brave Shields: Active")
+                                    }
+                                } else {
+                                    s.t("Escudos Brave: Desactivado", "Brave Shields: Off")
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isBraveOn) braveOrange else kuro.textSecondary
+                            )
+                            Text(
+                                text = s.t(
+                                    "$adGuardBlockedCount bloqueos · $ruleCount dominios filtrados",
+                                    "$adGuardBlockedCount blocked · $ruleCount filter domains"
+                                ),
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted
+                            )
+                        }
+                        Text(
+                            text = s.t("Ajustar", "Tune"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isBraveOn) braveOrange else kuro.accent
+                        )
                     }
                 }
             }
@@ -6762,7 +7189,7 @@ private fun WebBrowserSettingsSheet(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(s.t("Limpiar solo caché", "Clear cache only"), color = kuro.accent, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    Text(s.t("Caché 100% (con sesiones)", "100% Cache (keep logins)"), color = kuro.accent, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onClearCookies,
@@ -7919,17 +8346,32 @@ private val GALLERY_ZIP_EXTRACTOR_JS = """
             }
           }
         }
-        // 2) nhentai.net / 3hentai.net / miniaturas de galería -> alta resolución
+        // 2) nhentai.net oficial con window._gallery
+        if (urls.length === 0 && window._gallery && window._gallery.media_id && window._gallery.images && Array.isArray(window._gallery.images.pages)) {
+          var coverNode = document.querySelector('#cover img, .cover img, img[src*="/galleries/"], img[data-src*="/galleries/"]');
+          var cUrl = coverNode ? (coverNode.getAttribute('data-src') || coverNode.getAttribute('src') || '') : '';
+          if (cUrl && cUrl.startsWith('//')) cUrl = 'https:' + cUrl;
+          var hostMatch = cUrl.match(/^(https?:\/\/[^\/]+)/i);
+          var imgHost = hostMatch ? hostMatch[1].replace(/^(https?:\/\/)t(\d*)\./i, '$1i$2.') : 'https://i.nhentai.net';
+          var extMap2 = { j: 'jpg', p: 'png', g: 'gif', w: 'webp', a: 'avif' };
+          var pages = window._gallery.images.pages;
+          for (var p = 0; p < pages.length; p++) {
+            var ext2 = extMap2[(pages[p] && pages[p].t) || 'j'] || 'jpg';
+            pushUrl(imgHost + '/galleries/' + window._gallery.media_id + '/' + (p + 1) + '.' + ext2);
+          }
+        }
+        // 3) nhentai.net / 3hentai.net / miniaturas de galería -> alta resolución
         if (urls.length === 0) {
-          var thumbs = document.querySelectorAll('.thumb-container img, .gallerythumb img, #thumbnail-container img, a.gallerythumb img, .gallery_thumbs img');
+          var thumbs = document.querySelectorAll('.thumb-container img, .gallerythumb img, #thumbnail-container img, a.gallerythumb img, .gallery_thumbs img, #image-container img');
           for (var j = 0; j < thumbs.length; j++) {
             var raw = thumbs[j].getAttribute('data-src') || thumbs[j].getAttribute('src') || '';
             if (!raw || raw.startsWith('data:')) continue;
             if (raw.startsWith('//')) raw = 'https:' + raw;
             var full = raw
               .replace(/^(https?:\/\/)t(\d*)\.nhentai\.net\//i, '$1i$2.nhentai.net/')
+              .replace(/^(https?:\/\/)t(\d*)\.nhentai\.xxx\//i, '$1i$2.nhentai.xxx/')
               .replace(/^(https?:\/\/)t\.3hentai\.net\//i, '$1cdn.3hentai.net/')
-              .replace(/(\/\d+)t(\.(?:jpe?g|png|webp|gif))(\?.*)?$/i, '$1$2');
+              .replace(/(\/\d+)t(\.(?:jpe?g|png|webp|gif|avif))(\?.*)?$/i, '$1$2');
             pushUrl(full);
           }
         }

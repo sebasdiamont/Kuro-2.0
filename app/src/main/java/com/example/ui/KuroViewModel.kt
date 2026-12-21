@@ -2287,8 +2287,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         silent: Boolean = true
     ) {
         runCatching {
+            if (keepLogins) {
+                CookieManager.getInstance().flush()
+            }
             webView?.clearCache(true)
             webView?.clearFormData()
+            com.example.data.web.AdGuardDnsBlocker.clearCache()
             if (!keepLogins) {
                 CookieManager.getInstance().removeAllCookies(null)
                 WebStorage.getInstance().deleteAllData()
@@ -2297,28 +2301,106 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
-            listOf("kuro_web_chunks", "kuro_direct_extract", "kuro_web_downloads", "web_favicons").forEach { dirName ->
-                runCatching {
-                    val dir = File(app.cacheDir, dirName)
-                    if (dir.exists()) {
-                        val cutoff = System.currentTimeMillis() - 10_000L
-                        dir.listFiles()?.forEach { child ->
-                            if (child.isFile && child.lastModified() < cutoff) {
-                                child.delete()
+            val nowMs = System.currentTimeMillis()
+            val activeGraceCutoff = nowMs - 5_000L
+            var freedBytes = 0L
+
+            fun deleteRecursivelyCounting(target: File, skipRecentInDir: Boolean = false) {
+                if (!target.exists()) return
+                if (target.isDirectory) {
+                    val children = target.listFiles() ?: emptyArray()
+                    for (child in children) {
+                        val protectRecent = skipRecentInDir && child.isFile && child.lastModified() >= activeGraceCutoff
+                        if (!protectRecent) {
+                            deleteRecursivelyCounting(child, skipRecentInDir)
+                        }
+                    }
+                    if (target.listFiles()?.isEmpty() == true) {
+                        target.delete()
+                    }
+                } else {
+                    val len = target.length().coerceAtLeast(0L)
+                    if (target.delete()) {
+                        freedBytes += len
+                    }
+                }
+            }
+
+            // 1. 100% del cacheDir (conservando solo archivos de descargas activas en los últimos 5s)
+            runCatching {
+                app.cacheDir?.listFiles()?.forEach { entry ->
+                    val name = entry.name
+                    val isActiveIoDir = name == "kuro_web_downloads" || name == "kuro_web_chunks" || name == "kuro_vault_open"
+                    if (isActiveIoDir && entry.isDirectory) {
+                        entry.listFiles()?.forEach { sub ->
+                            if (!(sub.isFile && sub.lastModified() >= activeGraceCutoff)) {
+                                deleteRecursivelyCounting(sub, skipRecentInDir = true)
                             }
+                        }
+                    } else {
+                        deleteRecursivelyCounting(entry)
+                    }
+                }
+            }
+
+            // 2. 100% de codeCacheDir y externalCacheDirs
+            runCatching {
+                app.codeCacheDir?.listFiles()?.forEach { deleteRecursivelyCounting(it) }
+            }
+            runCatching {
+                app.externalCacheDirs?.filterNotNull()?.forEach { extCache ->
+                    extCache.listFiles()?.forEach { deleteRecursivelyCounting(it) }
+                }
+            }
+
+            // 3. 100% de cachés en disco de Chromium/WebView SIN tocar Cookies, Local Storage, Session Storage, IndexedDB ni Login Data
+            runCatching {
+                val dataRoot = app.filesDir.parentFile
+                val webViewRoots = dataRoot?.listFiles()?.filter {
+                    it.isDirectory && it.name.startsWith("app_webview")
+                }.orEmpty()
+                val chromiumCacheNames = listOf(
+                    "Cache",
+                    "Code Cache",
+                    "GPUCache",
+                    "ShaderCache",
+                    "GrShaderCache",
+                    "GraphiteDawnCache",
+                    "DawnGraphiteCache",
+                    "DawnWebGPUCache",
+                    "VideoDecodeStats",
+                    "blob_storage",
+                    "Shared Dictionary",
+                    "Service Worker/CacheStorage",
+                    "Service Worker/ScriptCache"
+                )
+                for (wvRoot in webViewRoots) {
+                    chromiumCacheNames.forEach { rel ->
+                        deleteRecursivelyCounting(File(wvRoot, rel))
+                    }
+                    wvRoot.listFiles()?.filter {
+                        it.isDirectory && (it.name == "Default" || it.name.startsWith("Profile"))
+                    }?.forEach { profileDir ->
+                        chromiumCacheNames.forEach { rel ->
+                            deleteRecursivelyCounting(File(profileDir, rel))
                         }
                     }
                 }
             }
-            if (!keepLogins) {
-                runCatching { CookieManager.getInstance().flush() }
-            }
+
+            runCatching { CookieManager.getInstance().flush() }
+
             if (!silent) {
+                val freedLabel = when {
+                    freedBytes >= 1024L * 1024L -> String.format(java.util.Locale.ROOT, "%.1f MB", freedBytes / (1024.0 * 1024.0))
+                    freedBytes >= 1024L -> "${freedBytes / 1024L} KB"
+                    else -> "${freedBytes} B"
+                }
                 showSnackbar(
                     if (keepLogins) {
-                        "Caché web limpiada (inicios de sesión conservados)"
+                        "Caché borrada 100% ($freedLabel • sesiones conservadas)"
                     } else {
-                        "Caché, cookies y sesiones web eliminadas"
+                        "Caché, cookies y sesiones eliminadas ($freedLabel)"
                     }
                 )
             }
