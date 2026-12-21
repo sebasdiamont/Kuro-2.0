@@ -43,6 +43,7 @@ import com.example.data.aichat.AiChatProxyConfig
 import com.example.data.aichat.AiChatRepoDownloadState
 import com.example.data.aichat.AiChatRepoDownloadStatus
 import com.example.data.aichat.AiChatStore
+import com.example.data.aichat.AiChatThinkingLevel
 import com.example.data.aichat.AiChatUncensoredRepoModel
 import com.example.data.aichat.AiChatUrlValidator
 import com.example.data.aichat.AiChatUserPersona
