@@ -222,6 +222,16 @@ object DynamicWebSearchVideoDownloader {
                     "threads video downloader online"
                 )
             )
+            host == "t.me" || host.endsWith(".t.me") || host == "telegram.me" ||
+                host == "telegram.org" || host.endsWith(".telegram.org") ||
+                host == "telesco.pe" || host.endsWith(".telesco.pe") -> PlatformInfo(
+                label = "Telegram",
+                sourceHost = "t.me",
+                searchQueries = listOf(
+                    "descargar video de Telegram",
+                    "telegram video downloader online"
+                )
+            )
             else -> {
                 val cleanBrand = extractCleanBrandName(host)
                 val displayBrand = cleanBrand.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }

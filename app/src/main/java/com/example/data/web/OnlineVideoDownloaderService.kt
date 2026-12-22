@@ -197,6 +197,10 @@ object OnlineVideoDownloaderService {
                     platformDiagnostic = diag.message
                 }
 
+                if (platform == "Telegram" && !platformDiagnostic.isNullOrBlank()) {
+                    return@withContext Result.failure(IllegalStateException(platformDiagnostic))
+                }
+
                 // 3. Universal yt-dlp engine (handles Instagram Reels/Posts/Stories, Facebook, Reddit, Twitch, etc.)
                 val siteCookies = HiddenWebViewHost.getCookiesForUrl(cleanUrl).ifBlank {
                     val ckDom = UniversalVideoExtractorEngine.cookieDomainForUrl(cleanUrl).removePrefix(".")
@@ -365,6 +369,13 @@ object OnlineVideoDownloaderService {
             "Pinterest" -> resolvePinterestDirect(expandedUrl)
             "Vimeo" -> resolveVimeoDirect(expandedUrl)
             "Dailymotion" -> resolveDailymotionDirect(expandedUrl)
+            "Telegram" -> {
+                val (tgRes, tgDiag) = TelegramWebVideoEngine.resolvePublicPostOrDiagnose(expandedUrl)
+                if (tgDiag != null) {
+                    if (softDiag == null) softDiag = tgDiag
+                }
+                tgRes
+            }
             else -> null
         }
         if (direct != null) return direct to softDiag

@@ -1,0 +1,1846 @@
+package com.example.data.web
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import com.example.data.video.DashMediaMuxer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.lang.ref.WeakReference
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Motor especializado para detectar y descargar vídeos desde Telegram Web
+ * (`web.telegram.org/k/`, `web.telegram.org/a/`, grupos/canales privados incluso
+ * con restricción de guardado) y enlaces públicos `t.me/`.
+ *
+ * Opera directamente dentro de la sesión autenticada del WebView activo de Kuro:
+ * - Intercepta flujos del Service Worker (`/stream/{json}`, `/progressive/document...`)
+ * - Rastrea `Blob` y `MediaSource` (MSE) en memoria con presupuesto acotado
+ * - Permite activar burbujas de vídeo aún no reproducidas en el chat en silencio
+ * - Transfiere los bytes descifrados en bloques hacia archivo local y multiplexa vídeo+audio MSE si hace falta
+ */
+object TelegramWebVideoEngine {
+
+    const val JS_BRIDGE_NAME = "__kuroTgBridge"
+    const val SCHEME = "kurotg"
+
+    private const val STREAM_CHUNK_BYTES = 262_144 // 256 KB raw per IPC bridge call
+    private const val INACTIVITY_TIMEOUT_MS = 45_000L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var activeWebViewRef: WeakReference<WebView>? = null
+    private val tabWebViewRefs = ConcurrentHashMap<String, WeakReference<WebView>>()
+
+    fun registerWebView(tabId: String, webView: WebView?) {
+        if (webView == null) {
+            tabWebViewRefs.remove(tabId)
+            return
+        }
+        val ref = WeakReference(webView)
+        tabWebViewRefs[tabId] = ref
+        activeWebViewRef = ref
+    }
+
+    fun unregisterWebView(webView: WebView?) {
+        if (webView == null) return
+        if (activeWebViewRef?.get() === webView) {
+            activeWebViewRef = null
+        }
+        tabWebViewRefs.entries.removeIf { it.value.get() === null || it.value.get() === webView }
+    }
+
+    fun getLiveTelegramWebView(): WebView? {
+        val primary = activeWebViewRef?.get()
+        if (primary != null) return primary
+        return tabWebViewRefs.values.firstOrNull { it.get() != null }?.get()
+    }
+
+    fun isTelegramHost(rawHost: String?): Boolean {
+        val h = rawHost?.trim()?.lowercase(Locale.ROOT)?.removePrefix("www.").orEmpty()
+        if (h.isBlank()) return false
+        return h == "web.telegram.org" ||
+            h == "telegram.org" ||
+            h.endsWith(".telegram.org") ||
+            h == "t.me" ||
+            h == "telegram.me" ||
+            h.endsWith(".t.me") ||
+            h == "telesco.pe" ||
+            h.endsWith(".telesco.pe") ||
+            h == "cdn-telegram.org" ||
+            h.endsWith(".cdn-telegram.org") ||
+            h == "telegram-cdn.org" ||
+            h.endsWith(".telegram-cdn.org")
+    }
+
+    fun isTelegramPageUrl(rawUrl: String?): Boolean {
+        val clean = rawUrl?.trim().orEmpty()
+        if (clean.isBlank()) return false
+        val host = runCatching { Uri.parse(clean).host }.getOrNull()
+        return isTelegramHost(host)
+    }
+
+    fun isTelegramSchemeUrl(rawUrl: String?): Boolean =
+        rawUrl?.trim()?.startsWith("$SCHEME://", ignoreCase = true) == true
+
+    /**
+     * Hook ligero idempotente inyectado en onPageStarted / doUpdateVisitedHistory / onPageFinished
+     * cuando el navegador visita Telegram Web para capturar:
+     * 1) URLs virtuales de Service Worker (/stream/ de Web K y /progressive/ de Web A)
+     * 2) Blobs de vídeo/media antes incluso de que se revoque el objectURL
+     * 3) Pistas de vídeo/audio pasadas a MediaSource + SourceBuffer.appendBuffer
+     */
+    val TELEGRAM_EARLY_HOOK_JS: String = """
+        (function() {
+            try {
+                if (window.__kuroTgHookInstalled) return 'ok';
+                window.__kuroTgHookInstalled = true;
+
+                var MAX_STREAMS = 45;
+                var MAX_BLOBS = 18;
+                var MAX_MSE = 8;
+                var MAX_MSE_TOTAL_BYTES = 220 * 1024 * 1024;
+
+                var state = window.__kuroTgHooks = {
+                    streams: [],
+                    blobMap: Object.create(null),
+                    blobOrder: [],
+                    msList: [],
+                    msByUrl: Object.create(null),
+                    msWeak: (typeof WeakMap !== 'undefined') ? new WeakMap() : null,
+                    sbWeak: (typeof WeakMap !== 'undefined') ? new WeakMap() : null,
+                    totalMseBytes: 0,
+                    evictMseIfNeeded: function(incomingBytes) {
+                        while (state.msList.length > 0 && (state.msList.length > MAX_MSE || (state.totalMseBytes + incomingBytes) > MAX_MSE_TOTAL_BYTES)) {
+                            var victim = null;
+                            for (var i = 0; i < state.msList.length; i++) {
+                                if (!state.msList[i].activeTransfer) {
+                                    victim = i;
+                                    break;
+                                }
+                            }
+                            if (victim === null) break;
+                            var rem = state.msList.splice(victim, 1)[0];
+                            state.totalMseBytes = Math.max(0, state.totalMseBytes - (rem.bytes || 0));
+                            rem.vChunks = [];
+                            rem.aChunks = [];
+                            if (rem.url && state.msByUrl[rem.url] === rem) {
+                                delete state.msByUrl[rem.url];
+                            }
+                        }
+                    },
+                    recordStreamUrl: function(rawUrl) {
+                        try {
+                            if (!rawUrl || typeof rawUrl !== 'string') return;
+                            var abs = rawUrl;
+                            try { abs = new URL(rawUrl, location.href).href; } catch (_) {}
+                            if (abs.indexOf('/stream/') === -1 && abs.indexOf('/progressive/') === -1) return;
+                            if (state.streams.indexOf(abs) !== -1) return;
+                            state.streams.push(abs);
+                            if (state.streams.length > MAX_STREAMS) state.streams.shift();
+                        } catch (_) {}
+                    }
+                };
+
+                if (typeof window.fetch === 'function') {
+                    var origFetch = window.fetch;
+                    window.fetch = function(input, init) {
+                        try {
+                            var u = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+                            state.recordStreamUrl(u);
+                        } catch (_) {}
+                        return origFetch.apply(this, arguments);
+                    };
+                }
+
+                if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+                    var origOpen = XMLHttpRequest.prototype.open;
+                    XMLHttpRequest.prototype.open = function(method, url) {
+                        try { state.recordStreamUrl(url); } catch (_) {}
+                        return origOpen.apply(this, arguments);
+                    };
+                }
+
+                if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                    var origCreate = URL.createObjectURL;
+                    URL.createObjectURL = function(obj) {
+                        var outUrl = origCreate.apply(this, arguments);
+                        try {
+                            if (obj && typeof Blob !== 'undefined' && obj instanceof Blob) {
+                                var mime = (obj.type || '').toLowerCase();
+                                var size = obj.size || 0;
+                                if (mime.indexOf('video') === 0 || mime.indexOf('audio') === 0 || mime === 'application/octet-stream' || size >= 65536) {
+                                    state.blobMap[outUrl] = {
+                                        url: outUrl,
+                                        blob: obj,
+                                        mime: mime || 'video/mp4',
+                                        size: size,
+                                        ts: Date.now()
+                                    };
+                                    state.blobOrder.push(outUrl);
+                                    while (state.blobOrder.length > MAX_BLOBS) {
+                                        var oldKey = state.blobOrder.shift();
+                                        if (oldKey && oldKey !== outUrl) delete state.blobMap[oldKey];
+                                    }
+                                }
+                            } else if (obj && typeof MediaSource !== 'undefined' && obj instanceof MediaSource && state.msWeak) {
+                                var rec = state.msWeak.get(obj);
+                                if (!rec) {
+                                    rec = {
+                                        url: outUrl,
+                                        ms: obj,
+                                        vMime: '',
+                                        aMime: '',
+                                        vChunks: [],
+                                        aChunks: [],
+                                        vBytes: 0,
+                                        aBytes: 0,
+                                        bytes: 0,
+                                        lastAppendAt: Date.now(),
+                                        ended: false,
+                                        activeTransfer: false,
+                                        ts: Date.now()
+                                    };
+                                    state.msWeak.set(obj, rec);
+                                    state.msList.push(rec);
+                                    state.evictMseIfNeeded(0);
+                                } else {
+                                    rec.url = outUrl;
+                                }
+                                state.msByUrl[outUrl] = rec;
+                            }
+                        } catch (_) {}
+                        return outUrl;
+                    };
+                }
+
+                if (typeof MediaSource !== 'undefined' && MediaSource.prototype) {
+                    var origAddSb = MediaSource.prototype.addSourceBuffer;
+                    if (typeof origAddSb === 'function') {
+                        MediaSource.prototype.addSourceBuffer = function(mimeType) {
+                            var sb = origAddSb.apply(this, arguments);
+                            try {
+                                if (state.msWeak && state.sbWeak) {
+                                    var rec = state.msWeak.get(this);
+                                    if (!rec) {
+                                        rec = {
+                                            url: '',
+                                            ms: this,
+                                            vMime: '',
+                                            aMime: '',
+                                            vChunks: [],
+                                            aChunks: [],
+                                            vBytes: 0,
+                                            aBytes: 0,
+                                            bytes: 0,
+                                            lastAppendAt: Date.now(),
+                                            ended: false,
+                                            activeTransfer: false,
+                                            ts: Date.now()
+                                        };
+                                        state.msWeak.set(this, rec);
+                                        state.msList.push(rec);
+                                        state.evictMseIfNeeded(0);
+                                    }
+                                    var m = String(mimeType || '').toLowerCase();
+                                    var kind = (m.indexOf('audio') !== -1 && m.indexOf('video') === -1) ? 'audio' : 'video';
+                                    if (kind === 'audio' && !rec.aMime) rec.aMime = String(mimeType || 'audio/mp4');
+                                    if (kind === 'video' && !rec.vMime) rec.vMime = String(mimeType || 'video/mp4');
+                                    state.sbWeak.set(sb, { rec: rec, kind: kind });
+                                }
+                            } catch (_) {}
+                            return sb;
+                        };
+                    }
+
+                    var origEndOfStream = MediaSource.prototype.endOfStream;
+                    if (typeof origEndOfStream === 'function') {
+                        MediaSource.prototype.endOfStream = function() {
+                            try {
+                                if (state.msWeak) {
+                                    var rec = state.msWeak.get(this);
+                                    if (rec) rec.ended = true;
+                                }
+                            } catch (_) {}
+                            return origEndOfStream.apply(this, arguments);
+                        };
+                    }
+                }
+
+                if (typeof SourceBuffer !== 'undefined' && SourceBuffer.prototype && SourceBuffer.prototype.appendBuffer) {
+                    var origAppend = SourceBuffer.prototype.appendBuffer;
+                    SourceBuffer.prototype.appendBuffer = function(data) {
+                        try {
+                            if (state.sbWeak && data) {
+                                var meta = state.sbWeak.get(this);
+                                if (meta && meta.rec) {
+                                    var rec = meta.rec;
+                                    var copy = null;
+                                    if (data instanceof ArrayBuffer) {
+                                        copy = new Uint8Array(data.slice(0));
+                                    } else if (ArrayBuffer.isView(data)) {
+                                        copy = new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+                                    }
+                                    if (copy && copy.byteLength > 0) {
+                                        state.evictMseIfNeeded(copy.byteLength);
+                                        if (meta.kind === 'audio') {
+                                            rec.aChunks.push(copy);
+                                            rec.aBytes += copy.byteLength;
+                                        } else {
+                                            rec.vChunks.push(copy);
+                                            rec.vBytes += copy.byteLength;
+                                        }
+                                        rec.bytes += copy.byteLength;
+                                        state.totalMseBytes += copy.byteLength;
+                                        rec.lastAppendAt = Date.now();
+                                    }
+                                }
+                            }
+                        } catch (_) {}
+                        return origAppend.apply(this, arguments);
+                    };
+                }
+            } catch (_) {}
+            return 'ok';
+        })();
+    """.trimIndent()
+
+    /**
+     * Escáner profundo para Telegram Web K, Web A y páginas t.me/.
+     * Detecta:
+     * 1) Elementos `<video>` montados (incluyendo el visor abierto o burbujas reproduciéndose)
+     * 2) Flujos `/stream/` y `/progressive/` capturados por el hook
+     * 3) Blobs y streams MediaSource (MSE) activos en memoria
+     * 4) Mensajes de vídeo aún sin reproducir en chats/grupos privados (para activación directa al descargar)
+     */
+    val TELEGRAM_SCANNER_JS: String = """
+        (function() {
+            var results = [];
+            var seenKeys = Object.create(null);
+            var seenMids = Object.create(null);
+
+            function absUrl(u) {
+                try {
+                    if (!u) return '';
+                    return new URL(u, location.href).href;
+                } catch (_) {
+                    return String(u || '');
+                }
+            }
+
+            function cleanText(t) {
+                return String(t || '').replace(/\s+/g, ' ').trim();
+            }
+
+            function formatDur(sec) {
+                var s = Math.floor(Number(sec) || 0);
+                if (s <= 0) return '';
+                var h = Math.floor(s / 3600);
+                var m = Math.floor((s % 3600) / 60);
+                var r = s % 60;
+                if (h > 0) return h + ':' + (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r;
+                return (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r;
+            }
+
+            function parseSizeText(txt) {
+                var m = String(txt || '').match(/(\d+(?:[.,]\d+)?)\s*(KB|MB|GB|KiB|MiB|GiB|B)\b/i);
+                if (!m) return -1;
+                var val = parseFloat(m[1].replace(',', '.'));
+                if (!isFinite(val) || val <= 0) return -1;
+                var unit = m[2].toUpperCase();
+                if (unit === 'B') return Math.round(val);
+                if (unit === 'KB' || unit === 'KIB') return Math.round(val * 1024);
+                if (unit === 'MB' || unit === 'MIB') return Math.round(val * 1024 * 1024);
+                if (unit === 'GB' || unit === 'GIB') return Math.round(val * 1024 * 1024 * 1024);
+                return -1;
+            }
+
+            function parseStreamJsonMeta(url) {
+                try {
+                    var idx = url.indexOf('/stream/');
+                    if (idx === -1) return null;
+                    var raw = url.slice(idx + 8).split('?')[0].split('#')[0];
+                    if (!raw) return null;
+                    var decoded = decodeURIComponent(raw);
+                    if (decoded.charAt(0) !== '{') return null;
+                    return JSON.parse(decoded);
+                } catch (_) {
+                    return null;
+                }
+            }
+
+            function parseProgressiveMeta(url) {
+                try {
+                    var u = new URL(url, location.href);
+                    return {
+                        fileSize: parseInt(u.searchParams.get('fileSize') || '0', 10) || -1,
+                        mimeType: u.searchParams.get('mimeType') || '',
+                        fileName: u.searchParams.get('fileName') || ''
+                    };
+                } catch (_) {
+                    return null;
+                }
+            }
+
+            function extractMessageMeta(el) {
+                var container = el && el.closest ? el.closest('[data-mid], [data-message-id], .bubble, .Message, .tgme_widget_message, .media-viewer-whole, #MediaViewer, .MediaViewer') : null;
+                var mid = '';
+                var caption = '';
+                var sender = '';
+                var durBadge = '';
+                var sizeBytes = -1;
+                var fileName = '';
+                var posterHttp = '';
+                if (container) {
+                    mid = container.getAttribute('data-mid') || container.getAttribute('data-message-id') || '';
+                    if (!mid && container.id && container.id.indexOf('message') === 0) {
+                        mid = container.id.replace(/^message-?/, '');
+                    }
+                    var capEl = container.querySelector('.translatable-message, .text-content, .tgme_widget_message_text, .media-viewer-caption, .caption');
+                    if (capEl) caption = cleanText(capEl.innerText || capEl.textContent);
+                    var fnEl = container.querySelector('.document-name, .file-title, .audio-title');
+                    if (fnEl) fileName = cleanText(fnEl.innerText || fnEl.textContent);
+                    var peerEl = container.querySelector('.peer-title, .message-title, .tgme_widget_message_author_name, .media-viewer-name');
+                    if (peerEl) sender = cleanText(peerEl.innerText || peerEl.textContent);
+                    var timeEl = container.querySelector('.video-time, .video-duration, .tgme_widget_message_video_duration, .duration');
+                    if (timeEl) durBadge = cleanText(timeEl.innerText || timeEl.textContent);
+                    var sizeEl = container.querySelector('.document-size, .file-subtitle, .video-size');
+                    if (sizeEl) sizeBytes = parseSizeText(sizeEl.innerText || sizeEl.textContent);
+                    if (sizeBytes <= 0 && durBadge) sizeBytes = parseSizeText(durBadge);
+                    var imgEl = container.querySelector('img.media-photo, img.thumbnail, img');
+                    if (imgEl && imgEl.src && imgEl.src.indexOf('http') === 0) {
+                        posterHttp = imgEl.src;
+                    }
+                }
+                return {
+                    container: container,
+                    mid: mid,
+                    caption: caption,
+                    sender: sender,
+                    durBadge: durBadge,
+                    sizeBytes: sizeBytes,
+                    fileName: fileName,
+                    posterHttp: posterHttp
+                };
+            }
+
+            var hooks = window.__kuroTgHooks || {};
+            var blobMap = hooks.blobMap || {};
+            var msByUrl = hooks.msByUrl || {};
+
+            function pushVideo(item) {
+                var key = item.kind + '|' + (item.url || '') + '|' + (item.mid || '');
+                if (seenKeys[key]) return;
+                seenKeys[key] = true;
+                if (item.mid) seenMids[item.mid] = true;
+                results.push(item);
+            }
+
+            // 1. Scan mounted <video> tags (priority to MediaViewer)
+            var allVideos = [];
+            var collectVideos = function(root) {
+                try {
+                    var list = root.querySelectorAll('video');
+                    for (var i = 0; i < list.length; i++) allVideos.push(list[i]);
+                    var allEls = root.querySelectorAll('*');
+                    for (var j = 0; j < allEls.length; j++) {
+                        if (allEls[j].shadowRoot) collectVideos(allEls[j].shadowRoot);
+                    }
+                } catch (_) {}
+            };
+            collectVideos(document);
+
+            allVideos.sort(function(a, b) {
+                var aViewer = a.closest && a.closest('.media-viewer-whole, #MediaViewer, .MediaViewer') ? 1 : 0;
+                var bViewer = b.closest && b.closest('.media-viewer-whole, #MediaViewer, .MediaViewer') ? 1 : 0;
+                return bViewer - aViewer;
+            });
+
+            for (var vIdx = 0; vIdx < allVideos.length; vIdx++) {
+                var v = allVideos[vIdx];
+                var src = v.currentSrc || v.src || '';
+                if (!src) {
+                    var sNode = v.querySelector('source[src]');
+                    if (sNode) src = sNode.getAttribute('src') || '';
+                }
+                if (!src) continue;
+                var abs = absUrl(src);
+                var meta = extractMessageMeta(v);
+                var w = Number(v.videoWidth) || 0;
+                var h = Number(v.videoHeight) || 0;
+                var dur = isFinite(v.duration) && v.duration > 0 ? formatDur(v.duration) : meta.durBadge;
+                var poster = (v.poster && v.poster.indexOf('http') === 0) ? v.poster : meta.posterHttp;
+
+                var sMeta = parseStreamJsonMeta(abs);
+                var pMeta = (abs.indexOf('/progressive/') !== -1) ? parseProgressiveMeta(abs) : null;
+                var size = meta.sizeBytes;
+                var mime = 'video/mp4';
+                var title = meta.fileName || meta.caption || '';
+
+                if (sMeta) {
+                    if (sMeta.size && Number(sMeta.size) > 0) size = Number(sMeta.size);
+                    if (sMeta.mimeType) mime = String(sMeta.mimeType);
+                    if (!title && sMeta.fileName) title = String(sMeta.fileName);
+                    if (!w && sMeta.w) w = Number(sMeta.w) || 0;
+                    if (!h && sMeta.h) h = Number(sMeta.h) || 0;
+                    if (!dur && sMeta.duration) dur = formatDur(sMeta.duration);
+                } else if (pMeta) {
+                    if (pMeta.fileSize > 0) size = pMeta.fileSize;
+                    if (pMeta.mimeType) mime = pMeta.mimeType;
+                    if (!title && pMeta.fileName) title = pMeta.fileName;
+                }
+
+                var kind = 'http';
+                if (abs.indexOf('/stream/') !== -1 || abs.indexOf('/progressive/') !== -1) {
+                    kind = 'stream';
+                } else if (abs.indexOf('blob:') === 0) {
+                    if (blobMap[abs]) {
+                        kind = 'blob';
+                        size = blobMap[abs].size || size;
+                        mime = blobMap[abs].mime || mime;
+                    } else if (msByUrl[abs]) {
+                        kind = 'mse';
+                        size = msByUrl[abs].bytes || size;
+                        mime = msByUrl[abs].vMime || mime;
+                    } else {
+                        // Even if blob was created prior to hook, allow activate via mid if available
+                        kind = meta.mid ? 'activate' : 'blob';
+                    }
+                }
+
+                if (!title) {
+                    title = meta.sender ? ('Telegram · ' + meta.sender) : cleanText(document.title || 'Vídeo de Telegram');
+                }
+                if (kind === 'blob' && blobMap[abs] && blobMap[abs].mime.indexOf('audio/') === 0 && w === 0 && h === 0) {
+                    continue;
+                }
+
+                pushVideo({
+                    kind: kind,
+                    url: abs,
+                    mid: meta.mid,
+                    title: title.slice(0, 100),
+                    duration: dur,
+                    width: w,
+                    height: h,
+                    sizeBytes: size,
+                    mimeType: mime,
+                    poster: poster
+                });
+            }
+
+            // 2. Captured /stream/ or /progressive/ URLs from hook
+            if (Array.isArray(hooks.streams)) {
+                for (var si = hooks.streams.length - 1; si >= 0; si--) {
+                    var su = hooks.streams[si];
+                    var sm = parseStreamJsonMeta(su);
+                    var pm = (su.indexOf('/progressive/') !== -1) ? parseProgressiveMeta(su) : null;
+                    var sSize = -1;
+                    var sMime = 'video/mp4';
+                    var sTitle = '';
+                    var sDur = '';
+                    var sw = 0, sh = 0;
+                    if (sm) {
+                        if (sm.mimeType && String(sm.mimeType).indexOf('audio') === 0) continue;
+                        if (sm.size) sSize = Number(sm.size) || -1;
+                        if (sm.mimeType) sMime = String(sm.mimeType);
+                        if (sm.fileName) sTitle = String(sm.fileName);
+                        if (sm.w) sw = Number(sm.w) || 0;
+                        if (sm.h) sh = Number(sm.h) || 0;
+                        if (sm.duration) sDur = formatDur(sm.duration);
+                    } else if (pm) {
+                        if (pm.mimeType && pm.mimeType.indexOf('audio') === 0) continue;
+                        sSize = pm.fileSize;
+                        sMime = pm.mimeType || 'video/mp4';
+                        sTitle = pm.fileName || '';
+                    }
+                    pushVideo({
+                        kind: 'stream',
+                        url: su,
+                        mid: '',
+                        title: (sTitle || 'Vídeo de Telegram').slice(0, 100),
+                        duration: sDur,
+                        width: sw,
+                        height: sh,
+                        sizeBytes: sSize,
+                        mimeType: sMime,
+                        poster: ''
+                    });
+                }
+            }
+
+            // 3. Recorded MSE streams in memory not matched above
+            if (Array.isArray(hooks.msList)) {
+                for (var mi = hooks.msList.length - 1; mi >= 0; mi--) {
+                    var mRec = hooks.msList[mi];
+                    if (!mRec || !mRec.url || (mRec.vBytes || 0) <= 0) continue;
+                    pushVideo({
+                        kind: 'mse',
+                        url: mRec.url,
+                        mid: '',
+                        title: cleanText(document.title || 'Vídeo de Telegram (MSE)').slice(0, 100),
+                        duration: '',
+                        width: 0,
+                        height: 0,
+                        sizeBytes: mRec.bytes || -1,
+                        mimeType: mRec.vMime || 'video/mp4',
+                        poster: ''
+                    });
+                }
+            }
+
+            // 4. Unplayed video bubbles visible/mounted in active private/public chat DOM
+            var bubbleCandidates = document.querySelectorAll(
+                '[data-mid] .media-video, [data-mid] .video-time, [data-mid] .btn-icon.video-play, ' +
+                '.Message[data-message-id] .VideoPlayer, .Message[data-message-id] .video-duration, ' +
+                '.Message[data-message-id] .icon-play, ' +
+                '[data-mid] .document-container, .Message[data-message-id] .Document, ' +
+                '.tgme_widget_message_video_player'
+            );
+            var bubbleIndex = 0;
+            for (var bi = 0; bi < bubbleCandidates.length; bi++) {
+                var node = bubbleCandidates[bi];
+                var msg = node.closest('[data-mid], [data-message-id], .tgme_widget_message');
+                if (!msg) continue;
+                var msgMid = msg.getAttribute('data-mid') || msg.getAttribute('data-message-id') || '';
+                if (!msgMid && msg.getAttribute('data-post')) {
+                    msgMid = 'post:' + msg.getAttribute('data-post');
+                }
+                if (msgMid && seenMids[msgMid]) continue;
+
+                // Filter document nodes to ensure they are actually video files
+                if (node.classList && (node.classList.contains('document-container') || node.classList.contains('Document'))) {
+                    var docText = cleanText(node.innerText || node.textContent).toLowerCase();
+                    if (!/\.(mp4|mkv|webm|mov|m4v|avi)\b/.test(docText)) continue;
+                }
+
+                // Check for direct data-video on t.me widget
+                var dataVid = node.getAttribute ? (node.getAttribute('data-video') || '') : '';
+                var bMeta = extractMessageMeta(node);
+                var bTitle = bMeta.fileName || bMeta.caption || '';
+                if (!bTitle) {
+                    bTitle = bMeta.sender
+                        ? ('Vídeo de ' + bMeta.sender + (bMeta.durBadge ? ' (' + bMeta.durBadge + ')' : ''))
+                        : ('Vídeo de Telegram #' + (results.length + 1));
+                }
+
+                if (dataVid && dataVid.indexOf('http') === 0) {
+                    pushVideo({
+                        kind: 'http',
+                        url: dataVid,
+                        mid: msgMid,
+                        title: bTitle.slice(0, 100),
+                        duration: bMeta.durBadge,
+                        width: 0,
+                        height: 0,
+                        sizeBytes: bMeta.sizeBytes,
+                        mimeType: 'video/mp4',
+                        poster: bMeta.posterHttp
+                    });
+                    continue;
+                }
+
+                if (!msgMid) continue;
+                bubbleIndex++;
+                if (bubbleIndex > 18) break;
+
+                // Prefer items near or in viewport first by checking bounding box later, keep order natural
+                var rect = msg.getBoundingClientRect ? msg.getBoundingClientRect() : null;
+                var inView = rect ? (rect.bottom >= -400 && rect.top <= (window.innerHeight || 900) + 400) : false;
+
+                pushVideo({
+                    kind: 'activate',
+                    url: '',
+                    mid: msgMid,
+                    title: bTitle.slice(0, 100),
+                    duration: bMeta.durBadge,
+                    width: 0,
+                    height: 0,
+                    sizeBytes: bMeta.sizeBytes,
+                    mimeType: 'video/mp4',
+                    poster: bMeta.posterHttp,
+                    inView: inView ? 1 : 0,
+                    clientKind: (location.pathname.indexOf('/a') === 0) ? 'a' : ((location.pathname.indexOf('/k') === 0) ? 'k' : 'any')
+                });
+            }
+
+            // Sort: active streams & in-view chat bubbles first
+            results.sort(function(a, b) {
+                var score = function(x) {
+                    if (x.kind === 'stream' || x.kind === 'http') return 4;
+                    if (x.kind === 'blob' || x.kind === 'mse') return 3;
+                    return x.inView ? 2 : 1;
+                };
+                return score(b) - score(a);
+            });
+
+            return JSON.stringify({ videos: results.slice(0, 24) });
+        })();
+    """.trimIndent()
+
+    /**
+     * Ejecuta hooks + escáner dentro del WebView en la pestaña actual y devuelve los vídeos detectados.
+     */
+    suspend fun scanLiveWebView(
+        webView: WebView,
+        pageUrl: String,
+        pageTitle: String,
+        cookies: String,
+        userAgent: String
+    ): List<DetectedWebVideoItem> = withContext(Dispatchers.Main) {
+        val deferred = CompletableDeferred<String>()
+        runCatching {
+            webView.evaluateJavascript(TELEGRAM_EARLY_HOOK_JS) {
+                webView.evaluateJavascript(TELEGRAM_SCANNER_JS) { raw ->
+                    deferred.complete(raw ?: "{}")
+                }
+            }
+        }.onFailure {
+            if (!deferred.isCompleted) deferred.complete("{}")
+        }
+        val rawResult = deferred.await()
+        withContext(Dispatchers.Default) {
+            parseScannedTelegramJson(
+                rawEvalResult = rawResult,
+                pageUrl = pageUrl,
+                pageTitle = pageTitle,
+                cookies = cookies,
+                userAgent = userAgent
+            )
+        }
+    }
+
+    internal fun parseScannedTelegramJson(
+        rawEvalResult: String?,
+        pageUrl: String,
+        pageTitle: String,
+        cookies: String,
+        userAgent: String
+    ): List<DetectedWebVideoItem> {
+        val jsonStr = decodeEvaluateJavascriptString(rawEvalResult) ?: return emptyList()
+        val root = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return emptyList()
+        val arr = root.optJSONArray("videos") ?: return emptyList()
+        val items = mutableListOf<DetectedWebVideoItem>()
+
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val kind = obj.optString("kind", "").trim().lowercase(Locale.ROOT)
+            val rawUrl = obj.optString("url", "").trim()
+            val mid = obj.optString("mid", "").trim()
+            val title = obj.optString("title", "").trim().ifBlank {
+                pageTitle.ifBlank { "Vídeo de Telegram" }
+            }
+            val duration = obj.optString("duration", "").trim()
+            val width = obj.optInt("width", 0)
+            val height = obj.optInt("height", 0)
+            val sizeBytes = obj.optLong("sizeBytes", -1L)
+            val mimeType = obj.optString("mimeType", "video/mp4").trim().ifBlank { "video/mp4" }
+            val poster = obj.optString("poster", "").trim()
+            val clientKind = obj.optString("clientKind", "any").trim()
+
+            val resText = if (width > 0 && height > 0) "${width}x${height}" else ""
+            val qualityShort = when {
+                height > 0 -> "${height}p"
+                kind == "stream" -> "Stream Telegram"
+                kind == "mse" -> "MSE Telegram"
+                kind == "blob" -> "Blob Telegram"
+                kind == "activate" -> "Chat Telegram"
+                else -> "MP4"
+            }
+
+            val ext = WebPageVideoScanner.inferExtAndMime(rawUrl.ifBlank { title }, mimeType).first
+            val downloadUrl = when (kind) {
+                "http" -> rawUrl
+                "stream" -> buildKuroTgUri(
+                    hostMode = "stream",
+                    params = mapOf(
+                        "src" to rawUrl,
+                        "size" to sizeBytes.toString(),
+                        "mime" to mimeType
+                    )
+                )
+                "blob" -> buildKuroTgUri(
+                    hostMode = "blob",
+                    params = mapOf(
+                        "blobUrl" to rawUrl,
+                        "size" to sizeBytes.toString(),
+                        "mime" to mimeType
+                    )
+                )
+                "mse" -> buildKuroTgUri(
+                    hostMode = "mse",
+                    params = mapOf(
+                        "blobUrl" to rawUrl,
+                        "size" to sizeBytes.toString(),
+                        "mime" to mimeType
+                    )
+                )
+                "activate" -> buildKuroTgUri(
+                    hostMode = "activate",
+                    params = mapOf(
+                        "mid" to mid,
+                        "kind" to clientKind,
+                        "idx" to i.toString(),
+                        "size" to sizeBytes.toString(),
+                        "mime" to mimeType
+                    )
+                )
+                else -> ""
+            }
+            if (downloadUrl.isBlank()) continue
+
+            val modeLabel = when (kind) {
+                "stream" -> "Telegram Privado · ${ext.uppercase(Locale.ROOT)}"
+                "mse" -> "Telegram MSE · MP4"
+                "blob" -> "Telegram Buffer · ${ext.uppercase(Locale.ROOT)}"
+                "activate" -> "Extraer vídeo del chat · ${ext.uppercase(Locale.ROOT)}"
+                else -> if (height > 0) "${height}p · ${ext.uppercase(Locale.ROOT)}" else "Original · ${ext.uppercase(Locale.ROOT)}"
+            }
+
+            items.add(
+                DetectedWebVideoItem(
+                    id = "tg_vid_${i}_${mid.ifBlank { i.toString() }}",
+                    title = title,
+                    sourcePageUrl = pageUrl,
+                    thumbnailUrl = poster,
+                    durationText = duration,
+                    options = listOf(
+                        VideoQualityOption(
+                            id = "tg_opt_$i",
+                            label = if (resText.isNotBlank()) "$resText · $modeLabel" else modeLabel,
+                            qualityLabel = qualityShort,
+                            resolutionText = resText,
+                            ext = ext,
+                            mimeType = mimeType,
+                            downloadUrl = downloadUrl,
+                            referer = pageUrl,
+                            userAgent = userAgent,
+                            cookies = cookies,
+                            fileSizeBytes = sizeBytes
+                        )
+                    )
+                )
+            )
+        }
+        return items
+    }
+
+    private fun buildKuroTgUri(hostMode: String, params: Map<String, String>): String {
+        val sb = StringBuilder("$SCHEME://$hostMode")
+        var sep = '?'
+        for ((k, v) in params) {
+            if (v.isBlank()) continue
+            sb.append(sep)
+            sb.append(URLEncoder.encode(k, "UTF-8"))
+            sb.append('=')
+            sb.append(URLEncoder.encode(v, "UTF-8"))
+            sep = '&'
+        }
+        return sb.toString()
+    }
+
+    private fun decodeEvaluateJavascriptString(raw: String?): String? {
+        if (raw.isNullOrBlank() || raw == "null") return null
+        val trimmed = raw.trim()
+        return runCatching {
+            if (trimmed.startsWith("\"")) {
+                JSONTokener(trimmed).nextValue() as? String
+            } else {
+                trimmed
+            }
+        }.getOrNull()
+    }
+
+    // -------------------------------------------------------------------------
+    // Live In-WebView Transfer & Muxing Engine
+    // -------------------------------------------------------------------------
+
+    data class TransferProgress(
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+        val speedBytesPerSec: Long,
+        val statusText: String
+    )
+
+    private data class ActiveTransfer(
+        val transferId: String,
+        val videoFile: File,
+        val audioFile: File,
+        val writeLock: Any = Any(),
+        var videoOut: BufferedOutputStream? = null,
+        var audioOut: BufferedOutputStream? = null,
+        val videoBytes: AtomicLong = AtomicLong(0L),
+        val audioBytes: AtomicLong = AtomicLong(0L),
+        val totalBytes: AtomicLong = AtomicLong(-1L),
+        val lastActivityMs: AtomicLong = AtomicLong(System.currentTimeMillis()),
+        var currentStatus: String = "Conectando con Telegram Web…",
+        var videoMime: String = "video/mp4",
+        var audioMime: String = "",
+        val finished: AtomicBoolean = AtomicBoolean(false),
+        val deferred: CompletableDeferred<Unit> = CompletableDeferred(),
+        val isCancelled: () -> Boolean,
+        val onProgress: (TransferProgress) -> Unit,
+        var lastSpeedSampleMs: Long = System.currentTimeMillis(),
+        var lastSpeedSampleBytes: Long = 0L,
+        var smoothedSpeedBps: Long = 0L,
+        var lastEmitMs: Long = 0L
+    ) {
+        fun closeStreamsQuietly() {
+            synchronized(writeLock) {
+                runCatching { videoOut?.flush() }
+                runCatching { videoOut?.close() }
+                videoOut = null
+                runCatching { audioOut?.flush() }
+                runCatching { audioOut?.close() }
+                audioOut = null
+            }
+        }
+    }
+
+    private val activeTransfers = ConcurrentHashMap<String, ActiveTransfer>()
+
+    class KuroTelegramJavascriptBridge {
+        @JavascriptInterface
+        fun onMeta(transferId: String, totalBytes: Long, videoMime: String, audioMime: String) {
+            val t = activeTransfers[transferId] ?: return
+            t.lastActivityMs.set(System.currentTimeMillis())
+            if (totalBytes > 0L) {
+                t.totalBytes.set(totalBytes)
+            }
+            if (videoMime.isNotBlank()) t.videoMime = videoMime
+            if (audioMime.isNotBlank()) t.audioMime = audioMime
+        }
+
+        @JavascriptInterface
+        fun onStatus(transferId: String, statusText: String) {
+            val t = activeTransfers[transferId] ?: return
+            t.lastActivityMs.set(System.currentTimeMillis())
+            if (statusText.isNotBlank()) {
+                t.currentStatus = statusText
+                val done = t.videoBytes.get() + t.audioBytes.get()
+                t.onProgress(
+                    TransferProgress(
+                        downloadedBytes = done,
+                        totalBytes = t.totalBytes.get(),
+                        speedBytesPerSec = t.smoothedSpeedBps,
+                        statusText = statusText
+                    )
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun onChunk(transferId: String, kind: String, base64Data: String, totalHintBytes: Long) {
+            val t = activeTransfers[transferId] ?: return
+            if (t.finished.get() || t.isCancelled()) return
+            t.lastActivityMs.set(System.currentTimeMillis())
+            if (totalHintBytes > 0L) {
+                t.totalBytes.set(totalHintBytes)
+            }
+            val decoded = runCatching { Base64.decode(base64Data, Base64.DEFAULT) }.getOrNull() ?: return
+            if (decoded.isEmpty()) return
+
+            var doneNow = 0L
+            synchronized(t.writeLock) {
+                if (t.finished.get() || t.isCancelled()) return
+                if (kind == "audio") {
+                    if (t.audioOut == null) {
+                        t.audioFile.parentFile?.mkdirs()
+                        t.audioOut = BufferedOutputStream(FileOutputStream(t.audioFile, false), 65_536)
+                    }
+                    t.audioOut?.write(decoded)
+                    t.audioBytes.addAndGet(decoded.size.toLong())
+                } else {
+                    if (t.videoOut == null) {
+                        t.videoFile.parentFile?.mkdirs()
+                        t.videoOut = BufferedOutputStream(FileOutputStream(t.videoFile, false), 65_536)
+                    }
+                    t.videoOut?.write(decoded)
+                    t.videoBytes.addAndGet(decoded.size.toLong())
+                }
+                doneNow = t.videoBytes.get() + t.audioBytes.get()
+            }
+
+            val now = System.currentTimeMillis()
+            val dt = now - t.lastSpeedSampleMs
+            if (dt >= 400L) {
+                val deltaBytes = (doneNow - t.lastSpeedSampleBytes).coerceAtLeast(0L)
+                val instSpeed = (deltaBytes * 1000L) / dt.coerceAtLeast(1L)
+                t.smoothedSpeedBps = if (t.smoothedSpeedBps <= 0L) instSpeed else (t.smoothedSpeedBps * 6 + instSpeed * 4) / 10
+                t.lastSpeedSampleMs = now
+                t.lastSpeedSampleBytes = doneNow
+            }
+            if (now - t.lastEmitMs >= 150L || (t.totalBytes.get() in 1L..doneNow)) {
+                t.lastEmitMs = now
+                t.onProgress(
+                    TransferProgress(
+                        downloadedBytes = doneNow,
+                        totalBytes = t.totalBytes.get(),
+                        speedBytesPerSec = t.smoothedSpeedBps,
+                        statusText = t.currentStatus
+                    )
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun onComplete(transferId: String) {
+            val t = activeTransfers[transferId] ?: return
+            if (!t.finished.compareAndSet(false, true)) return
+            t.closeStreamsQuietly()
+            if (!t.deferred.isCompleted) {
+                t.deferred.complete(Unit)
+            }
+        }
+
+        @JavascriptInterface
+        fun onError(transferId: String, message: String) {
+            val t = activeTransfers[transferId] ?: return
+            if (!t.finished.compareAndSet(false, true)) return
+            t.closeStreamsQuietly()
+            if (!t.deferred.isCompleted) {
+                t.deferred.completeExceptionally(
+                    IOException(message.ifBlank { "Error al transferir vídeo desde Telegram Web." })
+                )
+            }
+        }
+    }
+
+    fun createJavascriptBridge(): Any = KuroTelegramJavascriptBridge()
+
+    suspend fun downloadFromLiveWebView(
+        context: Context,
+        kuroTgUrl: String,
+        destFile: File,
+        isCancelled: () -> Boolean,
+        onProgress: (TransferProgress) -> Unit
+    ): FastDownloadResult = withContext(Dispatchers.IO) {
+        val wv = getLiveTelegramWebView()
+            ?: throw IOException("Abre la pestaña del Navegador Web en Telegram antes de descargar.")
+
+        val uri = Uri.parse(kuroTgUrl)
+        val mode = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        val srcParam = uri.getQueryParameter("src").orEmpty()
+        val blobParam = uri.getQueryParameter("blobUrl").orEmpty()
+        val midParam = uri.getQueryParameter("mid").orEmpty()
+        val clientKindParam = uri.getQueryParameter("kind").orEmpty().ifBlank { "any" }
+        val expectedSize = uri.getQueryParameter("size")?.toLongOrNull() ?: -1L
+        val mimeHint = uri.getQueryParameter("mime").orEmpty().ifBlank { "video/mp4" }
+
+        val transferId = "tg_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val stageVideoFile = File(destFile.parentFile, "${destFile.name}.tgv.tmp")
+        val stageAudioFile = File(destFile.parentFile, "${destFile.name}.tga.tmp")
+        runCatching { stageVideoFile.delete() }
+        runCatching { stageAudioFile.delete() }
+
+        val transfer = ActiveTransfer(
+            transferId = transferId,
+            videoFile = stageVideoFile,
+            audioFile = stageAudioFile,
+            totalBytes = AtomicLong(expectedSize),
+            videoMime = mimeHint,
+            isCancelled = isCancelled,
+            onProgress = onProgress
+        )
+        activeTransfers[transferId] = transfer
+
+        val watchdogJob = launch {
+            while (!transfer.deferred.isCompleted) {
+                delay(250L)
+                if (isCancelled()) {
+                    mainHandler.post {
+                        runCatching {
+                            wv.evaluateJavascript("window.__kuroTgAbort && window.__kuroTgAbort(${JSONObject.quote(transferId)});", null)
+                        }
+                    }
+                    if (!transfer.deferred.isCompleted) {
+                        transfer.deferred.completeExceptionally(CancellationException("Descarga cancelada"))
+                    }
+                    break
+                }
+                val idleMs = System.currentTimeMillis() - transfer.lastActivityMs.get()
+                if (idleMs > INACTIVITY_TIMEOUT_MS) {
+                    mainHandler.post {
+                        runCatching {
+                            wv.evaluateJavascript("window.__kuroTgAbort && window.__kuroTgAbort(${JSONObject.quote(transferId)});", null)
+                        }
+                    }
+                    if (!transfer.deferred.isCompleted) {
+                        transfer.deferred.completeExceptionally(
+                            IOException("Tiempo de espera agotado al recibir el vídeo desde Telegram Web. Prueba reproducirlo unos segundos.")
+                        )
+                    }
+                    break
+                }
+            }
+        }
+
+        try {
+            val js = buildTransferJs(
+                transferId = transferId,
+                mode = mode,
+                streamUrl = srcParam,
+                blobUrl = blobParam,
+                mid = midParam,
+                clientKind = clientKindParam
+            )
+            withContext(Dispatchers.Main) {
+                wv.evaluateJavascript(TELEGRAM_EARLY_HOOK_JS) {
+                    wv.evaluateJavascript(js, null)
+                }
+            }
+
+            transfer.deferred.await()
+            watchdogJob.cancel()
+            transfer.closeStreamsQuietly()
+
+            if (isCancelled()) throw CancellationException("Descarga cancelada")
+            if (!stageVideoFile.exists() || stageVideoFile.length() <= 0L) {
+                throw IOException("Telegram Web no devolvió datos de vídeo reproducibles. Toca el vídeo para iniciarlo e inténtalo de nuevo.")
+            }
+
+            val finalFile: File
+            val finalMime: String
+            if (stageAudioFile.exists() && stageAudioFile.length() > 1024L) {
+                onProgress(
+                    TransferProgress(
+                        downloadedBytes = stageVideoFile.length() + stageAudioFile.length(),
+                        totalBytes = stageVideoFile.length() + stageAudioFile.length(),
+                        speedBytesPerSec = 0L,
+                        statusText = "Combinando vídeo y audio de Telegram en MP4…"
+                    )
+                )
+                finalFile = DashMediaMuxer.muxVideoAndAudioToMp4(
+                    context = context,
+                    videoFile = stageVideoFile,
+                    audioFile = stageAudioFile,
+                    outputFile = destFile,
+                    isCancelled = isCancelled
+                )
+                finalMime = if (finalFile.extension.equals("webm", true)) "video/webm" else "video/mp4"
+            } else {
+                val detectedExt = detectContainerExtension(stageVideoFile, transfer.videoMime)
+                val targetOut = if (detectedExt != destFile.extension && detectedExt.isNotBlank()) {
+                    File(destFile.parentFile, "${destFile.nameWithoutExtension}.$detectedExt")
+                } else destFile
+                if (targetOut.exists()) targetOut.delete()
+                if (!stageVideoFile.renameTo(targetOut)) {
+                    stageVideoFile.copyTo(targetOut, overwrite = true)
+                    stageVideoFile.delete()
+                }
+                finalFile = targetOut
+                finalMime = when (finalFile.extension.lowercase(Locale.ROOT)) {
+                    "webm" -> "video/webm"
+                    "mkv" -> "video/x-matroska"
+                    "mov" -> "video/quicktime"
+                    else -> "video/mp4"
+                }
+            }
+
+            FastDownloadResult(
+                file = finalFile,
+                filename = finalFile.name,
+                mimeType = finalMime,
+                byteCount = finalFile.length(),
+                usedMultiStream = false,
+                peakSpeedBytesPerSec = transfer.smoothedSpeedBps
+            )
+        } finally {
+            watchdogJob.cancel()
+            transfer.closeStreamsQuietly()
+            activeTransfers.remove(transferId)
+            runCatching { stageVideoFile.delete() }
+            runCatching { stageAudioFile.delete() }
+        }
+    }
+
+    private fun detectContainerExtension(file: File, mimeHint: String): String {
+        val head = ByteArray(16)
+        val n = runCatching { file.inputStream().use { it.read(head) } }.getOrDefault(0)
+        if (n >= 4 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte()) {
+            return if (mimeHint.contains("matroska", true)) "mkv" else "webm"
+        }
+        if (n >= 12 && head[4] == 'f'.code.toByte() && head[5] == 't'.code.toByte() && head[6] == 'y'.code.toByte() && head[7] == 'p'.code.toByte()) {
+            val brand = String(head, 8, 4, Charsets.US_ASCII)
+            return if (brand.equals("qt  ", true)) "mov" else "mp4"
+        }
+        return when {
+            mimeHint.contains("webm", true) -> "webm"
+            mimeHint.contains("matroska", true) -> "mkv"
+            mimeHint.contains("quicktime", true) -> "mov"
+            else -> "mp4"
+        }
+    }
+
+    internal fun buildTransferJs(
+        transferId: String,
+        mode: String,
+        streamUrl: String,
+        blobUrl: String,
+        mid: String,
+        clientKind: String
+    ): String {
+        val cfgJson = JSONObject().apply {
+            put("transferId", transferId)
+            put("mode", mode)
+            put("streamUrl", streamUrl)
+            put("blobUrl", blobUrl)
+            put("mid", mid)
+            put("clientKind", clientKind)
+            put("chunkBytes", STREAM_CHUNK_BYTES)
+        }.toString()
+
+        return """
+            (function() {
+                var cfg = $cfgJson;
+                var bridge = window.$JS_BRIDGE_NAME;
+                if (!bridge) return;
+
+                window.__kuroTgAborted = window.__kuroTgAborted || Object.create(null);
+                window.__kuroTgControllers = window.__kuroTgControllers || Object.create(null);
+                window.__kuroTgAbort = function(id) {
+                    window.__kuroTgAborted[id] = true;
+                    try {
+                        var c = window.__kuroTgControllers[id];
+                        if (c && typeof c.abort === 'function') c.abort();
+                    } catch (_) {}
+                };
+
+                function isAborted() {
+                    return !!window.__kuroTgAborted[cfg.transferId];
+                }
+
+                function uint8ToBase64(u8) {
+                    var CHUNK = 0x8000;
+                    var parts = [];
+                    for (var i = 0; i < u8.length; i += CHUNK) {
+                        var sub = u8.subarray(i, i + CHUNK);
+                        parts.push(String.fromCharCode.apply(null, sub));
+                    }
+                    return btoa(parts.join(''));
+                }
+
+                function sendUint8InPieces(kind, u8, totalHint) {
+                    var piece = cfg.chunkBytes || 262144;
+                    for (var off = 0; off < u8.byteLength; off += piece) {
+                        if (isAborted()) return false;
+                        var end = Math.min(u8.byteLength, off + piece);
+                        var sub = u8.subarray(off, end);
+                        bridge.onChunk(cfg.transferId, kind, uint8ToBase64(sub), totalHint || -1);
+                    }
+                    return true;
+                }
+
+                function parseContentRangeTotal(headerVal) {
+                    if (!headerVal) return -1;
+                    var m = String(headerVal).match(/bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
+                    if (!m) return -1;
+                    return (m[3] && m[3] !== '*') ? (parseInt(m[3], 10) || -1) : -1;
+                }
+
+                function parseContentRangeEnd(headerVal) {
+                    if (!headerVal) return -1;
+                    var m = String(headerVal).match(/bytes\s+(\d+)-(\d+)\//i);
+                    if (!m) return -1;
+                    var e = parseInt(m[2], 10);
+                    return isFinite(e) ? e : -1;
+                }
+
+                function parseStreamTotalFromUrl(url) {
+                    try {
+                        var idx = url.indexOf('/stream/');
+                        if (idx !== -1) {
+                            var raw = decodeURIComponent(url.slice(idx + 8).split('?')[0]);
+                            var obj = JSON.parse(raw);
+                            if (obj && obj.size) return Number(obj.size) || -1;
+                        }
+                        var u = new URL(url, location.href);
+                        var fs = parseInt(u.searchParams.get('fileSize') || '0', 10);
+                        if (fs > 0) return fs;
+                    } catch (_) {}
+                    return -1;
+                }
+
+                async function streamHttpOrServiceWorker(url) {
+                    if (!url) throw new Error('URL de flujo vacía.');
+                    bridge.onStatus(cfg.transferId, 'Conectando con el flujo descifrado de Telegram…');
+                    try {
+                        if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+                            await Promise.race([
+                                navigator.serviceWorker.ready,
+                                new Promise(function(r) { setTimeout(r, 2500); })
+                            ]);
+                        }
+                    } catch (_) {}
+
+                    var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                    if (controller) window.__kuroTgControllers[cfg.transferId] = controller;
+                    var sig = controller ? controller.signal : undefined;
+
+                    var knownTotal = parseStreamTotalFromUrl(url);
+                    if (knownTotal > 0) bridge.onMeta(cfg.transferId, knownTotal, 'video/mp4', '');
+
+                    var RANGE_STEP = 524288;
+                    var firstResp = null;
+                    try {
+                        firstResp = await fetch(url, {
+                            credentials: 'include',
+                            headers: { 'Range': 'bytes=0-' + (RANGE_STEP - 1) },
+                            signal: sig
+                        });
+                    } catch (e) {
+                        if (isAborted()) return;
+                        firstResp = await fetch(url, { credentials: 'include', signal: sig });
+                    }
+
+                    if (!firstResp || (!firstResp.ok && firstResp.status !== 206)) {
+                        if (firstResp && firstResp.status === 416) {
+                            firstResp = await fetch(url, { credentials: 'include', signal: sig });
+                        }
+                        if (!firstResp || (!firstResp.ok && firstResp.status !== 206)) {
+                            throw new Error('Telegram Web rechazó el stream (' + (firstResp ? firstResp.status : 'sin respuesta') + ').');
+                        }
+                    }
+
+                    var cType = (firstResp.headers && firstResp.headers.get('Content-Type')) || '';
+                    if (cType.toLowerCase().indexOf('text/html') !== -1) {
+                        throw new Error('El Service Worker de Telegram aún no está activo. Recarga Telegram Web o reproduce 1 segundo del vídeo.');
+                    }
+
+                    if (firstResp.status === 206) {
+                        var cr = firstResp.headers.get('Content-Range') || '';
+                        var crTotal = parseContentRangeTotal(cr);
+                        if (crTotal > 0) knownTotal = crTotal;
+                        if (knownTotal > 0) bridge.onMeta(cfg.transferId, knownTotal, cType || 'video/mp4', '');
+                        bridge.onStatus(cfg.transferId, 'Descargando vídeo desde grupo/canal de Telegram…');
+
+                        var firstBuf = new Uint8Array(await firstResp.arrayBuffer());
+                        if (firstBuf.byteLength === 0) throw new Error('Primer bloque de vídeo vacío.');
+                        if (!sendUint8InPieces('video', firstBuf, knownTotal)) return;
+
+                        var rangeEnd = parseContentRangeEnd(cr);
+                        var offset = (rangeEnd >= 0) ? (rangeEnd + 1) : firstBuf.byteLength;
+                        var emptyRetries = 0;
+
+                        while (knownTotal <= 0 || offset < knownTotal) {
+                            if (isAborted()) return;
+                            var reqEnd = (knownTotal > 0)
+                                ? Math.min(knownTotal - 1, offset + RANGE_STEP - 1)
+                                : (offset + RANGE_STEP - 1);
+                            if (reqEnd < offset) break;
+
+                            var r = await fetch(url, {
+                                credentials: 'include',
+                                headers: { 'Range': 'bytes=' + offset + '-' + reqEnd },
+                                signal: sig
+                            });
+                            if (r.status === 416) break;
+                            if (!r.ok && r.status !== 206) {
+                                throw new Error('Error de bloque en Telegram (' + r.status + ').');
+                            }
+                            var chunkArr = new Uint8Array(await r.arrayBuffer());
+                            if (chunkArr.byteLength === 0) {
+                                emptyRetries++;
+                                if (emptyRetries >= 2) break;
+                                continue;
+                            }
+                            emptyRetries = 0;
+                            var subCr = r.headers.get('Content-Range') || '';
+                            var subTotal = parseContentRangeTotal(subCr);
+                            if (subTotal > 0 && knownTotal <= 0) knownTotal = subTotal;
+                            if (!sendUint8InPieces('video', chunkArr, knownTotal)) return;
+                            var subEnd = parseContentRangeEnd(subCr);
+                            offset = (subEnd >= offset) ? (subEnd + 1) : (offset + chunkArr.byteLength);
+                            if (r.status === 200) break;
+                        }
+                        bridge.onComplete(cfg.transferId);
+                        return;
+                    }
+
+                    // HTTP 200 full stream via ReadableStream
+                    var cLen = parseInt((firstResp.headers && firstResp.headers.get('Content-Length')) || '0', 10);
+                    if (cLen > 0) knownTotal = cLen;
+                    if (knownTotal > 0) bridge.onMeta(cfg.transferId, knownTotal, cType || 'video/mp4', '');
+                    bridge.onStatus(cfg.transferId, 'Descargando flujo continuo de Telegram…');
+
+                    if (firstResp.body && typeof firstResp.body.getReader === 'function') {
+                        var reader = firstResp.body.getReader();
+                        var acc = [];
+                        var accLen = 0;
+                        var TARGET = cfg.chunkBytes || 262144;
+                        while (true) {
+                            if (isAborted()) {
+                                try { await reader.cancel(); } catch (_) {}
+                                return;
+                            }
+                            var step = await reader.read();
+                            if (step.done) break;
+                            if (step.value && step.value.byteLength > 0) {
+                                acc.push(step.value);
+                                accLen += step.value.byteLength;
+                                if (accLen >= TARGET) {
+                                    var merged = new Uint8Array(accLen);
+                                    var pos = 0;
+                                    for (var i = 0; i < acc.length; i++) {
+                                        merged.set(acc[i], pos);
+                                        pos += acc[i].byteLength;
+                                    }
+                                    acc = [];
+                                    accLen = 0;
+                                    if (!sendUint8InPieces('video', merged, knownTotal)) return;
+                                }
+                            }
+                        }
+                        if (accLen > 0 && !isAborted()) {
+                            var tail = new Uint8Array(accLen);
+                            var tPos = 0;
+                            for (var j = 0; j < acc.length; j++) {
+                                tail.set(acc[j], tPos);
+                                tPos += acc[j].byteLength;
+                            }
+                            sendUint8InPieces('video', tail, knownTotal);
+                        }
+                        bridge.onComplete(cfg.transferId);
+                    } else {
+                        var fullBuf = new Uint8Array(await firstResp.arrayBuffer());
+                        if (!sendUint8InPieces('video', fullBuf, fullBuf.byteLength)) return;
+                        bridge.onComplete(cfg.transferId);
+                    }
+                }
+
+                async function streamBlob(bUrl) {
+                    var hooks = window.__kuroTgHooks || {};
+                    var entry = hooks.blobMap ? hooks.blobMap[bUrl] : null;
+                    var blob = entry ? entry.blob : null;
+                    if (!blob) {
+                        var resp = await fetch(bUrl);
+                        blob = await resp.blob();
+                    }
+                    if (!blob || blob.size <= 0) throw new Error('El buffer Blob de Telegram está vacío.');
+                    bridge.onMeta(cfg.transferId, blob.size, blob.type || 'video/mp4', '');
+                    bridge.onStatus(cfg.transferId, 'Extrayendo vídeo desde memoria de Telegram…');
+                    var step = cfg.chunkBytes || 262144;
+                    for (var off = 0; off < blob.size; off += step) {
+                        if (isAborted()) return;
+                        var sliceBuf = new Uint8Array(await blob.slice(off, Math.min(blob.size, off + step)).arrayBuffer());
+                        if (!sendUint8InPieces('video', sliceBuf, blob.size)) return;
+                    }
+                    bridge.onComplete(cfg.transferId);
+                }
+
+                async function streamMse(bUrl, activeVideoEl) {
+                    var hooks = window.__kuroTgHooks || {};
+                    var rec = hooks.msByUrl ? hooks.msByUrl[bUrl] : null;
+                    if (!rec) throw new Error('No se encontró el búfer MediaSource en la sesión.');
+                    rec.activeTransfer = true;
+                    try {
+                        bridge.onMeta(cfg.transferId, rec.bytes || -1, rec.vMime || 'video/mp4', rec.aMime || '');
+                        bridge.onStatus(cfg.transferId, 'Capturando flujo MediaSource de Telegram…');
+
+                        var sentV = 0;
+                        var sentA = 0;
+                        var flushNew = function() {
+                            var expected = Math.max(rec.bytes || 0, rec.vBytes + rec.aBytes);
+                            while (sentV < rec.vChunks.length) {
+                                if (isAborted()) return false;
+                                var c = rec.vChunks[sentV++];
+                                if (!sendUint8InPieces('video', c, expected)) return false;
+                            }
+                            while (sentA < rec.aChunks.length) {
+                                if (isAborted()) return false;
+                                var ca = rec.aChunks[sentA++];
+                                if (!sendUint8InPieces('audio', ca, expected)) return false;
+                            }
+                            return true;
+                        };
+
+                        if (!flushNew()) return;
+
+                        var vEl = activeVideoEl;
+                        if (!vEl) {
+                            var vids = document.querySelectorAll('video');
+                            for (var i = 0; i < vids.length; i++) {
+                                if (vids[i].currentSrc === bUrl || vids[i].src === bUrl) {
+                                    vEl = vids[i];
+                                    break;
+                                }
+                            }
+                        }
+
+                        var startAt = Date.now();
+                        var lastSeekAt = 0;
+                        while (!rec.ended && (Date.now() - startAt) < 90000) {
+                            if (isAborted()) return;
+                            await new Promise(function(r) { setTimeout(r, 350); });
+                            if (!flushNew()) return;
+
+                            var idle = Date.now() - (rec.lastAppendAt || 0);
+                            var dur = (vEl && isFinite(vEl.duration) && vEl.duration > 0) ? vEl.duration : 0;
+                            var bufEnd = 0;
+                            if (vEl && vEl.buffered && vEl.buffered.length > 0) {
+                                bufEnd = vEl.buffered.end(vEl.buffered.length - 1);
+                            }
+                            if (dur > 0 && bufEnd >= (dur - 0.6) && idle > 1200) break;
+                            if (vEl && dur > 0 && bufEnd < (dur - 0.6) && idle > 1100 && (Date.now() - lastSeekAt) > 1300) {
+                                try {
+                                    vEl.muted = true;
+                                    vEl.currentTime = Math.min(dur - 0.25, bufEnd + 0.5);
+                                    if (vEl.paused) vEl.play().catch(function(){});
+                                    lastSeekAt = Date.now();
+                                } catch (_) {}
+                            }
+                            if (sentV > 0 && idle > 5500) break;
+                        }
+
+                        flushNew();
+                        if (sentV === 0 && rec.vBytes === 0) {
+                            throw new Error('Telegram Web todavía no ha cargado segmentos del vídeo. Reproduce unos segundos y reintenta.');
+                        }
+                        bridge.onComplete(cfg.transferId);
+                    } finally {
+                        rec.activeTransfer = false;
+                    }
+                }
+
+                function findMessageNode(mid) {
+                    if (!mid) return null;
+                    if (mid.indexOf('post:') === 0) {
+                        var dp = mid.slice(5);
+                        return document.querySelector('[data-post="' + CSS.escape(dp) + '"]');
+                    }
+                    return document.querySelector('[data-mid="' + CSS.escape(mid) + '"]') ||
+                        document.querySelector('[data-message-id="' + CSS.escape(mid) + '"]') ||
+                        document.getElementById('message' + mid) ||
+                        document.getElementById('message-' + mid);
+                }
+
+                async function activateAndResolve(mid) {
+                    bridge.onStatus(cfg.transferId, 'Activando vídeo en Telegram Web…');
+                    var msgEl = findMessageNode(mid);
+                    if (!msgEl) {
+                        throw new Error('El mensaje ya no es visible en pantalla. Desplázate hasta el vídeo en Telegram y vuelve a escanear.');
+                    }
+
+                    var hooks = window.__kuroTgHooks || {};
+                    var prevStreams = Array.isArray(hooks.streams) ? hooks.streams.slice() : [];
+                    var prevBlobKeys = Object.keys(hooks.blobMap || {});
+                    var prevMseKeys = Object.keys(hooks.msByUrl || {});
+                    var hadViewerBefore = !!document.querySelector('.media-viewer-whole, #MediaViewer, .MediaViewer');
+
+                    // Temporarily mute any videos created during activation
+                    var prevMutedMap = [];
+                    var mutePoll = setInterval(function() {
+                        try {
+                            var vids = document.querySelectorAll('video');
+                            for (var i = 0; i < vids.length; i++) {
+                                if (!vids[i].__kuroWasMutedSaved) {
+                                    vids[i].__kuroWasMutedSaved = true;
+                                    prevMutedMap.push({ el: vids[i], muted: vids[i].muted });
+                                    vids[i].muted = true;
+                                }
+                            }
+                        } catch (_) {}
+                    }, 80);
+
+                    try {
+                        try { msgEl.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+                        await new Promise(function(r) { setTimeout(r, 120); });
+
+                        var clickTarget =
+                            msgEl.querySelector('.btn-icon.video-play, .video-play, .media-video, .VideoPlayer, .media-inner, .tgme_widget_message_video_player, .attachment, .document-container, .Document') ||
+                            msgEl;
+                        try {
+                            clickTarget.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                            clickTarget.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+                            clickTarget.click();
+                        } catch (_) {
+                            try { msgEl.click(); } catch (__) {}
+                        }
+
+                        var detectedKind = '';
+                        var detectedUrl = '';
+                        var detectedVideoEl = null;
+
+                        for (var step = 0; step < 50; step++) {
+                            if (isAborted()) return;
+                            await new Promise(function(r) { setTimeout(r, 200); });
+
+                            // 1) Check newly arrived stream URLs (/stream/ or /progressive/)
+                            if (Array.isArray(hooks.streams)) {
+                                for (var si = hooks.streams.length - 1; si >= 0; si--) {
+                                    var su = hooks.streams[si];
+                                    if (prevStreams.indexOf(su) === -1) {
+                                        detectedKind = 'stream';
+                                        detectedUrl = su;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (detectedUrl) break;
+
+                            // 2) Check <video> inside MediaViewer or target message
+                            var viewer = document.querySelector('.media-viewer-whole, #MediaViewer, .MediaViewer');
+                            var vidCandidates = [];
+                            if (viewer) {
+                                var vv = viewer.querySelectorAll('video');
+                                for (var vi = 0; vi < vv.length; vi++) vidCandidates.push(vv[vi]);
+                            }
+                            var mv = msgEl.querySelectorAll('video');
+                            for (var mvi = 0; mvi < mv.length; mvi++) vidCandidates.push(mv[mvi]);
+
+                            for (var ci = 0; ci < vidCandidates.length; ci++) {
+                                var vc = vidCandidates[ci];
+                                var vSrc = vc.currentSrc || vc.src || '';
+                                if (!vSrc) continue;
+                                if (vSrc.indexOf('/stream/') !== -1 || vSrc.indexOf('/progressive/') !== -1) {
+                                    detectedKind = 'stream';
+                                    detectedUrl = vSrc;
+                                    detectedVideoEl = vc;
+                                    break;
+                                }
+                                if (vSrc.indexOf('blob:') === 0) {
+                                    if (hooks.blobMap && hooks.blobMap[vSrc]) {
+                                        detectedKind = 'blob';
+                                        detectedUrl = vSrc;
+                                        detectedVideoEl = vc;
+                                        break;
+                                    }
+                                    if (hooks.msByUrl && hooks.msByUrl[vSrc] && hooks.msByUrl[vSrc].bytes > 0) {
+                                        detectedKind = 'mse';
+                                        detectedUrl = vSrc;
+                                        detectedVideoEl = vc;
+                                        break;
+                                    }
+                                }
+                                if (vSrc.indexOf('http') === 0) {
+                                    detectedKind = 'http';
+                                    detectedUrl = vSrc;
+                                    detectedVideoEl = vc;
+                                    break;
+                                }
+                            }
+                            if (detectedUrl) break;
+
+                            // 3) Check new Blob or MSE entries
+                            if (hooks.blobMap) {
+                                var bKeys = Object.keys(hooks.blobMap);
+                                for (var bk = 0; bk < bKeys.length; bk++) {
+                                    if (prevBlobKeys.indexOf(bKeys[bk]) === -1 && hooks.blobMap[bKeys[bk]].size > 65536) {
+                                        detectedKind = 'blob';
+                                        detectedUrl = bKeys[bk];
+                                        break;
+                                    }
+                                }
+                            }
+                            if (detectedUrl) break;
+
+                            if (hooks.msByUrl) {
+                                var mKeys = Object.keys(hooks.msByUrl);
+                                for (var mk = 0; mk < mKeys.length; mk++) {
+                                    if (prevMseKeys.indexOf(mKeys[mk]) === -1 && hooks.msByUrl[mKeys[mk]].bytes > 0) {
+                                        detectedKind = 'mse';
+                                        detectedUrl = mKeys[mk];
+                                        break;
+                                    }
+                                }
+                            }
+                            if (detectedUrl) break;
+                        }
+
+                        if (!detectedUrl) {
+                            throw new Error('No se pudo capturar el vídeo automáticamente. Tócalo para abrirlo en Telegram y pulsa "Descargar vídeo de esta página".');
+                        }
+
+                        // If direct stream/blob/http, pause playback & neatly close viewer if we opened it
+                        if (detectedKind !== 'mse') {
+                            try { if (detectedVideoEl && !detectedVideoEl.paused) detectedVideoEl.pause(); } catch (_) {}
+                            if (!hadViewerBefore) {
+                                try {
+                                    var closeBtn = document.querySelector('.media-viewer-whole .media-viewer-close, .media-viewer-whole .btn-icon.tgico-close, #MediaViewer button[aria-label="Close"], #MediaViewer .icon-close');
+                                    if (closeBtn) closeBtn.click();
+                                } catch (_) {}
+                            }
+                        }
+
+                        if (detectedKind === 'stream' || detectedKind === 'http') {
+                            await streamHttpOrServiceWorker(detectedUrl);
+                        } else if (detectedKind === 'blob') {
+                            await streamBlob(detectedUrl);
+                        } else if (detectedKind === 'mse') {
+                            await streamMse(detectedUrl, detectedVideoEl);
+                        }
+                    } finally {
+                        clearInterval(mutePoll);
+                        for (var pm = 0; pm < prevMutedMap.length; pm++) {
+                            try { prevMutedMap[pm].el.muted = prevMutedMap[pm].muted; } catch (_) {}
+                        }
+                    }
+                }
+
+                (async function run() {
+                    try {
+                        if (cfg.mode === 'stream') {
+                            await streamHttpOrServiceWorker(cfg.streamUrl);
+                        } else if (cfg.mode === 'blob') {
+                            await streamBlob(cfg.blobUrl);
+                        } else if (cfg.mode === 'mse') {
+                            await streamMse(cfg.blobUrl, null);
+                        } else if (cfg.mode === 'activate') {
+                            await activateAndResolve(cfg.mid);
+                        } else {
+                            throw new Error('Modo de descarga Telegram desconocido: ' + cfg.mode);
+                        }
+                    } catch (err) {
+                        if (!isAborted()) {
+                            bridge.onError(cfg.transferId, (err && err.message) ? String(err.message) : 'Error al descargar el vídeo de Telegram.');
+                        }
+                    } finally {
+                        try { delete window.__kuroTgControllers[cfg.transferId]; } catch (_) {}
+                        try { delete window.__kuroTgAborted[cfg.transferId]; } catch (_) {}
+                    }
+                })();
+            })();
+        """.trimIndent()
+    }
+
+    /**
+     * Resuelve enlaces públicos `t.me/<canal>/<id>` o `t.me/s/<canal>/<id>` desde el modo
+     * "Descargar vídeo por enlace". Para grupos/canales privados orienta al usuario hacia
+     * la sesión autenticada del Navegador Web de Kuro.
+     */
+    fun resolvePublicPostOrDiagnose(cleanUrl: String): Pair<ResolvedVideoSource?, String?> {
+        val lower = cleanUrl.lowercase(Locale.ROOT)
+        if (lower.contains("web.telegram.org") ||
+            lower.contains("t.me/c/") ||
+            lower.contains("t.me/+") ||
+            lower.contains("t.me/joinchat/") ||
+            lower.contains("telegram.me/c/") ||
+            lower.contains("telegram.me/+")
+        ) {
+            return null to (
+                "Este enlace pertenece a un grupo o canal privado de Telegram. " +
+                    "Ábrelo dentro del Navegador Web de Kuro (web.telegram.org) con tu sesión iniciada y pulsa 'Descargar vídeo de esta página'."
+                )
+        }
+
+        val postMatch = Regex(
+            """(?:t\.me|telegram\.me)/(?:s/)?([a-zA-Z0-9_]{3,})/(\d+)""",
+            RegexOption.IGNORE_CASE
+        ).find(cleanUrl) ?: return null to null
+
+        val channel = postMatch.groupValues[1]
+        val postId = postMatch.groupValues[2]
+        val embedUrl = "https://t.me/$channel/$postId?embed=1&mode=tme"
+        val html = runCatching {
+            HighSpeedDownloadEngine.fetchTextFast(
+                urlStr = embedUrl,
+                referer = cleanUrl,
+                userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            )
+        }.getOrNull().orEmpty()
+
+        if (html.isBlank()) return null to null
+
+        val videoMatches = Regex(
+            """<video[^>]+src=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).findAll(html).map { it.groupValues[1] }.toList()
+
+        val sourceMatches = Regex(
+            """<source[^>]+src=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).findAll(html).map { it.groupValues[1] }.toList()
+
+        val jsonVideoMatches = Regex(
+            """data-video=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).findAll(html).map { it.groupValues[1] }.toList()
+
+        val candidates = (videoMatches + sourceMatches + jsonVideoMatches)
+            .map { unescapeHtmlAttr(it) }
+            .filter { it.startsWith("http", ignoreCase = true) }
+            .distinct()
+
+        if (candidates.isEmpty()) {
+            val isPrivateOrHidden = html.contains("Post is hidden", true) ||
+                html.contains("tgme_widget_message_error", true) ||
+                !html.contains("tgme_widget_message", true)
+            if (isPrivateOrHidden) {
+                return null to (
+                    "Esta publicación de Telegram es privada o requiere sesión iniciada. " +
+                        "Ábrela en el Navegador Web de Kuro (web.telegram.org) y pulsa 'Descargar vídeo de esta página'."
+                    )
+            }
+            return null to null
+        }
+
+        val thumb = Regex(
+            """tgme_widget_message_video_thumb[^>]+background-image:\s*url\(['"]?([^'")]+)['"]?\)""",
+            RegexOption.IGNORE_CASE
+        ).find(html)?.groupValues?.getOrNull(1)?.let(::unescapeHtmlAttr).orEmpty()
+
+        val titleMatch = Regex(
+            """class=["']tgme_widget_message_owner_name["'][^>]*>(.*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        ).find(html)?.groupValues?.getOrNull(1)?.replace(Regex("<[^>]+>"), "")?.trim().orEmpty()
+
+        val title = if (titleMatch.isNotBlank()) "Telegram · $titleMatch #$postId" else "Telegram · @$channel #$postId"
+
+        val items = candidates.mapIndexed { idx, mediaUrl ->
+            val (ext, mime) = WebPageVideoScanner.inferExtAndMime(mediaUrl, "video/mp4")
+            DetectedWebVideoItem(
+                id = "tg_pub_$idx",
+                title = if (candidates.size > 1) "$title (${idx + 1})" else title,
+                sourcePageUrl = cleanUrl,
+                thumbnailUrl = thumb,
+                options = listOf(
+                    VideoQualityOption(
+                        id = "tg_pub_opt_$idx",
+                        label = "Original · ${ext.uppercase(Locale.ROOT)}",
+                        qualityLabel = "Original",
+                        ext = ext,
+                        mimeType = mime,
+                        downloadUrl = mediaUrl,
+                        referer = embedUrl,
+                        userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                    )
+                )
+            )
+        }
+
+        return ResolvedVideoSource(
+            pageUrl = cleanUrl,
+            title = title,
+            platform = "Telegram",
+            thumbnailUrl = thumb,
+            videos = items,
+            serviceUsed = "Extractor Telegram Directo"
+        ) to null
+    }
+
+    private fun unescapeHtmlAttr(raw: String): String =
+        raw.replace("&amp;", "&")
+            .replace("&#038;", "&")
+            .replace("\\/", "/")
+            .trim()
+}

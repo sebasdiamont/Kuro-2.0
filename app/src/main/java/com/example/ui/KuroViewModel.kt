@@ -132,6 +132,7 @@ import com.example.data.web.ManualMangaStagingStore
 import com.example.data.web.NovelAcquisitionSource
 import com.example.data.web.NovelEpubAcquisitionResult
 import com.example.data.web.OnlineVideoDownloaderService
+import com.example.data.web.TelegramWebVideoEngine
 import com.example.data.web.TranslationProgress
 import com.example.data.web.VideoQualityOption
 import com.example.data.web.MangaCompressionPreset
@@ -6861,12 +6862,19 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         val firstVid = detectedVideos.firstOrNull()
         val firstOpt = firstVid?.options?.firstOrNull()
+        val hasTelegramEngine = detectedVideos.any { vid ->
+            vid.options.any { it.downloadUrl.startsWith("${TelegramWebVideoEngine.SCHEME}://", ignoreCase = true) }
+        }
         _videoDownloaderState.value = VideoDownloaderUiState(
             isOpen = true,
             mode = VideoDownloaderEntryMode.WEB_PAGE_CAPTURE,
             inputUrl = pageUrl,
             pageTitle = pageTitle,
-            serviceUsed = if (detectedVideos.isNotEmpty()) "Escáner Web Kuro" else "",
+            serviceUsed = when {
+                hasTelegramEngine -> "Motor Telegram Web Kuro"
+                detectedVideos.isNotEmpty() -> "Escáner Web Kuro"
+                else -> ""
+            },
             detectedVideos = detectedVideos,
             selectedVideoId = firstVid?.id,
             selectedOptionId = firstOpt?.id,
@@ -7145,7 +7153,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             customTitle.ifBlank { video.title }.ifBlank { "video_kuro" },
             fallback = "video_kuro"
         )
-        val pauseSupported = !option.preferYtdlpDownload && !option.isDashMuxedPair
+        val isTelegramLiveOption = TelegramWebVideoEngine.isTelegramSchemeUrl(option.downloadUrl)
+        val pauseSupported = !option.preferYtdlpDownload && !option.isDashMuxedPair && !isTelegramLiveOption
         val ext = when {
             option.isDashMuxedPair -> "mp4"
             option.isAudioOnly && option.mimeType.contains("webm", true) -> "webm"
@@ -7154,6 +7163,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         val notifTitle = customTitle.ifBlank { video.title }.ifBlank { "Descargando vídeo" }
         val initialConns = when {
+            isTelegramLiveOption -> 1
             option.preferYtdlpDownload -> 4
             option.id.startsWith("yt_") && option.isDashMuxedPair -> 4
             option.id.startsWith("yt_") -> 3
@@ -7163,6 +7173,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         val initialStatus = when {
             resumeStageFilePath != null -> "Reanudando descarga…"
+            isTelegramLiveOption -> "Conectando con Telegram Web…"
             option.preferYtdlpDownload -> "Conectando con motor avanzado (yt-dlp)…"
             option.isDashMuxedPair -> "Conectando flujos de vídeo y audio…"
             option.isHls -> "Leyendo segmentos HLS…"
@@ -7788,7 +7799,44 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             suspend fun executeOptionAttempt(targetOption: VideoQualityOption): FastDownloadResult {
-                return if (targetOption.isDashMuxedPair) {
+                return if (TelegramWebVideoEngine.isTelegramSchemeUrl(targetOption.downloadUrl)) {
+                    TelegramWebVideoEngine.downloadFromLiveWebView(
+                        context = app,
+                        kuroTgUrl = targetOption.downloadUrl,
+                        destFile = stageFile,
+                        isCancelled = { videoDownloadCancelled },
+                        onProgress = { tp ->
+                            val now = System.currentTimeMillis()
+                            val isTerminal = tp.totalBytes > 0L && tp.downloadedBytes >= tp.totalBytes
+                            val firstBytes = tp.downloadedBytes > 0L && _videoDownloaderState.value.downloadedBytes == 0L
+                            if (isTerminal || firstBytes || now - lastUiEmitMs >= 160L) {
+                                lastUiEmitMs = now
+                                _videoDownloaderState.update { st ->
+                                    st.copy(
+                                        ytdlpPercent = null,
+                                        downloadedBytes = tp.downloadedBytes,
+                                        totalBytes = tp.totalBytes,
+                                        speedBytesPerSec = tp.speedBytesPerSec,
+                                        activeConnections = 1,
+                                        downloadStatusText = tp.statusText.ifBlank { "Descargando desde Telegram Web…" }
+                                    )
+                                }
+                            }
+                            if (now - lastServiceNotifMs >= 450L) {
+                                lastServiceNotifMs = now
+                                VideoDownloadForegroundService.startOrUpdate(
+                                    context = app,
+                                    title = notifTitle,
+                                    status = tp.statusText.ifBlank { "Descargando desde Telegram Web…" },
+                                    downloadedBytes = tp.downloadedBytes,
+                                    totalBytes = tp.totalBytes,
+                                    speedBps = tp.speedBytesPerSec,
+                                    connections = 1
+                                )
+                            }
+                        }
+                    )
+                } else if (targetOption.isDashMuxedPair) {
                     runDashMuxedDownload(targetOption)
                 } else {
                     runSingleFastDownload(targetOption)
@@ -7798,7 +7846,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             val result = try {
                 runCatching {
                     val effectivePrimaryYtdlpUrl = option.ytdlpSourceUrl.ifBlank { video.sourcePageUrl }
-                    val dlRes = if (option.preferYtdlpDownload && effectivePrimaryYtdlpUrl.startsWith("http")) {
+                    val dlRes = if (TelegramWebVideoEngine.isTelegramSchemeUrl(option.downloadUrl)) {
+                        executeOptionAttempt(option)
+                    } else if (option.preferYtdlpDownload && effectivePrimaryYtdlpUrl.startsWith("http")) {
                         try {
                             runYtdlpDownload("Descargando con motor avanzado (yt-dlp)…", option)
                         } catch (ytdlpErr: Throwable) {

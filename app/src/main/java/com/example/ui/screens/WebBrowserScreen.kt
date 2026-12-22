@@ -200,6 +200,7 @@ import com.example.data.web.InteractiveImageSelectionState
 import com.example.data.web.InteractiveSelectionChapter
 import com.example.data.web.KuroWebTranslatorBridge
 import com.example.data.web.SniffedVideoStream
+import com.example.data.web.TelegramWebVideoEngine
 import com.example.data.web.WebBlobChunkAssembler
 import com.example.data.web.WebInteractiveImageSelector
 import com.example.data.web.WebNovelExtractor
@@ -299,11 +300,13 @@ class PersistentKuroWebHolder(
     private fun safeDestroyWebView(wv: WebView?) {
         if (wv == null) return
         if (!deadWebViews.add(wv)) return
+        TelegramWebVideoEngine.unregisterWebView(wv)
         runCatching {
             wv.removeJavascriptInterface(InPageWebTranslator.JS_BRIDGE_NAME)
             wv.removeJavascriptInterface("__kuroBrowserDl")
             wv.removeJavascriptInterface("__kuroManualBlobBridge")
             wv.removeJavascriptInterface(WebInteractiveImageSelector.JS_BRIDGE_NAME)
+            wv.removeJavascriptInterface(TelegramWebVideoEngine.JS_BRIDGE_NAME)
         }
         runCatching { wv.webViewClient = WebViewClient() }
         runCatching { wv.webChromeClient = null }
@@ -440,6 +443,7 @@ class PersistentKuroWebHolder(
         val existing = tabPool[tabId]
         if (existing != null && !isWebViewDead(existing)) {
             activeWebView = existing
+            TelegramWebVideoEngine.registerWebView(tabId, existing)
             runCatching { existing.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
             tabPool.values.forEach { other ->
                 if (other !== existing && !isWebViewDead(other)) {
@@ -454,6 +458,7 @@ class PersistentKuroWebHolder(
         val created = createConfiguredWebView()
         tabPool[tabId] = created
         activeWebView = created
+        TelegramWebVideoEngine.registerWebView(tabId, created)
 
         // Enforce strict memory bound (max 2 live WebViews to avoid Chromium OOM kills)
         while (tabPool.size > maxLiveTabs) {
@@ -721,6 +726,10 @@ class PersistentKuroWebHolder(
             }
         }
         wv.addJavascriptInterface(selectBridge, WebInteractiveImageSelector.JS_BRIDGE_NAME)
+        wv.addJavascriptInterface(
+            TelegramWebVideoEngine.createJavascriptBridge(),
+            TelegramWebVideoEngine.JS_BRIDGE_NAME
+        )
         var lastTouchX = 0f
         var lastTouchY = 0f
         wv.setOnTouchListener { _, event ->
@@ -1906,7 +1915,9 @@ fun WebBrowserScreen(
                             SNIFFED_IMAGE_EXT_REGEX.containsMatchIn(reqUrl))
 
                     val isShieldOn = adGuardOn || braveOn
-                    val shouldBlock = isShieldOn && !allowedOnce && !(isImageReq && AdGuardDnsBlocker.isSafeBypassHost(host)) && (
+                    val shouldBlock = isShieldOn && !allowedOnce &&
+                        !TelegramWebVideoEngine.isTelegramHost(host) &&
+                        !(isImageReq && AdGuardDnsBlocker.isSafeBypassHost(host)) && (
                         (adGuardOn && AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) ||
                             AdGuardDnsBlocker.isAdRequestUrl(reqUrl, currentUrlSnapshot) ||
                             BraveShieldsEngine.isBlockedRequest(
@@ -1987,6 +1998,10 @@ fun WebBrowserScreen(
                 canGoBack = runCatching { view?.canGoBack() == true }.getOrDefault(false)
                 canGoForward = runCatching { view?.canGoForward() == true }.getOrDefault(false)
                 runCatching { view?.evaluateJavascript(blobHookJs, null) }
+                if (TelegramWebVideoEngine.isTelegramPageUrl(url)) {
+                    TelegramWebVideoEngine.registerWebView(activeWebTabId, view)
+                    runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
+                }
                 injectAdGuardShield(view, url)
             }
 
@@ -1994,6 +2009,10 @@ fun WebBrowserScreen(
                 super.doUpdateVisitedHistory(view, url, isReload)
                 if (webHolder.isWebViewDead(view)) return
                 runCatching { view?.evaluateJavascript(blobHookJs, null) }
+                if (TelegramWebVideoEngine.isTelegramPageUrl(url)) {
+                    TelegramWebVideoEngine.registerWebView(activeWebTabId, view)
+                    runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
+                }
                 injectAdGuardShield(view, url)
             }
 
@@ -2005,6 +2024,10 @@ fun WebBrowserScreen(
                 loadProgress = 100
                 runCatching { view?.evaluateJavascript("window.__kuroPilotPageLoaded = true;", null) }
                 runCatching { view?.evaluateJavascript(blobHookJs, null) }
+                if (TelegramWebVideoEngine.isTelegramPageUrl(url)) {
+                    TelegramWebVideoEngine.registerWebView(activeWebTabId, view)
+                    runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
+                }
                 injectAdGuardShield(view, url)
                 ioScope.launch(Dispatchers.IO) {
                     HiddenWebViewHost.flushCookies()
@@ -4100,8 +4123,21 @@ fun WebBrowserScreen(
                                 }.getOrDefault("")
                                 val ua = webView.settings.userAgentString.orEmpty()
                                 val sniffed = webHolder.getSniffedVideos(activeWebTabId)
+                                val isTelegramPage = TelegramWebVideoEngine.isTelegramPageUrl(currentPageUrl)
+                                if (isTelegramPage) {
+                                    TelegramWebVideoEngine.registerWebView(activeWebTabId, webView)
+                                }
                                 webView.evaluateJavascript(WebPageVideoScanner.VIDEO_SCANNER_JS) { raw ->
                                     ioScope.launch {
+                                        val tgItems = if (isTelegramPage) {
+                                            TelegramWebVideoEngine.scanLiveWebView(
+                                                webView = webView,
+                                                pageUrl = currentPageUrl,
+                                                pageTitle = currentPageTitle,
+                                                cookies = cookies,
+                                                userAgent = ua
+                                            )
+                                        } else emptyList()
                                         val parsed = WebPageVideoScanner.parseScannedVideosJson(
                                             rawEvalResult = raw,
                                             pageUrl = currentPageUrl,
@@ -4116,9 +4152,13 @@ fun WebBrowserScreen(
                                             userAgent = ua,
                                             cookies = cookies
                                         )
+                                        val tgUrls = tgItems.flatMap { it.options.map { opt -> opt.downloadUrl } }.toHashSet()
+                                        val merged = tgItems + expanded.filterNot { item ->
+                                            item.options.all { opt -> opt.downloadUrl in tgUrls }
+                                        }
                                         withContext(Dispatchers.Main) {
                                             isScanning = false
-                                            onVideosCaptured(currentPageUrl, currentPageTitle, expanded)
+                                            onVideosCaptured(currentPageUrl, currentPageTitle, merged)
                                         }
                                     }
                                 }

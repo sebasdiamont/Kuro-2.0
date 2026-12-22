@@ -308,6 +308,11 @@ object AdGuardDnsBlocker {
         "search.brave.com",
         "mangaplus.shueisha.co.jp",
         "archive.org",
+        "telegram.org",
+        "web.telegram.org",
+        "t.me",
+        "telegram.me",
+        "telesco.pe",
         "localhost",
         "127.0.0.1"
     )
@@ -341,7 +346,13 @@ object AdGuardDnsBlocker {
         "disqus.com",
         "disquscdn.com",
         "hcaptcha.com",
-        "recaptcha.net"
+        "recaptcha.net",
+        "telegram.org",
+        "t.me",
+        "telegram.me",
+        "telesco.pe",
+        "cdn-telegram.org",
+        "telegram-cdn.org"
     )
 
     fun clearCache() {
