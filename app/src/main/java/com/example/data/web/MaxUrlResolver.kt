@@ -507,7 +507,10 @@ object MaxUrlResolver {
             host.endsWith("imhentai.xxx") -> out["Referer"] = "https://imhentai.xxx/"
             host.endsWith("hentaifox.com") -> out["Referer"] = "https://hentaifox.com/"
             host.endsWith("asmhentai.com") -> out["Referer"] = "https://asmhentai.com/"
-            host.endsWith("3hentai.net") -> out["Referer"] = "https://3hentai.net/"
+            host.endsWith("3hentai.net") -> {
+                val defHost = hostOf(defaultReferer)
+                if (!defHost.endsWith("3hentai.net")) out["Referer"] = "https://3hentai.net/"
+            }
             host.endsWith("mangadex.network") || host.endsWith("mangadex.org") -> out["Referer"] = "https://mangadex.org/"
             host.endsWith("zerochan.net") -> out["Referer"] = "https://www.zerochan.net/"
             host.endsWith("sinaimg.cn") -> out["Referer"] = "https://weibo.com/"

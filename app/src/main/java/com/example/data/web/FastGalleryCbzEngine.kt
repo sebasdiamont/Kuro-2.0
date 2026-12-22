@@ -61,12 +61,12 @@ import java.util.zip.CRC32
  */
 object FastGalleryCbzEngine {
 
-    private const val MAX_ACTIVE_PAGES = 20
+    private const val MAX_ACTIVE_PAGES = 4
     private const val MAX_HEDGES_PER_PAGE = 2
-    private const val HEDGE_DELAY_MS = 320L
-    private const val ATTEMPT_TIMEOUT_MS = 6500L
-    private const val CONNECT_TIMEOUT_MS = 2500L
-    private const val READ_TIMEOUT_MS = 4500L
+    private const val HEDGE_DELAY_MS = 2500L
+    private const val ATTEMPT_TIMEOUT_MS = 22_000L
+    private const val CONNECT_TIMEOUT_MS = 6_000L
+    private const val READ_TIMEOUT_MS = 15_000L
     private const val DEFAULT_COOLDOWN_MS = 1500L
     private const val CLOUDFLARE_SHORT_CIRCUIT_403_THRESHOLD = 3
     private const val READ_BUF_BYTES = 256 * 1024
@@ -183,12 +183,26 @@ object FastGalleryCbzEngine {
                 runCatching {
                     val dir = File(context.applicationContext.cacheDir, "kuro_http_engine_quic")
                     if (!dir.exists()) dir.mkdirs()
-                    HttpEngine.Builder(context.applicationContext)
+                    val builder = HttpEngine.Builder(context.applicationContext)
                         .setStoragePath(dir.absolutePath)
                         .setEnableHttpCache(HttpEngine.Builder.HTTP_CACHE_DISK_NO_HTTP, QUIC_CACHE_MAX_BYTES)
                         .setEnableHttp2(true)
                         .setEnableQuic(true)
-                        .build()
+                    // Pre-seed QUIC hints so Cloudflare-protected hosts start on HTTP/3 immediately
+                    // (prevents cf_clearance HTTP/3 cookie mismatch -> 403 cf-mitigated: challenge!)
+                    listOf(
+                        "3hentai.net",
+                        "es.3hentai.net",
+                        "cdn.3hentai.net",
+                        "nhentai.net",
+                        "i.nhentai.net",
+                        "mangadex.org",
+                        "imhentai.xxx",
+                        "hentaifox.com"
+                    ).forEach { host ->
+                        runCatching { builder.addQuicHint(host, 443, 443) }
+                    }
+                    builder.build()
                 }.getOrNull().also { cachedEngine = it }
             }
         }
@@ -199,7 +213,7 @@ object FastGalleryCbzEngine {
             headers: Map<String, String>,
             onHeaders200: () -> Unit,
             onChunk: (ByteArray, Int) -> Unit,
-            onComplete: (statusCode: Int, contentType: String?, retryAfter: String?, negotiatedProtocol: String, bodyBytes: ByteArray?, failed: Boolean) -> Unit
+            onComplete: (statusCode: Int, contentType: String?, retryAfter: String?, cfMitigated: String?, negotiatedProtocol: String, bodyBytes: ByteArray?, failed: Boolean) -> Unit
         ): CancellableHandle {
             val cancelled = AtomicBoolean(false)
             val finished = AtomicBoolean(false)
@@ -208,12 +222,13 @@ object FastGalleryCbzEngine {
             var statusCode = 0
             var contentType: String? = null
             var retryAfter: String? = null
+            var cfMitigated: String? = null
             var negotiated = ""
             var headersNotified = false
 
             fun finishOnce(bytes: ByteArray?, failed: Boolean) {
                 if (finished.compareAndSet(false, true)) {
-                    onComplete(statusCode, contentType, retryAfter, negotiated, bytes, failed)
+                    onComplete(statusCode, contentType, retryAfter, cfMitigated, negotiated, bytes, failed)
                 }
             }
 
@@ -240,14 +255,11 @@ object FastGalleryCbzEngine {
                     val hdrMap = info.headers.asMap
                     contentType = findHeaderIgnoreCase(hdrMap, "content-type")
                     retryAfter = findHeaderIgnoreCase(hdrMap, "retry-after")
+                    cfMitigated = findHeaderIgnoreCase(hdrMap, "cf-mitigated")
                     if (statusCode in 200..299) {
                         if (!headersNotified) {
                             headersNotified = true
                             onHeaders200()
-                        }
-                        val contentLen = findHeaderIgnoreCase(hdrMap, "content-length")?.toLongOrNull() ?: 0L
-                        if (contentLen in 1024L..(16L * 1024L * 1024L)) {
-                            // Keep reading into direct buffer; BAOS expands efficiently
                         }
                         val buf = ByteBuffer.allocateDirect(QUIC_DIRECT_BUF_BYTES)
                         request.read(buf)
@@ -340,6 +352,136 @@ object FastGalleryCbzEngine {
         }
     }
 
+    data class SingleFetchResult(
+        val bytes: ByteArray,
+        val contentType: String?,
+        val protocol: String,
+        val statusCode: Int,
+        val cfChallenged: Boolean = false
+    )
+
+    /**
+     * Fetches a single original full-res image using the process-wide singleton HTTP/3 QUIC
+     * `HttpEngine` (Android 14+) or multi-socket HTTP/1.1 OkHttp client, inheriting live cookies,
+     * dynamic Chromium `Sec-CH-UA*` headers, exact `Referer`, and Cloudflare `cf-mitigated` detection.
+     */
+    suspend fun fetchOriginalImage(
+        context: Context,
+        url: String,
+        referer: String,
+        cookies: String,
+        userAgent: String,
+        originOf: (String) -> String,
+        timeoutMs: Long = 16_000L,
+        onChunkBytes: (Int) -> Unit = {}
+    ): SingleFetchResult = withContext(Dispatchers.IO) {
+        val host = runCatching { URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        val refOrigin = originOf(referer)
+        val tgtOrigin = originOf(url)
+        val refHost = runCatching { URI(referer).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        val secFetchSite = when {
+            referer.isBlank() -> "none"
+            refOrigin.isNotBlank() && refOrigin.equals(tgtOrigin, ignoreCase = true) -> "same-origin"
+            refHost.split('.').takeLast(2).joinToString(".") == host.split('.').takeLast(2).joinToString(".") && host.isNotBlank() -> "same-site"
+            else -> "cross-site"
+        }
+
+        val liveHostCookies = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+        val mergedCookies = when {
+            cookies.isBlank() -> liveHostCookies
+            liveHostCookies.isBlank() || liveHostCookies == cookies -> cookies
+            else -> "$cookies; $liveHostCookies"
+        }
+
+        val chromeMajor = Regex("""Chrome/(\d+)\.""").find(userAgent)?.groupValues?.getOrNull(1)
+        val isMobileUa = userAgent.contains("Mobile", ignoreCase = true) || userAgent.contains("Android", ignoreCase = true)
+        val isWebViewUa = userAgent.contains("; wv", ignoreCase = true)
+        val headers = LinkedHashMap<String, String>(16).apply {
+            if (userAgent.isNotBlank()) put("User-Agent", userAgent)
+            put("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+            put("Accept-Language", "es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7")
+            put("Accept-Encoding", "identity")
+            if (chromeMajor != null) {
+                val brand = if (isWebViewUa) "Android WebView" else "Google Chrome"
+                put("Sec-CH-UA", "\"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"$chromeMajor\", \"$brand\";v=\"$chromeMajor\"")
+                put("Sec-CH-UA-Mobile", if (isMobileUa) "?1" else "?0")
+                if (userAgent.contains("Android", ignoreCase = true)) {
+                    put("Sec-CH-UA-Platform", "\"Android\"")
+                }
+            }
+            put("Sec-Fetch-Dest", "image")
+            put("Sec-Fetch-Mode", "no-cors")
+            put("Sec-Fetch-Site", secFetchSite)
+            MaxUrlResolver.getRequiredHeaders(url, referer).forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+            }
+            if (mergedCookies.isNotBlank()) put("Cookie", mergedCookies)
+        }
+
+        val resultDef = CompletableDeferred<SingleFetchResult>()
+        val useHttpEngine = !httpEngineDisabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            runCatching { Api34HttpEngineHolder.getOrCreate(context) != null }.getOrDefault(false)
+
+        var handle: CancellableHandle? = null
+        val timeoutTask = hedgeScheduler.schedule({
+            handle?.cancel()
+            resultDef.complete(SingleFetchResult(ByteArray(0), null, "timeout", 0, false))
+        }, timeoutMs.coerceIn(4_000L, 45_000L), TimeUnit.MILLISECONDS)
+
+        val onDone: (Int, String?, String?, String?, String, ByteArray?, Boolean) -> Unit =
+            { code, cType, _, cfMit, proto, bytes, failed ->
+                timeoutTask.cancel(false)
+                val challenged = cfMit.equals("challenge", ignoreCase = true) || code == 403
+                if (!failed && code in 200..299 && bytes != null && bytes.isNotEmpty()) {
+                    resultDef.complete(SingleFetchResult(bytes, cType, proto.ifBlank { "ok" }, code, false))
+                } else {
+                    resultDef.complete(SingleFetchResult(ByteArray(0), cType, proto, code, challenged))
+                }
+            }
+
+        try {
+            handle = if (useHttpEngine && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val engine = Api34HttpEngineHolder.getOrCreate(context)
+                if (engine != null) {
+                    Api34HttpEngineHolder.startGet(
+                        engine = engine,
+                        url = url,
+                        headers = headers,
+                        onHeaders200 = {},
+                        onChunk = { _, n -> if (n > 0) onChunkBytes(n) },
+                        onComplete = onDone
+                    )
+                } else {
+                    startOkHttp1Get(
+                        url = url,
+                        headers = headers,
+                        onHeaders200 = {},
+                        onChunkBytes = { n -> if (n > 0) onChunkBytes(n) },
+                        onComplete = onDone
+                    )
+                }
+            } else {
+                startOkHttp1Get(
+                    url = url,
+                    headers = headers,
+                    onHeaders200 = {},
+                    onChunkBytes = { n -> if (n > 0) onChunkBytes(n) },
+                    onComplete = onDone
+                )
+            }
+            resultDef.await()
+        } catch (ce: CancellationException) {
+            timeoutTask.cancel(false)
+            handle?.cancel()
+            throw ce
+        } catch (_: Throwable) {
+            timeoutTask.cancel(false)
+            handle?.cancel()
+            SingleFetchResult(ByteArray(0), null, "err", 0, false)
+        }
+    }
+
     suspend fun downloadBatch(
         context: Context,
         httpEntries: List<Pair<Int, String>>,
@@ -413,12 +555,27 @@ object FastGalleryCbzEngine {
             }
         }
 
+        val chromeMajor = Regex("""Chrome/(\d+)\.""").find(userAgent)?.groupValues?.getOrNull(1)
+        val isMobileUa = userAgent.contains("Mobile", ignoreCase = true) || userAgent.contains("Android", ignoreCase = true)
+        val isWebViewUa = userAgent.contains("; wv", ignoreCase = true)
+        val secChUaHeader = if (chromeMajor != null) {
+            val brand = if (isWebViewUa) "Android WebView" else "Google Chrome"
+            "\"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"$chromeMajor\", \"$brand\";v=\"$chromeMajor\""
+        } else null
+
         fun buildHeaders(pageUrl: String): Map<String, String> {
-            val map = LinkedHashMap<String, String>(12)
+            val map = LinkedHashMap<String, String>(16)
             map["User-Agent"] = userAgent
             map["Accept"] = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
             map["Accept-Language"] = "es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7"
             map["Accept-Encoding"] = "identity"
+            if (secChUaHeader != null) {
+                map["Sec-CH-UA"] = secChUaHeader
+                map["Sec-CH-UA-Mobile"] = if (isMobileUa) "?1" else "?0"
+                if (userAgent.contains("Android", ignoreCase = true)) {
+                    map["Sec-CH-UA-Platform"] = "\"Android\""
+                }
+            }
             map["Sec-Fetch-Dest"] = "image"
             map["Sec-Fetch-Mode"] = "no-cors"
             map["Sec-Fetch-Site"] = secFetchSiteFor(pageUrl)
@@ -617,6 +774,7 @@ object FastGalleryCbzEngine {
                 val startMs = SystemClock.elapsedRealtime()
                 val attemptClosed = AtomicBoolean(false)
                 val headers200Seen = AtomicBoolean(false)
+                val attemptBytes = AtomicLong(0L)
                 val handleRef = AtomicReference<CancellableHandle?>(null)
                 var timeoutFuture: ScheduledFuture<*>? = null
                 var hedgeFuture: ScheduledFuture<*>? = null
@@ -636,10 +794,18 @@ object FastGalleryCbzEngine {
                     }
                 }
 
+                fun rollbackAttemptBytes() {
+                    val lost = attemptBytes.getAndSet(0L)
+                    if (lost > 0L) {
+                        totalBytesCounter.updateAndGet { cur -> (cur - lost).coerceAtLeast(0L) }
+                    }
+                }
+
                 fun onAttemptDone(
                     statusCode: Int,
                     contentType: String?,
                     retryAfter: String?,
+                    cfMitigated: String?,
                     negotiatedProtocol: String,
                     bytes: ByteArray?,
                     failed: Boolean
@@ -653,9 +819,13 @@ object FastGalleryCbzEngine {
                     }
                     val remainingInFlight = inFlightCount.decrementAndGet()
 
-                    if (pageWon.get() || pageFinalized.get()) return
+                    if (pageWon.get() || pageFinalized.get()) {
+                        rollbackAttemptBytes()
+                        return
+                    }
 
                     if (shortCircuited.get()) {
+                        rollbackAttemptBytes()
                         if (remainingInFlight <= 0) {
                             finalizePage(won = false, label = shortLabelOf(primaryUrl), sendToWebView = true)
                         }
@@ -675,6 +845,7 @@ object FastGalleryCbzEngine {
                             val isTiny = bytes.size < 2048 || (w > 0 && hPx > 0 && maxOf(w, hPx) < 480)
                             val hasMore = nextCandidateIdx.get() < chain.size || remainingInFlight > 0
                             if (isTiny && hasMore) {
+                                rollbackAttemptBytes()
                                 val prevBest = bestFallbackByIdx[idx]
                                 if (prevBest == null || area > prevBest.first) {
                                     bestFallbackByIdx[idx] = Triple(area, ext, bytes)
@@ -683,6 +854,12 @@ object FastGalleryCbzEngine {
                                 return
                             }
                             if (pageWon.compareAndSet(false, true)) {
+                                // Keep winning bytes in totalBytesCounter (adjust exact delta vs streamed chunks)
+                                val streamed = attemptBytes.getAndSet(0L)
+                                val delta = bytes.size.toLong() - streamed
+                                if (delta != 0L) {
+                                    totalBytesCounter.updateAndGet { cur -> (cur + delta).coerceAtLeast(0L) }
+                                }
                                 globalConsecutive403.set(0)
                                 savedDirectCount.incrementAndGet()
                                 st?.recordSuccess(bytes.size, elapsedMs)
@@ -700,24 +877,51 @@ object FastGalleryCbzEngine {
                                 val lbl = if (dimText.isNotBlank()) "${shortLabelOf(pageUrl)} ($dimText)" else shortLabelOf(pageUrl)
                                 finalizePage(won = true, label = lbl, sendToWebView = false)
                                 return
+                            } else {
+                                rollbackAttemptBytes()
+                                return
                             }
+                        } else {
+                            rollbackAttemptBytes()
                         }
                     } else {
-                        // Record health / rate limits / Cloudflare 403 short-circuit
+                        rollbackAttemptBytes()
+                        // Record health / rate limits / Cloudflare 403 short-circuit (only when zero data is streaming!)
                         if (statusCode == 429 || statusCode == 503) {
                             val retrySec = retryAfter?.trim()?.toLongOrNull()
                             val coolMs = if (retrySec != null) retrySec * 1000L else DEFAULT_COOLDOWN_MS
                             st?.setCooldown(coolMs)
                             st?.recordFailure(is403 = false)
                         } else if (statusCode == 403) {
+                            val isCfChallenge = cfMitigated.equals("challenge", ignoreCase = true)
                             st?.recordFailure(is403 = true)
-                            val c403 = globalConsecutive403.incrementAndGet()
-                            if (c403 >= CLOUDFLARE_SHORT_CIRCUIT_403_THRESHOLD && savedDirectCount.get() == 0) {
+                            if (isCfChallenge && savedDirectCount.get() == 0 && totalBytesCounter.get() < 32_768L) {
+                                // Official Cloudflare challenge header: escalate to live WebView immediately!
                                 triggerCloudflareShortCircuit()
                                 if (remainingInFlight <= 0) {
                                     finalizePage(won = false, label = shortLabelOf(primaryUrl), sendToWebView = true)
                                 }
                                 return
+                            }
+                            if (isCfChallenge) {
+                                val c403 = globalConsecutive403.incrementAndGet()
+                                if (c403 >= CLOUDFLARE_SHORT_CIRCUIT_403_THRESHOLD) {
+                                    triggerCloudflareShortCircuit()
+                                    if (remainingInFlight <= 0) {
+                                        finalizePage(won = false, label = shortLabelOf(primaryUrl), sendToWebView = true)
+                                    }
+                                    return
+                                }
+                            } else {
+                                // Non-challenge 403 (e.g. bad ext/mirror hotlink): only short-circuit if many in a row with 0 data
+                                val c403 = globalConsecutive403.incrementAndGet()
+                                if (c403 >= 6 && savedDirectCount.get() == 0 && totalBytesCounter.get() < 32_768L) {
+                                    triggerCloudflareShortCircuit()
+                                    if (remainingInFlight <= 0) {
+                                        finalizePage(won = false, label = shortLabelOf(primaryUrl), sendToWebView = true)
+                                    }
+                                    return
+                                }
                             }
                         } else if (statusCode != 404) {
                             st?.recordFailure(is403 = false)
@@ -732,7 +936,7 @@ object FastGalleryCbzEngine {
                     }
                 }
 
-                // Schedule Tail-at-Scale hedge timer if another mirror exists
+                // Schedule Tail-at-Scale hedge timer only if headers stall >2.5s and another mirror exists
                 if (pos + 1 < chain.size) {
                     hedgeFuture = runCatching {
                         hedgeScheduler.schedule({
@@ -752,7 +956,7 @@ object FastGalleryCbzEngine {
                     hedgeScheduler.schedule({
                         if (!attemptClosed.get()) {
                             handleRef.get()?.cancel()
-                            onAttemptDone(0, null, null, "", null, true)
+                            onAttemptDone(0, null, null, null, "", null, true)
                         }
                     }, ATTEMPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 }.getOrNull()
@@ -774,10 +978,13 @@ object FastGalleryCbzEngine {
                                     hedgeFuture?.let { runCatching { it.cancel(false) } }
                                 },
                                 onChunk = { _, len ->
-                                    if (!pageWon.get()) totalBytesCounter.addAndGet(len.toLong())
+                                    if (!attemptClosed.get() && !pageWon.get()) {
+                                        attemptBytes.addAndGet(len.toLong())
+                                        totalBytesCounter.addAndGet(len.toLong())
+                                    }
                                 },
-                                onComplete = { code, cType, rAfter, proto, bytes, failed ->
-                                    onAttemptDone(code, cType, rAfter, proto, bytes, failed)
+                                onComplete = { code, cType, rAfter, cfMit, proto, bytes, failed ->
+                                    onAttemptDone(code, cType, rAfter, cfMit, proto, bytes, failed)
                                 }
                             )
                         }.getOrElse {
@@ -795,10 +1002,13 @@ object FastGalleryCbzEngine {
                         hedgeFuture?.let { runCatching { it.cancel(false) } }
                     },
                     onChunkBytes = { len ->
-                        if (!pageWon.get()) totalBytesCounter.addAndGet(len.toLong())
+                        if (!attemptClosed.get() && !pageWon.get()) {
+                            attemptBytes.addAndGet(len.toLong())
+                            totalBytesCounter.addAndGet(len.toLong())
+                        }
                     },
-                    onComplete = { code, cType, rAfter, proto, bytes, failed ->
-                        onAttemptDone(code, cType, rAfter, proto, bytes, failed)
+                    onComplete = { code, cType, rAfter, cfMit, proto, bytes, failed ->
+                        onAttemptDone(code, cType, rAfter, cfMit, proto, bytes, failed)
                     }
                 )
 
@@ -857,7 +1067,7 @@ object FastGalleryCbzEngine {
         headers: Map<String, String>,
         onHeaders200: () -> Unit,
         onChunkBytes: (Int) -> Unit,
-        onComplete: (statusCode: Int, contentType: String?, retryAfter: String?, negotiatedProtocol: String, bodyBytes: ByteArray?, failed: Boolean) -> Unit
+        onComplete: (statusCode: Int, contentType: String?, retryAfter: String?, cfMitigated: String?, negotiatedProtocol: String, bodyBytes: ByteArray?, failed: Boolean) -> Unit
     ): CancellableHandle {
         val reqBuilder = Request.Builder().url(url).get()
         headers.forEach { (k, v) ->
@@ -866,15 +1076,15 @@ object FastGalleryCbzEngine {
         val call = multiSocketHttp1Client.newCall(reqBuilder.build())
         val finished = AtomicBoolean(false)
 
-        fun finishOnce(code: Int, cType: String?, rAfter: String?, proto: String, bytes: ByteArray?, failed: Boolean) {
+        fun finishOnce(code: Int, cType: String?, rAfter: String?, cfMit: String?, proto: String, bytes: ByteArray?, failed: Boolean) {
             if (finished.compareAndSet(false, true)) {
-                onComplete(code, cType, rAfter, proto, bytes, failed)
+                onComplete(code, cType, rAfter, cfMit, proto, bytes, failed)
             }
         }
 
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                finishOnce(0, null, null, "http/1.1", null, true)
+                finishOnce(0, null, null, null, "http/1.1", null, true)
             }
 
             override fun onResponse(call: Call, response: Response) {
@@ -882,14 +1092,15 @@ object FastGalleryCbzEngine {
                     val code = resp.code
                     val cType = resp.header("Content-Type")
                     val rAfter = resp.header("Retry-After")
+                    val cfMit = resp.header("cf-mitigated")
                     val proto = resp.protocol.toString()
                     if (!resp.isSuccessful) {
-                        finishOnce(code, cType, rAfter, proto, null, false)
+                        finishOnce(code, cType, rAfter, cfMit, proto, null, false)
                         return@use
                     }
                     onHeaders200()
                     val body = resp.body ?: run {
-                        finishOnce(code, cType, rAfter, proto, null, true)
+                        finishOnce(code, cType, rAfter, cfMit, proto, null, true)
                         return@use
                     }
                     val estLen = body.contentLength().coerceIn(0L, 16L * 1024L * 1024L).toInt()
@@ -905,12 +1116,12 @@ object FastGalleryCbzEngine {
                             }
                         }
                         if (call.isCanceled()) {
-                            finishOnce(code, cType, rAfter, proto, null, true)
+                            finishOnce(code, cType, rAfter, cfMit, proto, null, true)
                         } else {
-                            finishOnce(code, cType, rAfter, proto, baos.toByteArray(), false)
+                            finishOnce(code, cType, rAfter, cfMit, proto, baos.toByteArray(), false)
                         }
                     } catch (_: Throwable) {
-                        finishOnce(code, cType, rAfter, proto, null, true)
+                        finishOnce(code, cType, rAfter, cfMit, proto, null, true)
                     }
                 }
             }

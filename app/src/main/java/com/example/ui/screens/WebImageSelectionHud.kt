@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveDone
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.SelectAll
@@ -73,6 +74,7 @@ fun BoxScope.WebImageSelectionHud(
     onRenameMangaTitle: (newTitle: String) -> Unit,
     onDownload: () -> Unit,
     onFastZip: () -> Unit = {},
+    onTestAuto1: () -> Unit = {},
     onClose: () -> Unit,
     onBackground: () -> Unit = onClose,
     onCancelDownload: () -> Unit
@@ -495,6 +497,32 @@ fun BoxScope.WebImageSelectionHud(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = onTestAuto1,
+                        enabled = state.totalSelectedCount > 0,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 38.dp)
+                            .testTag("web_sel_test_auto_1")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = if (state.totalSelectedCount > 0) kuro.accent else kuro.textMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Prueba 1 auto",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (state.totalSelectedCount > 0) kuro.accent else kuro.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
