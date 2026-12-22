@@ -1204,27 +1204,28 @@ fun WebBrowserScreen(
         }
         targetWebView.post {
             if (webHolder.isWebViewDead(targetWebView)) return@post
-            targetWebView.evaluateJavascript(GALLERY_ZIP_EXTRACTOR_JS) { raw ->
-                val parsed = parseGalleryZipMetadata(raw, sourceUrl)
-                if (parsed != null && parsed.second.isNotEmpty()) {
-                    val safeTitle = DeviceDownloadExporter.sanitizeFilename(
-                        parsed.first,
-                        fallback = "imagenes_kuro"
-                    ).removeSuffix(".zip").removeSuffix(".cbz")
-                    val chains = parsed.second.map { u -> buildFastFullResCandidates(u, u, emptyList()) }
-                    pendingExternalDownload = ExternalWebDownloadRequest(
-                        url = null,
-                        referer = sourceUrl,
-                        cookies = cookies,
-                        userAgent = ua,
-                        initialFilename = "$safeTitle.cbz",
-                        mimeType = "application/vnd.comicbook+zip",
-                        galleryPageUrls = chains.map { it.first() },
-                        galleryCandidateChains = chains
-                    )
-                } else {
-                    val endpointHost = AdGuardDnsBlocker.extractHost(blockedEndpointUrl).orEmpty()
-                    val msg = if (blockedEndpointUrl.isNotBlank() && blockedEndpointUrl != sourceUrl && endpointHost.isNotBlank()) {
+            val dispatchFromFallbackScan: () -> Unit = {
+                targetWebView.evaluateJavascript(GALLERY_ZIP_EXTRACTOR_JS) { raw ->
+                    val parsed = parseGalleryZipMetadata(raw, sourceUrl)
+                    if (parsed != null && parsed.second.isNotEmpty()) {
+                        val safeTitle = DeviceDownloadExporter.sanitizeFilename(
+                            parsed.first,
+                            fallback = "imagenes_kuro"
+                        ).removeSuffix(".zip").removeSuffix(".cbz")
+                        val chains = parsed.second.map { u -> buildFastFullResCandidates(u, u, emptyList(), sourceUrl) }
+                        pendingExternalDownload = ExternalWebDownloadRequest(
+                            url = null,
+                            referer = sourceUrl,
+                            cookies = cookies,
+                            userAgent = ua,
+                            initialFilename = "$safeTitle.cbz",
+                            mimeType = "application/vnd.comicbook+zip",
+                            galleryPageUrls = chains.map { it.first() },
+                            galleryCandidateChains = chains
+                        )
+                    } else {
+                        val endpointHost = AdGuardDnsBlocker.extractHost(blockedEndpointUrl).orEmpty()
+                        val msg = if (blockedEndpointUrl.isNotBlank() && blockedEndpointUrl != sourceUrl && endpointHost.isNotBlank()) {
                         s.t(
                             "El enlace externo ($endpointHost) es publicidad o está caído. Usa 'Seleccionar imágenes' desde el menú para bajar estas imágenes.",
                             "The external link ($endpointHost) is an ad/dead mirror. Use 'Select images' from the menu to download these images."
@@ -1237,6 +1238,49 @@ fun WebBrowserScreen(
                     }
                     showMessageState(msg)
                 }
+            }
+            }
+            val manifestJs = com.example.data.web.MaxUrlResolver.buildInlineGalleryDlManifestJs(sourceUrl)
+            if (manifestJs != null) {
+                targetWebView.evaluateJavascript(manifestJs) { rawManifest ->
+                    val parsedManifest = runCatching {
+                        val obj = JSONObject(unwrapScannedJsonPayload(rawManifest ?: ""))
+                        if (!obj.optBoolean("ok", false)) return@runCatching null
+                        val title = obj.optString("title", "").ifBlank { "imagenes_kuro" }
+                        val arr = obj.optJSONArray("chains") ?: return@runCatching null
+                        val list = mutableListOf<List<String>>()
+                        for (i in 0 until arr.length()) {
+                            val sub = arr.optJSONArray(i) ?: continue
+                            val chain = mutableListOf<String>()
+                            for (j in 0 until sub.length()) {
+                                val u = sub.optString(j).trim()
+                                if (u.startsWith("http", true)) chain.add(u)
+                            }
+                            if (chain.isNotEmpty()) list.add(chain)
+                        }
+                        if (list.isEmpty()) null else title to list
+                    }.getOrNull()
+                    if (parsedManifest != null) {
+                        val safeTitle = DeviceDownloadExporter.sanitizeFilename(
+                            parsedManifest.first,
+                            fallback = "imagenes_kuro"
+                        ).removeSuffix(".zip").removeSuffix(".cbz")
+                        pendingExternalDownload = ExternalWebDownloadRequest(
+                            url = null,
+                            referer = sourceUrl,
+                            cookies = cookies,
+                            userAgent = ua,
+                            initialFilename = "$safeTitle.cbz",
+                            mimeType = "application/vnd.comicbook+zip",
+                            galleryPageUrls = parsedManifest.second.map { it.first() },
+                            galleryCandidateChains = parsedManifest.second
+                        )
+                    } else {
+                        dispatchFromFallbackScan()
+                    }
+                }
+            } else {
+                dispatchFromFallbackScan()
             }
         }
     }
@@ -1789,41 +1833,76 @@ fun WebBrowserScreen(
         }
         val liveUa = runCatching { webView.settings.userAgentString.orEmpty() }.getOrDefault("")
         val liveCookies = runCatching { CookieManager.getInstance().getCookie(liveUrl).orEmpty() }.getOrDefault("")
-        val seenPrimary = HashSet<String>()
-        val chains = mutableListOf<List<String>>()
-        snapshot.chapters.forEach { ch ->
-            ch.items.forEach { item ->
-                val rawUrl = item.url.trim()
-                val preferred = item.highResUrl?.trim().takeUnless { it.isNullOrBlank() } ?: rawUrl
-                val chain = buildFastFullResCandidates(preferred, rawUrl, item.candidateUrls)
-                if (chain.isNotEmpty() && seenPrimary.add(chain.first())) {
-                    chains.add(chain)
+        fun finishWithManifest(byPageManifest: Map<String, List<String>>) {
+            val seenPrimary = HashSet<String>()
+            val chains = mutableListOf<List<String>>()
+            snapshot.chapters.forEach { ch ->
+                ch.items.forEach { item ->
+                    val rawUrl = item.url.trim()
+                    val preferred = item.highResUrl?.trim().takeUnless { it.isNullOrBlank() } ?: rawUrl
+                    val pageNum = com.example.data.web.MaxUrlResolver.extractGalleryPageNumber(preferred)
+                        ?: com.example.data.web.MaxUrlResolver.extractGalleryPageNumber(rawUrl)
+                    val manifestChain = pageNum?.let { byPageManifest[it] }
+                    val chain = if (!manifestChain.isNullOrEmpty()) {
+                        (manifestChain + buildFastFullResCandidates(preferred, rawUrl, item.candidateUrls, liveUrl)).distinct()
+                    } else {
+                        buildFastFullResCandidates(preferred, rawUrl, item.candidateUrls, liveUrl)
+                    }
+                    if (chain.isNotEmpty() && seenPrimary.add(chain.first())) {
+                        chains.add(chain)
+                    }
                 }
             }
-        }
-        if (chains.isEmpty()) {
-            showMessageState(
-                s.t(
-                    "No se encontraron enlaces de imagen válidos.",
-                    "No valid image links found."
+            if (chains.isEmpty()) {
+                showMessageState(
+                    s.t(
+                        "No se encontraron enlaces de imagen válidos.",
+                        "No valid image links found."
+                    )
                 )
+                return
+            }
+            val safeTitle = DeviceDownloadExporter.sanitizeFilename(
+                snapshot.mangaTitle.ifBlank { pageTitle.ifBlank { "imagenes_kuro" } },
+                fallback = "imagenes_kuro"
+            ).removeSuffix(".zip").removeSuffix(".cbz")
+            pendingExternalDownload = ExternalWebDownloadRequest(
+                url = null,
+                referer = liveUrl,
+                cookies = liveCookies,
+                userAgent = liveUa,
+                initialFilename = "$safeTitle.cbz",
+                mimeType = "application/vnd.comicbook+zip",
+                galleryPageUrls = chains.map { it.first() },
+                galleryCandidateChains = chains
             )
-            return
         }
-        val safeTitle = DeviceDownloadExporter.sanitizeFilename(
-            snapshot.mangaTitle.ifBlank { pageTitle.ifBlank { "imagenes_kuro" } },
-            fallback = "imagenes_kuro"
-        ).removeSuffix(".zip").removeSuffix(".cbz")
-        pendingExternalDownload = ExternalWebDownloadRequest(
-            url = null,
-            referer = liveUrl,
-            cookies = liveCookies,
-            userAgent = liveUa,
-            initialFilename = "$safeTitle.cbz",
-            mimeType = "application/vnd.comicbook+zip",
-            galleryPageUrls = chains.map { it.first() },
-            galleryCandidateChains = chains
-        )
+        val manifestJs = com.example.data.web.MaxUrlResolver.buildInlineGalleryDlManifestJs(liveUrl)
+        if (manifestJs != null) {
+            webView.evaluateJavascript(manifestJs) { rawManifest ->
+                val byPage = runCatching {
+                    val obj = JSONObject(unwrapScannedJsonPayload(rawManifest ?: ""))
+                    if (!obj.optBoolean("ok", false)) return@runCatching emptyMap<String, List<String>>()
+                    val bp = obj.optJSONObject("byPage") ?: return@runCatching emptyMap<String, List<String>>()
+                    val map = HashMap<String, List<String>>()
+                    val keys = bp.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val arr = bp.optJSONArray(k) ?: continue
+                        val list = mutableListOf<String>()
+                        for (i in 0 until arr.length()) {
+                            val u = arr.optString(i).trim()
+                            if (u.startsWith("http", true)) list.add(u)
+                        }
+                        if (list.isNotEmpty()) map[k] = list
+                    }
+                    map
+                }.getOrDefault(emptyMap())
+                finishWithManifest(byPage)
+            }
+        } else {
+            finishWithManifest(emptyMap())
+        }
     }
 
     fun startAutoCbzRunner(
@@ -9287,35 +9366,15 @@ private fun decodeFastPreviewBitmap(bytes: ByteArray, maxDim: Int = 320): Bitmap
 private fun buildFastFullResCandidates(
     preferredUrl: String,
     rawUrl: String,
-    existingCandidates: List<String>
+    existingCandidates: List<String>,
+    pageUrl: String = ""
 ): List<String> {
-    val combined = LinkedHashSet<String>()
-    fun addIfValid(raw: String?) {
-        val u = raw?.trim().orEmpty()
-        if (u.startsWith("http://", true) || u.startsWith("https://", true) || u.startsWith("data:image/", true)) {
-            if (!u.startsWith("data:image/svg", true)) combined.add(u)
-        }
-    }
-    val pref = preferredUrl.trim()
-    val orig = rawUrl.trim()
-    val canDerivePref = pref.startsWith("http", true)
-    val canDeriveOrig = orig.startsWith("http", true) && !orig.equals(pref, ignoreCase = true)
-
-    // Derived full-resolution URLs first (e.g. nhentai t* -> i*, resize proxies, srcset)
-    if (canDerivePref) {
-        WebMangaCreator.deriveFullResolutionCandidates(pref, includeSpeculative = false).forEach(::addIfValid)
-    }
-    if (canDeriveOrig) {
-        WebMangaCreator.deriveFullResolutionCandidates(orig, includeSpeculative = false).forEach(::addIfValid)
-    }
-    addIfValid(pref)
-    existingCandidates.forEach(::addIfValid)
-    addIfValid(orig)
-
-    if (combined.isEmpty()) return emptyList()
-    val fullRes = combined.filter { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
-    val thumbs = combined.filter { WebPageImageScanner.isLikelyThumbnailUrl(it) }
-    return (fullRes + thumbs).distinct().take(12)
+    return com.example.data.web.MaxUrlResolver.resolve(
+        rawUrl = rawUrl,
+        preferredHighResUrl = preferredUrl,
+        existingCandidates = existingCandidates,
+        pageUrl = pageUrl
+    ).candidates
 }
 
 private fun dirKeyOfUrl(url: String): String {
@@ -9526,6 +9585,7 @@ private suspend fun packGalleryPagesToZip(
                         return
                     }
                     val pageUrl = chain[pos]
+                    val maxUrlHeaders = com.example.data.web.MaxUrlResolver.getRequiredHeaders(pageUrl, referer)
                     val req = Request.Builder()
                         .url(pageUrl)
                         .header("User-Agent", ua)
@@ -9535,7 +9595,7 @@ private suspend fun packGalleryPagesToZip(
                         .header("Sec-Fetch-Mode", "no-cors")
                         .header("Sec-Fetch-Site", "cross-site")
                         .apply {
-                            if (referer.isNotBlank()) header("Referer", referer)
+                            maxUrlHeaders.forEach { (k, v) -> header(k, v) }
                             val ck = cookiesFor(pageUrl)
                             if (ck.isNotBlank()) header("Cookie", ck)
                         }
@@ -9618,7 +9678,9 @@ private suspend fun packGalleryPagesToZip(
                 }
 
                 for ((idx, pageUrl) in httpEntries) {
-                    enqueueCandidate(idx, orderedChainFor(idx, pageUrl), 0)
+                    val ordered = orderedChainFor(idx, pageUrl)
+                    val fullResOnly = ordered.filter { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
+                    enqueueCandidate(idx, if (fullResOnly.isNotEmpty()) fullResOnly else ordered, 0)
                 }
 
                 try {
