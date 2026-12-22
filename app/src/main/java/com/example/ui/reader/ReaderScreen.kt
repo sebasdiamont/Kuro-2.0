@@ -1169,23 +1169,67 @@ fun ReaderScreen(
                     modifier = Modifier.align(Alignment.Center)
                 )
 
-                // Persistent floating bottom button: direct ON/OFF toggle «Traducir manga»
-                MangaTranslateFloatingButton(
-                    isEnabled = isTranslationEnabled,
-                    progress = translationProgress,
-                    onClick = {
-                        if (isTranslationEnabled) {
-                            isTranslationEnabled = false
-                            translationCoordinator.stopAndClearSession()
-                        } else {
-                            isTranslationEnabled = true
-                        }
-                    },
+                // Show floating bottom button only when controls are visible or actively translating
+                val showTranslateFab = showControls || (isTranslationEnabled && translationProgress.isActivelyWorking)
+                AnimatedVisibility(
+                    visible = showTranslateFab,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
                         .padding(bottom = translateFabBottomOffset)
-                )
+                ) {
+                    MangaTranslateFloatingButton(
+                        isEnabled = isTranslationEnabled,
+                        progress = translationProgress,
+                        onClick = {
+                            if (isTranslationEnabled) {
+                                isTranslationEnabled = false
+                                translationCoordinator.stopAndClearSession()
+                            } else {
+                                isTranslationEnabled = true
+                            }
+                        }
+                    )
+                }
+
+                // Minimal top icon button to disable translation once finished in full-screen mode
+                val showCompactTopOffButton = !showControls && isTranslationEnabled && !translationProgress.isActivelyWorking
+                val hasTopCenterProgressBar = hasTranslationStatus && progressUiVisibility == MangaProgressUiVisibility.COMPACT_TOP_BAR
+                AnimatedVisibility(
+                    visible = showCompactTopOffButton,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(if (hasTopCenterProgressBar) Alignment.TopStart else Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(
+                            top = 8.dp,
+                            start = if (hasTopCenterProgressBar) 12.dp else 0.dp
+                        )
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xFF14141B).copy(alpha = 0.78f))
+                            .border(1.dp, kuro.accent.copy(alpha = 0.85f), RoundedCornerShape(50))
+                            .clickable {
+                                isTranslationEnabled = false
+                                translationCoordinator.stopAndClearSession()
+                            }
+                            .testTag("reader_translate_off_top_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Translate,
+                            contentDescription = "Desactivar traducción",
+                            tint = kuro.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
 
                 // Bottom HUD
                 AnimatedVisibility(

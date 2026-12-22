@@ -45,10 +45,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -89,12 +96,15 @@ import com.example.data.model.SupportedFormat
 import com.example.data.video.VideoDownloadForegroundService
 import com.example.data.web.BraveShieldsEngine
 import com.example.data.web.HiddenWebViewHost
+import com.example.data.gen.GeneratedImageStore
 import com.example.data.web.KuroDownloadWorker
 import com.example.ui.KuroViewModel
 import com.example.ui.NavTab
 import com.example.ui.components.HeaderAndFilters
 import com.example.ui.components.KuroBottomNavigationBar
 import com.example.ui.components.KuroNavigationRail
+import com.example.ui.components.MangaCoverImage
+import com.example.ui.screens.HomeRecentPhoto
 import com.example.ui.modals.AddToCollectionModal
 import com.example.ui.modals.AudiobookPlayerSheet
 import com.example.ui.modals.AutoChapterCrawlerModal
@@ -233,12 +243,28 @@ fun KuroLibraryApp(
     val musicExploreUiState by viewModel.musicExploreUiState.collectAsStateWithLifecycle()
     val musicDetailUiState by viewModel.musicDetailUiState.collectAsStateWithLifecycle()
     val musicSearchHistory by viewModel.musicSearchHistory.collectAsStateWithLifecycle()
+    val genUiState by genViewModel.uiState.collectAsStateWithLifecycle()
     val incompleteMangaIds = remember(offlineStatuses) {
         offlineStatuses.filterValues { !it.isComplete }.keys
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val homeRecentPhotos = remember(genUiState.history, context) {
+        genUiState.history.mapNotNull { rec ->
+            val file = GeneratedImageStore.imageFileFor(context, rec)
+            if (file.exists()) {
+                HomeRecentPhoto(
+                    id = rec.id,
+                    title = rec.positivePrompt.trim().take(48),
+                    filePath = file.absolutePath,
+                    timestamp = rec.createdAtMs
+                )
+            } else {
+                null
+            }
+        }
+    }
     val webScope = rememberCoroutineScope()
     val webHolder = remember(context) { createPersistentKuroWebHolder(context, webScope) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -313,6 +339,7 @@ fun KuroLibraryApp(
     // Pending SAF action parameters
     var pendingImportStrategy by remember { mutableStateOf(StorageType.INTERNAL) }
     var pendingCoverManga by remember { mutableStateOf<MangaItem?>(null) }
+    var showMangaCoverPicker by remember { mutableStateOf<MangaItem?>(null) }
     var pendingConvertMangaId by remember { mutableStateOf<String?>(null) }
     var pendingJsonBackupSpec by remember { mutableStateOf<Pair<BackupScope, BackupCustomOptions>?>(null) }
     var pendingSelectiveExport by remember { mutableStateOf<Pair<Set<String>, BackupExportFormat>?>(null) }
@@ -870,7 +897,10 @@ fun KuroLibraryApp(
                                                     },
                                                     onOpenAutoManga = { viewModel.openAutoMangaPipelineModal() },
                                                     onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
-                                                    onOpenMediaDownloader = { viewModel.openVideoUrlDownloader() }
+                                                    onOpenMediaDownloader = { viewModel.openVideoUrlDownloader() },
+                                                    recentVideos = videos,
+                                                    recentPhotos = homeRecentPhotos,
+                                                    onOpenVideo = viewModel::playVideo
                                                 )
                                             }
 
@@ -1147,7 +1177,10 @@ fun KuroLibraryApp(
                                                             viewModel.navigateToTab(NavTab.LIBRARY)
                                                         }
                                                     }
-                                                }
+                                                },
+                                                onSaveSeriesWithCover = viewModel::saveSeriesWithOptionalCover,
+                                                onUpdateSeriesCoverUri = viewModel::updateSeriesCoverFromUri,
+                                                onUpdateSeriesCoverPath = viewModel::updateSeriesCoverPath
                                             )
 
                                             NavTab.COLLECTIONS -> CollectionsScreen(
@@ -1797,8 +1830,7 @@ fun KuroLibraryApp(
                 onManageCollections = { viewModel.openCollectionAssignModal(detailsManga.id) },
                 onManageChapters = { viewModel.openChapterManager(detailsManga.id) },
                 onChangeCover = {
-                    pendingCoverManga = detailsManga
-                    coverPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    showMangaCoverPicker = detailsManga
                 },
                 onConvertToInternal = {
                     val uriStr = detailsManga.fileUri
@@ -1832,6 +1864,99 @@ fun KuroLibraryApp(
                 storageOptimizeDetail = uiState.storageOptimizeDetail,
                 onOptimizeStorage = { preset ->
                     viewModel.optimizeMangaStorage(detailsManga.id, preset)
+                }
+            )
+        }
+
+        showMangaCoverPicker?.let { coverTarget ->
+            val coverCandidates = remember(mangas) {
+                mangas.filter { it.coverPath.isNotBlank() }.sortedBy { it.title.lowercase() }
+            }
+            AlertDialog(
+                onDismissRequest = { showMangaCoverPicker = null },
+                containerColor = kuro.bgCard,
+                title = {
+                    Text(
+                        text = if (kuroStrings.isEnglish) "Change cover" else "Cambiar portada",
+                        color = kuro.textPrimary
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = {
+                                pendingCoverManga = coverTarget
+                                showMangaCoverPicker = null
+                                coverPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 46.dp)
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = if (kuroStrings.isEnglish) "  Choose from gallery" else "  Elegir imagen de galería",
+                                maxLines = 1
+                            )
+                        }
+                        if (coverCandidates.isNotEmpty()) {
+                            Text(
+                                text = if (kuroStrings.isEnglish) "Or use another item's cover:" else "O usar la portada de cualquier obra:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = kuro.textSecondary
+                            )
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(3),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(260.dp)
+                            ) {
+                                items(coverCandidates, key = { it.id }) { candidate ->
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                viewModel.updateMangaCoverPath(coverTarget, candidate.coverPath)
+                                                showMangaCoverPicker = null
+                                            }
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(0.72f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(
+                                                    width = if (coverTarget.coverPath == candidate.coverPath) 2.dp else 1.dp,
+                                                    color = if (coverTarget.coverPath == candidate.coverPath) kuro.accent else kuro.border,
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                        ) {
+                                            MangaCoverImage(candidate.coverPath, candidate.title, Modifier.fillMaxSize())
+                                        }
+                                        Text(
+                                            text = candidate.title,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showMangaCoverPicker = null }) {
+                        Text(if (kuroStrings.isEnglish) "Close" else "Cerrar", color = kuro.textSecondary)
+                    }
                 }
             )
         }

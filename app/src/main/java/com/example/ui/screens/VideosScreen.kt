@@ -38,16 +38,22 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MovieFilter
@@ -1254,51 +1260,79 @@ fun LibrarySectionSwitcherStrip(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
-    Surface(
-        color = kuro.bgSurface,
-        shape = RoundedCornerShape(14.dp),
+    val tabs = remember(s.isEnglish) {
+        listOf(
+            Triple("all", s.allLabel, Icons.Default.Apps),
+            Triple("manga", "Manga", Icons.Default.AutoStories),
+            Triple("books", s.t("Libros", "Books"), Icons.AutoMirrored.Filled.MenuBook),
+            Triple("series", s.tabSeries, Icons.Default.CollectionsBookmark),
+            Triple("collections", s.tabCollections, Icons.Default.FolderSpecial),
+            Triple("private", s.tabPrivate, Icons.Default.Lock),
+            Triple("history", s.tabHistory, Icons.Default.History)
+        )
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+            .background(kuro.bgBase)
     ) {
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 5.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
         ) {
-            val tabs = listOf(
-                "all" to s.allLabel,
-                "manga" to "Manga",
-                "books" to s.t("Libros", "Books"),
-                "series" to s.tabSeries,
-                "collections" to s.tabCollections,
-                "private" to s.tabPrivate,
-                "history" to s.tabHistory
-            )
-            items(tabs, key = { it.first }) { (key, label) ->
+            items(tabs, key = { it.first }) { (key, label, icon) ->
                 val selected = activeSection == key
-                Box(
-                    contentAlignment = Alignment.Center,
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .heightIn(min = 38.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) kuro.accent else Color.Transparent)
                         .clickable { onSelectSection(key) }
-                        .padding(horizontal = 13.dp, vertical = 7.dp)
+                        .padding(horizontal = 2.dp)
                         .testTag("shelf_tab_$key")
                 ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) Color.White else kuro.textSecondary,
-                        maxLines = 1,
-                        softWrap = false
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) kuro.accent.copy(alpha = 0.12f) else Color.Transparent)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (selected) kuro.accent else kuro.textMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) kuro.textPrimary else kuro.textSecondary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(if (selected) 28.dp else 0.dp)
+                            .height(2.5.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) kuro.accent else Color.Transparent)
                     )
                 }
             }
         }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(kuro.border.copy(alpha = 0.65f))
+        )
     }
 }
 

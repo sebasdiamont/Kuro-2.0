@@ -202,6 +202,7 @@ import com.example.data.web.InteractiveSelectionChapter
 import com.example.data.web.InteractiveVideoSelectionState
 import com.example.data.web.KuroWebTranslatorBridge
 import com.example.data.web.SniffedVideoStream
+import com.example.data.web.TelegramWebPhotoEngine
 import com.example.data.web.TelegramWebVideoEngine
 import com.example.data.web.WebBlobChunkAssembler
 import com.example.data.web.WebInteractiveImageSelector
@@ -315,6 +316,7 @@ class PersistentKuroWebHolder(
             wv.removeJavascriptInterface(WebInteractiveImageSelector.JS_BRIDGE_NAME)
             wv.removeJavascriptInterface(WebInteractiveVideoSelector.JS_BRIDGE_NAME)
             wv.removeJavascriptInterface(TelegramWebVideoEngine.JS_BRIDGE_NAME)
+            wv.removeJavascriptInterface(TelegramWebPhotoEngine.JS_BRIDGE_NAME)
         }
         runCatching { wv.webViewClient = WebViewClient() }
         runCatching { wv.webChromeClient = null }
@@ -737,6 +739,10 @@ class PersistentKuroWebHolder(
         wv.addJavascriptInterface(
             TelegramWebVideoEngine.createJavascriptBridge(),
             TelegramWebVideoEngine.JS_BRIDGE_NAME
+        )
+        wv.addJavascriptInterface(
+            TelegramWebPhotoEngine.createJavascriptBridge(context),
+            TelegramWebPhotoEngine.JS_BRIDGE_NAME
         )
         val videoSelectBridge = object {
             @JavascriptInterface
@@ -1496,13 +1502,52 @@ fun WebBrowserScreen(
                     )
                 }
 
-                // 1. Materialize any canvas:// or blob: items via live WebView before downloading
+                // 0.5. Telegram-only full-resolution photo upgrade (opens selected chat / Shared Media thumbnails in MediaViewer)
+                val isTelegramImagePage = TelegramWebVideoEngine.isTelegramPageUrl(liveUrl)
+                val resolvedTelegramPhotos = if (isTelegramImagePage) {
+                    val tgTargets = refreshedChapters.flatMap { it.items }
+                        .distinctBy { it.key }
+                        .map { item ->
+                            TelegramWebPhotoEngine.PhotoTarget(
+                                key = item.key,
+                                url = item.highResUrl?.takeIf { it.isNotBlank() } ?: item.url
+                            )
+                        }
+                    if (tgTargets.isNotEmpty()) {
+                        TelegramWebPhotoEngine.resolveSelectedPhotosToLocalFiles(
+                            context = context,
+                            webView = webView,
+                            targets = tgTargets,
+                            onProgress = { done, total ->
+                                val statusMsg = s.t(
+                                    "Resolviendo fotos de Telegram ($done/$total)…",
+                                    "Resolving Telegram photos ($done/$total)…"
+                                )
+                                webView.post {
+                                    val cur = interactiveSelectionLatest
+                                    if (cur.isActive && cur.isPreparingDownload) {
+                                        interactiveSelection = cur.copy(prepareStatusText = statusMsg)
+                                    }
+                                }
+                            }
+                        )
+                    } else {
+                        emptyMap()
+                    }
+                } else {
+                    emptyMap()
+                }
+                currentCoroutineContext().ensureActive()
+
+                // 1. Materialize any remaining canvas:// or blob: items via live WebView before downloading
                 val specialKeys = refreshedChapters.flatMap { it.items }
                     .filter {
-                        it.isCanvasDataUri ||
-                            it.url.startsWith("canvas://", ignoreCase = true) ||
-                            it.url.startsWith("blob:", ignoreCase = true) ||
-                            it.highResUrl?.startsWith("blob:", ignoreCase = true) == true
+                        it.key !in resolvedTelegramPhotos && (
+                            it.isCanvasDataUri ||
+                                it.url.startsWith("canvas://", ignoreCase = true) ||
+                                it.url.startsWith("blob:", ignoreCase = true) ||
+                                it.highResUrl?.startsWith("blob:", ignoreCase = true) == true
+                            )
                     }
                     .map { it.key }
                     .distinct()
@@ -1546,16 +1591,29 @@ fun WebBrowserScreen(
                 val materializedChapters = refreshedChapters.map { ch ->
                     ch.copy(
                         items = ch.items.map { item ->
-                            val localFileUri = resolvedLocalMap[item.key]
-                            if (!localFileUri.isNullOrBlank()) {
+                            val tgPhoto = resolvedTelegramPhotos[item.key]
+                            if (tgPhoto != null && tgPhoto.fileUri.isNotBlank()) {
                                 item.copy(
-                                    url = localFileUri,
-                                    highResUrl = localFileUri,
+                                    url = tgPhoto.fileUri,
+                                    highResUrl = tgPhoto.fileUri,
+                                    viewerPageUrl = null,
                                     isCanvasDataUri = false,
-                                    candidateUrls = listOf(localFileUri)
+                                    width = if (tgPhoto.width > 0) tgPhoto.width else item.width,
+                                    height = if (tgPhoto.height > 0) tgPhoto.height else item.height,
+                                    candidateUrls = listOf(tgPhoto.fileUri)
                                 )
                             } else {
-                                item
+                                val localFileUri = resolvedLocalMap[item.key]
+                                if (!localFileUri.isNullOrBlank()) {
+                                    item.copy(
+                                        url = localFileUri,
+                                        highResUrl = localFileUri,
+                                        isCanvasDataUri = false,
+                                        candidateUrls = listOf(localFileUri)
+                                    )
+                                } else {
+                                    item
+                                }
                             }
                         }
                     )
@@ -1573,7 +1631,7 @@ fun WebBrowserScreen(
                 val finalStaged = mutableListOf<StagedWebChapter>()
                 for ((idx, ch) in rawStaged.withIndex()) {
                     currentCoroutineContext().ensureActive()
-                    val needsInvisibleResolution = ch.images.any { img ->
+                    val needsInvisibleResolution = !isTelegramImagePage && ch.images.any { img ->
                         !img.viewerPageUrl.isNullOrBlank() ||
                             img.highResUrl.isNullOrBlank() ||
                             WebPageImageScanner.isLikelyThumbnailUrl(img.highResUrl ?: img.url) ||
@@ -7943,7 +8001,7 @@ private fun ExternalWebDownloadDialog(
     val scope = rememberCoroutineScope()
 
     var filenameText by remember(request) { mutableStateOf(request.initialFilename) }
-    var destination by remember(request) { mutableStateOf(ExternalDownloadDestination.APP_AND_DEVICE) }
+    var destination by remember(request) { mutableStateOf(ExternalDownloadDestination.APP_ONLY) }
     var isDownloading by remember(request) { mutableStateOf(false) }
     var downloadedBytes by remember(request) { mutableLongStateOf(request.preCapturedFile?.length() ?: 0L) }
     var totalBytes by remember(request) { mutableLongStateOf(request.contentLength) }

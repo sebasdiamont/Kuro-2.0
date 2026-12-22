@@ -132,6 +132,7 @@ import com.example.data.web.ManualMangaStagingStore
 import com.example.data.web.NovelAcquisitionSource
 import com.example.data.web.NovelEpubAcquisitionResult
 import com.example.data.web.OnlineVideoDownloaderService
+import com.example.data.web.SeriesMetadataLookup
 import com.example.data.web.TelegramWebVideoEngine
 import com.example.data.web.TranslationProgress
 import com.example.data.web.VideoQualityOption
@@ -1334,6 +1335,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateMangaCoverPath(manga: MangaItem, coverPath: String) {
+        if (coverPath.isBlank()) return
+        viewModelScope.launch {
+            repository.saveManga(manga.copy(coverPath = coverPath))
+            showSnackbar("Portada actualizada")
+        }
+    }
+
     fun deleteManga(mangaId: String, internalOnly: Boolean) {
         viewModelScope.launch {
             repository.deleteManga(mangaId, internalOnly)
@@ -1552,6 +1561,50 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.saveSeries(series)
             showSnackbar("Serie guardada")
+        }
+    }
+
+    fun saveSeriesWithOptionalCover(
+        series: Series,
+        galleryUri: Uri? = null,
+        remoteCoverUrl: String? = null
+    ) {
+        viewModelScope.launch {
+            val resolvedCover = when {
+                galleryUri != null -> runCatching {
+                    FileParserService.copyCoverImageUri(getApplication(), series.id, galleryUri)
+                }.getOrNull() ?: series.coverPath
+                !remoteCoverUrl.isNullOrBlank() -> SeriesMetadataLookup.downloadCoverToLocalFile(
+                    context = getApplication(),
+                    seriesId = series.id,
+                    imageUrl = remoteCoverUrl
+                ) ?: series.coverPath
+                else -> series.coverPath
+            }
+            repository.saveSeries(series.copy(coverPath = resolvedCover))
+            showSnackbar("Serie guardada")
+        }
+    }
+
+    fun updateSeriesCoverFromUri(series: Series, uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val path = FileParserService.copyCoverImageUri(getApplication(), series.id, uri)
+                repository.saveSeries(series.copy(coverPath = path))
+                showSnackbar("Portada de serie actualizada")
+            }.onFailure {
+                showSnackbar("No se pudo actualizar la portada: ${it.message}")
+            }
+        }
+    }
+
+    fun updateSeriesCoverPath(series: Series, coverPath: String?) {
+        viewModelScope.launch {
+            repository.saveSeries(series.copy(coverPath = coverPath?.takeIf { it.isNotBlank() }))
+            showSnackbar(
+                if (coverPath.isNullOrBlank()) "Portada automática restaurada"
+                else "Portada de serie actualizada"
+            )
         }
     }
 

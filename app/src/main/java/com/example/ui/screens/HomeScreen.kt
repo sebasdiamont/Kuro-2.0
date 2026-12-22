@@ -74,10 +74,22 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.data.model.Collection
 import com.example.data.model.KuroFeatureFlags
 import com.example.data.model.MangaItem
 import com.example.data.model.ReadingStatus
+import com.example.data.model.VideoItem
 import com.example.ui.NavTab
 import com.example.ui.components.KuroActionTile
 import com.example.ui.components.KuroSectionHeader
@@ -90,6 +102,20 @@ import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.localizedName
 import com.example.ui.theme.parseHexColor
 import com.example.ui.theme.t
+import java.io.File
+
+data class HomeRecentPhoto(
+    val id: String,
+    val title: String,
+    val filePath: String,
+    val timestamp: Long
+)
+
+private sealed class HomeRecentEntry(val key: String, val timestamp: Long) {
+    class MangaEntry(val manga: MangaItem) : HomeRecentEntry("m_${manga.id}", maxOf(manga.addedDate, manga.lastReadDate))
+    class VideoEntry(val video: VideoItem) : HomeRecentEntry("v_${video.id}", maxOf(video.addedAt, video.lastPlayedAt))
+    class PhotoEntry(val photo: HomeRecentPhoto) : HomeRecentEntry("p_${photo.id}", photo.timestamp)
+}
 
 private data class HomeLibrarySummary(
     val continueReading: List<MangaItem>,
@@ -126,11 +152,15 @@ fun HomeScreen(
     onOpenAutoManga: () -> Unit = {},
     onOpenAutoNovel: () -> Unit = {},
     onOpenMediaDownloader: () -> Unit = {},
+    recentVideos: List<VideoItem> = emptyList(),
+    recentPhotos: List<HomeRecentPhoto> = emptyList(),
+    onOpenVideo: (VideoItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
     var showMoreHome by remember { mutableStateOf(false) }
+    var previewPhoto by remember { mutableStateOf<HomeRecentPhoto?>(null) }
 
     val summary = remember(mangas, collections) {
         val continueList = ArrayList<MangaItem>(16)
@@ -180,6 +210,17 @@ fun HomeScreen(
     val continueReading = summary.continueReading
     val heroManga = continueReading.firstOrNull() ?: mangas.firstOrNull()
     val recentlyAdded = summary.recentlyAdded
+    val mixedRecents = remember(recentlyAdded, recentVideos, recentPhotos) {
+        buildList<HomeRecentEntry> {
+            recentlyAdded.forEach { add(HomeRecentEntry.MangaEntry(it)) }
+            recentVideos.sortedByDescending { maxOf(it.addedAt, it.lastPlayedAt) }.take(8).forEach {
+                add(HomeRecentEntry.VideoEntry(it))
+            }
+            recentPhotos.sortedByDescending { it.timestamp }.take(8).forEach {
+                add(HomeRecentEntry.PhotoEntry(it))
+            }
+        }.sortedByDescending { it.timestamp }.take(18)
+    }
     val favorites = summary.favorites
     val completedCount = summary.completedCount
     val booksCount = summary.booksCount
@@ -587,7 +628,44 @@ fun HomeScreen(
             }
         }
 
-        // 2. Clean 3-action primary bar (calm, spacious, never truncates on small phones)
+        // 2. Recientes (directly below the hero card: mangas, books, videos & photos!)
+        if (mixedRecents.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    KuroSectionHeader(
+                        title = if (s.isEnglish) "Recent" else "Recientes",
+                        actionLabel = if (s.isEnglish) "Library" else "Ver biblioteca",
+                        onAction = { onSelectShelfAndOpenLibrary("all") },
+                        modifier = Modifier.padding(horizontal = 18.dp)
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(mixedRecents, key = { it.key }) { entry ->
+                            when (entry) {
+                                is HomeRecentEntry.MangaEntry -> HomeShelfCoverTile(
+                                    manga = entry.manga,
+                                    isIncomplete = entry.manga.id in incompleteMangaIds,
+                                    onOpenDetails = { onOpenDetails(entry.manga) },
+                                    onRead = { onRead(entry.manga) }
+                                )
+                                is HomeRecentEntry.VideoEntry -> HomeShelfVideoTile(
+                                    video = entry.video,
+                                    onClick = { onOpenVideo(entry.video) }
+                                )
+                                is HomeRecentEntry.PhotoEntry -> HomeShelfPhotoTile(
+                                    photo = entry.photo,
+                                    onClick = { previewPhoto = entry.photo }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Clean 3-action primary bar (calm, spacious, never truncates on small phones)
         item {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -619,33 +697,6 @@ fun HomeScreen(
                     testTag = "home_quick_web",
                     modifier = Modifier.weight(1f)
                 )
-            }
-        }
-
-        // 3. Recently Added Shelf (keeps Home warm & visual without clutter)
-        if (recentlyAdded.isNotEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    KuroSectionHeader(
-                        title = if (s.isEnglish) "Recently added" else "Recientes",
-                        actionLabel = if (s.isEnglish) "Library" else "Ver biblioteca",
-                        onAction = { onSelectShelfAndOpenLibrary("all") },
-                        modifier = Modifier.padding(horizontal = 18.dp)
-                    )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(recentlyAdded, key = { it.id }) { manga ->
-                            HomeShelfCoverTile(
-                                manga = manga,
-                                isIncomplete = manga.id in incompleteMangaIds,
-                                onOpenDetails = { onOpenDetails(manga) },
-                                onRead = { onRead(manga) }
-                            )
-                        }
-                    }
-                }
             }
         }
 
@@ -936,6 +987,59 @@ fun HomeScreen(
             }
         }
     }
+
+    previewPhoto?.let { photo ->
+        AlertDialog(
+            onDismissRequest = { previewPhoto = null },
+            containerColor = kuro.bgCard,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = photo.title.ifBlank { s.t("Foto reciente", "Recent photo") },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { previewPhoto = null }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = s.close, tint = kuro.textSecondary)
+                    }
+                }
+            },
+            text = {
+                AsyncImage(
+                    model = File(photo.filePath),
+                    contentDescription = photo.title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 420.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(kuro.bgBase)
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        previewPhoto = null
+                        onNavigateTab(NavTab.AI_GENERATOR)
+                    }
+                ) {
+                    Text(s.t("Abrir Estudio", "Open Studio"), color = kuro.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { previewPhoto = null }) {
+                    Text(s.close, color = kuro.textSecondary)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1205,6 +1309,221 @@ private fun HomeShelfCoverTile(
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 10.sp,
                     color = if (isIncomplete) kuro.warning else kuro.textMuted,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeShelfVideoTile(
+    video: VideoItem,
+    onClick: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
+    val context = LocalContext.current
+    val thumbPath = video.thumbnailPath
+    var thumbFailed by remember(thumbPath) { mutableStateOf(false) }
+
+    Surface(
+        color = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .width(130.dp)
+            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag("home_shelf_video_${video.id}")
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(178.dp)
+                    .background(kuro.bgElevated)
+            ) {
+                if (!thumbPath.isNullOrBlank() && !thumbFailed) {
+                    val req = remember(thumbPath) {
+                        ImageRequest.Builder(context)
+                            .data(File(thumbPath))
+                            .size(360, 520)
+                            .precision(Precision.INEXACT)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = req,
+                        contentDescription = video.title,
+                        contentScale = ContentScale.Crop,
+                        onError = { thumbFailed = true },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Movie,
+                        contentDescription = null,
+                        tint = kuro.textMuted,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(36.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.2f), Color.Transparent, Color.Black.copy(alpha = 0.68f))
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(kuro.infoAccent.copy(alpha = 0.9f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = s.t("VIDEO", "VIDEO"),
+                        fontFamily = KuroMonoFont,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(kuro.infoAccent)
+                ) {
+                    Icon(Icons.Default.PlayArrow, s.t("Reproducir", "Play"), tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            }
+            Column(
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = video.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = kuro.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (video.durationMs > 0L) formatVideoDuration(video.durationMs) else s.t("Video", "Video"),
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    color = kuro.textMuted,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeShelfPhotoTile(
+    photo: HomeRecentPhoto,
+    onClick: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
+    val context = LocalContext.current
+    var loadFailed by remember(photo.filePath) { mutableStateOf(false) }
+
+    Surface(
+        color = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .width(130.dp)
+            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag("home_shelf_photo_${photo.id}")
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(178.dp)
+                    .background(kuro.bgElevated)
+            ) {
+                if (!loadFailed) {
+                    val req = remember(photo.filePath) {
+                        ImageRequest.Builder(context)
+                            .data(File(photo.filePath))
+                            .size(360, 520)
+                            .precision(Precision.INEXACT)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = req,
+                        contentDescription = photo.title,
+                        contentScale = ContentScale.Crop,
+                        onError = { loadFailed = true },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Image,
+                        contentDescription = null,
+                        tint = kuro.textMuted,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(36.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(kuro.accentSecondary.copy(alpha = 0.9f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = s.t("FOTO", "PHOTO"),
+                        fontFamily = KuroMonoFont,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            Column(
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = photo.title.ifBlank { s.t("Imagen", "Image") },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = kuro.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = s.t("Foto", "Photo"),
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    color = kuro.textMuted,
                     maxLines = 1,
                     softWrap = false
                 )

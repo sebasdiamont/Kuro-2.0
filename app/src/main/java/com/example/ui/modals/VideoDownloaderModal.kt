@@ -122,7 +122,7 @@ data class VideoDownloaderUiState(
     val selectedVideoId: String? = null,
     val selectedOptionId: String? = null,
     val targetFolderId: String? = null,
-    val destination: ExternalDownloadDestination = ExternalDownloadDestination.APP_AND_DEVICE,
+    val destination: ExternalDownloadDestination = ExternalDownloadDestination.APP_ONLY,
     val isDownloading: Boolean = false,
     val isPaused: Boolean = false,
     val pausedStageFilePath: String? = null,

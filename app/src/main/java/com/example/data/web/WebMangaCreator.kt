@@ -94,10 +94,10 @@ object WebMangaCreator {
             .dispatcher(httpDispatcher)
             .connectionPool(ConnectionPool(256, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(9, TimeUnit.SECONDS)
-            .writeTimeout(9, TimeUnit.SECONDS)
-            .callTimeout(14, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .writeTimeout(7, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -109,10 +109,10 @@ object WebMangaCreator {
             .dispatcher(http1Dispatcher)
             .protocols(listOf(Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(128, 5, TimeUnit.MINUTES))
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(9, TimeUnit.SECONDS)
-            .writeTimeout(9, TimeUnit.SECONDS)
-            .callTimeout(14, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .writeTimeout(7, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -173,7 +173,7 @@ object WebMangaCreator {
 
     private fun hostStateFor(hostKey: String): HostTrafficState =
         hostTrafficStates.computeIfAbsent(hostKey) {
-            HostTrafficState(initialLimit = if (isCloudflareSensitiveGalleryHost(hostKey)) 18 else 48)
+            HostTrafficState(initialLimit = if (isCloudflareSensitiveGalleryHost(hostKey)) 28 else 48)
         }
 
     private fun recordHostOutcome(
@@ -187,7 +187,7 @@ object WebMangaCreator {
         val hostKey = extractHostKey(urlStr)
         if (hostKey.isBlank()) return
         val state = hostStateFor(hostKey)
-        val maxCap = if (isCloudflareSensitiveGalleryHost(hostKey)) 28 else 80
+        val maxCap = if (isCloudflareSensitiveGalleryHost(hostKey)) 44 else 80
         val nowMono = System.nanoTime() / 1_000_000L
         synchronized(state.lock) {
             when {
@@ -206,10 +206,10 @@ object WebMangaCreator {
                     state.everRateLimited = true
                     state.consecutiveOk = 0
                     state.consecutiveTransient++
-                    state.maxPermits = (state.maxPermits / 2).coerceAtLeast(3)
-                    val baseWait = if (retryAfterMs > 0L) retryAfterMs else 900L
-                    val jitter = java.util.concurrent.ThreadLocalRandom.current().nextLong(120L, 450L)
-                    val cooldown = (baseWait + jitter).coerceIn(400L, 6_000L)
+                    state.maxPermits = (state.maxPermits / 2).coerceAtLeast(6)
+                    val baseWait = if (retryAfterMs > 0L) retryAfterMs else 500L
+                    val jitter = java.util.concurrent.ThreadLocalRandom.current().nextLong(80L, 300L)
+                    val cooldown = (baseWait + jitter).coerceIn(300L, 2_500L)
                     val targetUntil = nowMono + cooldown
                     if (targetUntil > state.cooldownUntilMonoMs) {
                         state.cooldownUntilMonoMs = targetUntil
@@ -1115,8 +1115,8 @@ object WebMangaCreator {
 
         val maxWorkers = when {
             resourceProfile.isLowRamDevice -> 20
-            totalToDownload >= 1500 -> 52
-            else -> 44
+            totalToDownload >= 1500 -> 64
+            else -> 56
         }
         val workerCount = concurrency.coerceIn(12, maxWorkers).coerceAtMost(pendingTasks.size.coerceAtLeast(1))
 
@@ -1514,10 +1514,16 @@ object WebMangaCreator {
                                     }
 
                                     val done = processedCounter.incrementAndGet()
+                                    val savedCountNow = savedPagesByChapter.sumOf { it.size }
+                                    val displayDone = if (done >= totalToDownload && savedCountNow < totalToDownload) {
+                                        (totalToDownload - 1).coerceAtLeast(0)
+                                    } else {
+                                        done
+                                    }
                                     val nowMono = System.nanoTime() / 1_000_000L
                                     val prevProgressMono = lastProgressEmitMono.get()
-                                    if (done == totalToDownload || (nowMono - prevProgressMono >= 120L && lastProgressEmitMono.compareAndSet(prevProgressMono, nowMono))) {
-                                        onProgress(done, totalToDownload)
+                                    if (displayDone == totalToDownload || (nowMono - prevProgressMono >= 100L && lastProgressEmitMono.compareAndSet(prevProgressMono, nowMono))) {
+                                        onProgress(displayDone, totalToDownload)
                                     }
                                 } catch (ce: CancellationException) {
                                     throw ce
@@ -1526,10 +1532,16 @@ object WebMangaCreator {
                                         lastError = t.message ?: "Error al descargar imagen"
                                     )
                                     val done = processedCounter.incrementAndGet()
+                                    val savedCountNow = savedPagesByChapter.sumOf { it.size }
+                                    val displayDone = if (done >= totalToDownload && savedCountNow < totalToDownload) {
+                                        (totalToDownload - 1).coerceAtLeast(0)
+                                    } else {
+                                        done
+                                    }
                                     val nowMono = System.nanoTime() / 1_000_000L
                                     val prevProgressMono = lastProgressEmitMono.get()
-                                    if (done == totalToDownload || (nowMono - prevProgressMono >= 120L && lastProgressEmitMono.compareAndSet(prevProgressMono, nowMono))) {
-                                        onProgress(done, totalToDownload)
+                                    if (displayDone == totalToDownload || (nowMono - prevProgressMono >= 100L && lastProgressEmitMono.compareAndSet(prevProgressMono, nowMono))) {
+                                        onProgress(displayDone, totalToDownload)
                                     }
                                 }
                             }
@@ -1778,7 +1790,7 @@ object WebMangaCreator {
                                                 isCancelledOrPaused = isRescueCancelled,
                                                 activeCalls = pass2Calls,
                                                 forceCheckAllCandidates = true,
-                                                maxRetriesOverride = 2,
+                                                maxRetriesOverride = 1,
                                                 preferHttp1 = true
                                             )
                                             val payload = out.payload
@@ -1841,7 +1853,7 @@ object WebMangaCreator {
                 }
                 if (pass3Slots.isNotEmpty()) {
                     val pass3Calls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
-                    val pass3Sem = Semaphore(6)
+                    val pass3Sem = Semaphore(8)
                     coroutineScope {
                         val rescueJob = coroutineContext[Job]
                         val isRescueCancelled = { rescueJob?.isActive == false }
@@ -1876,7 +1888,7 @@ object WebMangaCreator {
                                                         pageReferer = chapterReferer,
                                                         adGuardEnabled = true,
                                                         skipHttpBatch = false,
-                                                        timeoutMs = 25_000L
+                                                        timeoutMs = 14_000L
                                                     )
                                                 }.getOrNull()
                                                 if (resolved != null && resolved.imageUrl.isNotBlank()) {
@@ -2288,6 +2300,7 @@ object WebMangaCreator {
             }
 
             onBytesProgress(totalBytesCounter.get())
+            onProgress(totalToDownload, totalToDownload)
 
             // Empaquetado paralelo (prefetch IO multi-hilo con RAM acotada + escritura secuencial STORED en ZIP)
             data class StagedZipSlot(

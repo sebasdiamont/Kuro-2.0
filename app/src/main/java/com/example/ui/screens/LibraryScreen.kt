@@ -170,12 +170,100 @@ fun LibraryScreen(
             onSelectSection = onShelfChange
         )
 
-        // Single compact horizontal tools bar (replaces multi-row oversized tool boxes)
+        // Editorial section title + live count badge + clean select toggle
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = when (normalizedShelf) {
+                        "books" -> s.t("Libros", "Books")
+                        "manga" -> "Manga"
+                        else -> s.t("Tu biblioteca", "Your library")
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.textPrimary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(kuro.bgElevated)
+                        .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "${displayList.size}",
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.accent,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            if (displayList.isNotEmpty()) {
+                Surface(
+                    color = if (selectionMode) kuro.accent else kuro.bgSurface,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .border(
+                            1.dp,
+                            if (selectionMode) kuro.accent else kuro.border,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            selectionMode = !selectionMode
+                            if (!selectionMode) selectedIds = emptySet()
+                        }
+                        .testTag("library_multiselect_toggle")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Checklist,
+                            contentDescription = s.t("Selección múltiple", "Multi-select"),
+                            tint = if (selectionMode) Color.White else kuro.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (selectionMode) s.t("Listo", "Done") else s.t("Seleccionar", "Select"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selectionMode) Color.White else kuro.textPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+
+        // Sleek horizontal action dock
         if (!selectionMode) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp)
             ) {
                 if ((normalizedShelf == "manga" || normalizedShelf == "all") && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
                     item {
@@ -229,68 +317,6 @@ fun LibraryScreen(
                             accent = kuro.accent,
                             onClick = onOpenWordBridgeCloud,
                             testTag = "library_wordbridge_cloud_btn"
-                        )
-                    }
-                }
-            }
-        }
-
-        // Count & selection row
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 2.dp)
-        ) {
-            Text(
-                text = when (normalizedShelf) {
-                    "books" -> s.t("${displayList.size} libro(s)", "${displayList.size} book(s)")
-                    "manga" -> s.t("${displayList.size} manga(s)", "${displayList.size} manga")
-                    else -> s.t("${displayList.size} obra(s)", "${displayList.size} item(s)")
-                },
-                fontFamily = KuroMonoFont,
-                style = MaterialTheme.typography.labelSmall,
-                color = kuro.textMuted,
-                maxLines = 1,
-                softWrap = false
-            )
-            if (displayList.isNotEmpty()) {
-                Surface(
-                    color = if (selectionMode) kuro.accentSubtle else kuro.bgSurface,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .heightIn(min = 38.dp)
-                        .border(
-                            1.dp,
-                            if (selectionMode) kuro.accent else kuro.border,
-                            RoundedCornerShape(10.dp)
-                        )
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            selectionMode = !selectionMode
-                            if (!selectionMode) selectedIds = emptySet()
-                        }
-                        .testTag("library_multiselect_toggle")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Checklist,
-                            contentDescription = s.t("Selección múltiple", "Multi-select"),
-                            tint = if (selectionMode) kuro.accent else kuro.textSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = if (selectionMode) s.t("Listo", "Done") else s.t("Seleccionar", "Select"),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (selectionMode) kuro.accent else kuro.textSecondary,
-                            maxLines = 1,
-                            softWrap = false
                         )
                     }
                 }
@@ -771,28 +797,36 @@ private fun LibraryToolPill(
     val kuro = LocalKuroColors.current
     Surface(
         color = if (highlighted) accent.copy(alpha = 0.14f) else kuro.bgCard,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier
-            .heightIn(min = 42.dp)
+            .heightIn(min = 44.dp)
             .border(
                 1.dp,
-                if (highlighted) accent.copy(alpha = 0.55f) else kuro.border,
-                RoundedCornerShape(12.dp)
+                if (highlighted) accent.copy(alpha = 0.5f) else kuro.border,
+                RoundedCornerShape(14.dp)
             )
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(start = 8.dp, end = 12.dp, top = 7.dp, bottom = 7.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(accent.copy(alpha = if (highlighted) 0.22f else 0.14f))
+            ) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = if (highlighted) FontWeight.Bold else FontWeight.SemiBold,
                 color = kuro.textPrimary,
                 maxLines = 1,
                 softWrap = false
