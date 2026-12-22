@@ -105,6 +105,11 @@ object WebInteractiveVideoSelector {
         val rawUrl = obj.optString("url").trim()
         val mid = obj.optString("mid").trim()
         val clientKind = obj.optString("clientKind", "any").trim()
+        val peerId = obj.optString("peerId", "").trim()
+        val subIdx = obj.optInt("subIdx", 0).coerceAtLeast(0)
+        val scrollTop = obj.optInt("scrollTop", -1)
+        val distFromBottom = obj.optInt("distFromBottom", -1)
+        val shared = obj.optInt("shared", 0)
         if (key.isBlank()) return null
 
         val title = obj.optString("title").trim().ifBlank { "Vídeo Web" }
@@ -123,6 +128,12 @@ object WebInteractiveVideoSelector {
                 hostMode = "stream",
                 params = mapOf(
                     "src" to rawUrl,
+                    "mid" to mid,
+                    "sub" to subIdx.toString(),
+                    "peer" to peerId,
+                    "st" to scrollTop.toString(),
+                    "db" to distFromBottom.toString(),
+                    "sh" to shared.toString(),
                     "size" to sizeBytes.toString(),
                     "mime" to mimeType,
                     "tab" to tabId
@@ -132,6 +143,12 @@ object WebInteractiveVideoSelector {
                 hostMode = "blob",
                 params = mapOf(
                     "blobUrl" to rawUrl,
+                    "mid" to mid,
+                    "sub" to subIdx.toString(),
+                    "peer" to peerId,
+                    "st" to scrollTop.toString(),
+                    "db" to distFromBottom.toString(),
+                    "sh" to shared.toString(),
                     "size" to sizeBytes.toString(),
                     "mime" to mimeType,
                     "tab" to tabId
@@ -141,6 +158,12 @@ object WebInteractiveVideoSelector {
                 hostMode = "mse",
                 params = mapOf(
                     "blobUrl" to rawUrl,
+                    "mid" to mid,
+                    "sub" to subIdx.toString(),
+                    "peer" to peerId,
+                    "st" to scrollTop.toString(),
+                    "db" to distFromBottom.toString(),
+                    "sh" to shared.toString(),
                     "size" to sizeBytes.toString(),
                     "mime" to mimeType,
                     "tab" to tabId
@@ -151,6 +174,11 @@ object WebInteractiveVideoSelector {
                 params = mapOf(
                     "mid" to mid,
                     "kind" to clientKind,
+                    "sub" to subIdx.toString(),
+                    "peer" to peerId,
+                    "st" to scrollTop.toString(),
+                    "db" to distFromBottom.toString(),
+                    "sh" to shared.toString(),
                     "size" to sizeBytes.toString(),
                     "mime" to mimeType,
                     "tab" to tabId
@@ -227,14 +255,17 @@ object WebInteractiveVideoSelector {
             var STYLE_ID = '__kuro_vsel_style';
 
             var active = false;
+            var suspended = false;
             var selectedKeys = [];
             var selectedOrderMap = Object.create(null);
-            var candidates = []; // [{ key, el, kind, url, mid, title, duration, sizeBytes, width, height, mimeType, poster, clientKind }]
+            var candidates = []; // [{ key, el, kind, url, mid, peerId, subIdx, scrollTop, distFromBottom, shared, title, duration, sizeBytes, width, height, mimeType, poster, clientKind }]
             var boxesByKey = Object.create(null);
             var lastReportedCount = -1;
             var listenersAttached = false;
             var rafId = null;
             var rescanTimer = null;
+            var scrollScanTimer = null;
+            var lastScrollScanAt = 0;
             var observer = null;
             var touchStartX = 0;
             var touchStartY = 0;
@@ -309,42 +340,98 @@ object WebInteractiveVideoSelector {
                 }
             }
 
+            function getPeerScope() {
+                try {
+                    var h = String(location.hash || '').split('?')[0];
+                    if (h && h.length > 1) return h.replace(/^#/, '');
+                } catch (_) {}
+                return location.pathname || 'tg';
+            }
+
+            function findScrollInfo(el) {
+                var cur = el;
+                while (cur && cur !== document.body && cur !== document.documentElement) {
+                    try {
+                        var cs = window.getComputedStyle ? window.getComputedStyle(cur) : null;
+                        var oy = (cs && cs.overflowY) || '';
+                        if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && cur.scrollHeight > cur.clientHeight + 40) {
+                            var st = Math.round(cur.scrollTop || 0);
+                            var db = Math.max(0, Math.round((cur.scrollHeight - cur.clientHeight) - st));
+                            var shared = !!(cur.closest && cur.closest('.search-super, .SharedMedia, .search-super-content-media, .shared-media-tab'));
+                            return { st: st, db: db, shared: shared ? 1 : 0 };
+                        }
+                    } catch (_) {}
+                    cur = cur.parentElement;
+                }
+                return { st: -1, db: -1, shared: 0 };
+            }
+
             function extractMeta(el) {
                 var container = el && el.closest
-                    ? el.closest('[data-mid], [data-message-id], .bubble, .Message, .tgme_widget_message, .media-viewer-whole, #MediaViewer, .MediaViewer, article, figure')
+                    ? el.closest('[data-mid], [data-message-id], .grid-item[data-mid], .Media[data-message-id], .bubble, .Message, .tgme_widget_message, .media-viewer-whole, #MediaViewer, .MediaViewer, article, figure')
                     : null;
                 var mid = '';
+                var peerId = getPeerScope();
+                var subIdx = 0;
                 var caption = '';
                 var sender = '';
                 var durBadge = '';
                 var sizeBytes = -1;
                 var fileName = '';
                 var posterHttp = '';
+                var scrollInfo = { st: -1, db: -1, shared: 0 };
                 if (container) {
                     mid = container.getAttribute('data-mid') || container.getAttribute('data-message-id') || '';
                     if (!mid && container.getAttribute && container.getAttribute('data-post')) {
                         mid = 'post:' + container.getAttribute('data-post');
                     }
-                    if (!mid && container.id && container.id.indexOf('message') === 0) {
-                        mid = container.id.replace(/^message-?/, '');
+                    if (!mid && container.id) {
+                        var idMatch = container.id.match(/^(?:message|shared-media)-?(-?\d+)$/i);
+                        if (idMatch && idMatch[1]) mid = idMatch[1];
                     }
+                    var dp = container.getAttribute('data-peer-id') || (container.closest && container.closest('[data-peer-id]') ? container.closest('[data-peer-id]').getAttribute('data-peer-id') : '');
+                    if (dp) peerId = dp;
+                    var albumSlot = el && el.closest ? el.closest('.album-item, .grouped-item, .media-container, .Media, .grid-item') : null;
+                    if (albumSlot && container !== albumSlot) {
+                        var siblings = container.querySelectorAll('.album-item, .grouped-item');
+                        for (var si = 0; si < siblings.length; si++) {
+                            if (siblings[si] === albumSlot) {
+                                subIdx = si;
+                                break;
+                            }
+                        }
+                    }
+                    scrollInfo = findScrollInfo(container);
                     var capEl = container.querySelector('.translatable-message, .text-content, .tgme_widget_message_text, .media-viewer-caption, .caption, figcaption, h1, h2, h3');
                     if (capEl) caption = cleanText(capEl.innerText || capEl.textContent);
                     var fnEl = container.querySelector('.document-name, .file-title, .audio-title');
                     if (fnEl) fileName = cleanText(fnEl.innerText || fnEl.textContent);
                     var peerEl = container.querySelector('.peer-title, .message-title, .tgme_widget_message_author_name, .media-viewer-name');
                     if (peerEl) sender = cleanText(peerEl.innerText || peerEl.textContent);
-                    var timeEl = container.querySelector('.video-time, .video-duration, .tgme_widget_message_video_duration, .duration');
+                    var timeEl = container.querySelector('.video-time, .video-duration, .tgme_widget_message_video_duration, .message-media-duration, .duration');
                     if (timeEl) durBadge = cleanText(timeEl.innerText || timeEl.textContent);
                     var sizeEl = container.querySelector('.document-size, .file-subtitle, .video-size');
                     if (sizeEl) sizeBytes = parseSizeText(sizeEl.innerText || sizeEl.textContent);
                     if (sizeBytes <= 0 && durBadge) sizeBytes = parseSizeText(durBadge);
                     var imgEl = container.querySelector('img.media-photo, img.thumbnail, img');
-                    if (imgEl && imgEl.src && imgEl.src.indexOf('http') === 0) {
+                    if (imgEl && imgEl.src && (imgEl.src.indexOf('http') === 0 || imgEl.src.indexOf('blob:') === 0)) {
                         posterHttp = imgEl.src;
                     }
                 }
-                return { mid: mid, caption: caption, sender: sender, durBadge: durBadge, sizeBytes: sizeBytes, fileName: fileName, posterHttp: posterHttp };
+                return {
+                    mid: mid,
+                    peerId: peerId,
+                    subIdx: subIdx,
+                    scrollTop: scrollInfo.st,
+                    distFromBottom: scrollInfo.db,
+                    shared: scrollInfo.shared,
+                    caption: caption,
+                    sender: sender,
+                    durBadge: durBadge,
+                    sizeBytes: sizeBytes,
+                    fileName: fileName,
+                    posterHttp: posterHttp
+                };
             }
 
             function ensureStylesAndRoot() {
@@ -387,20 +474,30 @@ object WebInteractiveVideoSelector {
             }
 
             function scanCandidates() {
+                if (!active || suspended) return;
                 var found = [];
                 var seenKeys = Object.create(null);
-                var seenMids = Object.create(null);
+                var seenSlots = Object.create(null);
                 var hooks = window.__kuroTgHooks || {};
+                if (hooks.syncPerfStreams) hooks.syncPerfStreams();
                 var blobMap = hooks.blobMap || {};
                 var msByUrl = hooks.msByUrl || {};
                 var isTg = (location.hostname || '').indexOf('telegram') !== -1 || (location.hostname || '') === 't.me';
                 var clientKind = (location.pathname.indexOf('/a') === 0) ? 'a' : ((location.pathname.indexOf('/k') === 0) ? 'k' : 'any');
 
+                function buildStableKey(meta, absUrlVal) {
+                    if (isTg && meta && meta.mid) {
+                        return 'tg:' + (meta.peerId || 'tg') + ':' + meta.mid + (meta.subIdx > 0 ? ('#' + meta.subIdx) : '');
+                    }
+                    return 'url:' + absUrlVal;
+                }
+
                 function addCandidate(c) {
                     if (!c || !c.key || seenKeys[c.key]) return;
-                    if (c.mid && seenMids[c.mid]) return;
+                    var slotId = c.mid ? (c.mid + '#' + (c.subIdx || 0)) : '';
+                    if (slotId && seenSlots[slotId]) return;
                     seenKeys[c.key] = true;
-                    if (c.mid) seenMids[c.mid] = true;
+                    if (slotId) seenSlots[slotId] = true;
                     found.push(c);
                 }
 
@@ -476,13 +573,18 @@ object WebInteractiveVideoSelector {
                     if (!title) {
                         title = meta.sender ? ('Telegram · ' + meta.sender) : cleanText(document.title || 'Vídeo web');
                     }
-                    var vKey = meta.mid ? ('mid:' + meta.mid) : ('url:' + abs);
+                    var vKey = buildStableKey(meta, abs);
                     addCandidate({
                         key: vKey,
                         el: v,
                         kind: kind,
                         url: abs,
                         mid: meta.mid,
+                        peerId: meta.peerId,
+                        subIdx: meta.subIdx,
+                        scrollTop: meta.scrollTop,
+                        distFromBottom: meta.distFromBottom,
+                        shared: meta.shared,
                         title: title.slice(0, 100),
                         duration: dur,
                         sizeBytes: size,
@@ -494,20 +596,26 @@ object WebInteractiveVideoSelector {
                     });
                 }
 
-                // 2. Telegram / t.me unplayed video bubbles & video documents
+                // 2. Telegram / t.me unplayed video bubbles, Shared Media tiles, round videos & GIFs
                 if (isTg || document.querySelector('.tgme_widget_message_video_player')) {
                     var bubbles = document.querySelectorAll(
-                        '[data-mid] .media-video, [data-mid] .attachment, [data-mid] .document-container, ' +
-                        '.Message[data-message-id] .VideoPlayer, .Message[data-message-id] .media-inner, .Message[data-message-id] .Document, ' +
-                        '.tgme_widget_message_video_player'
+                        '[data-mid] .media-video, [data-mid] .media-round, [data-mid] .media-gif, ' +
+                        '[data-mid] .attachment, [data-mid] .document-container, .grid-item[data-mid], ' +
+                        '.Message[data-message-id] .VideoPlayer, .Message[data-message-id] .RoundVideo, .Message[data-message-id] .AnimatedMedia, ' +
+                        '.Message[data-message-id] .media-inner, .Message[data-message-id] .Document, ' +
+                        '.Media[data-message-id], .shared-media-item, .tgme_widget_message_video_player'
                     );
                     for (var bi = 0; bi < bubbles.length; bi++) {
                         var bNode = bubbles[bi];
+                        if (bNode.closest && bNode.closest('.media-viewer-whole, #MediaViewer, .MediaViewer')) continue;
                         if (!isVisibleBox(bNode)) continue;
                         var isVidBubble = false;
-                        if (bNode.classList.contains('media-video') || bNode.classList.contains('VideoPlayer') || bNode.classList.contains('tgme_widget_message_video_player')) {
+                        if (bNode.classList.contains('media-video') || bNode.classList.contains('media-round') ||
+                            bNode.classList.contains('media-gif') || bNode.classList.contains('VideoPlayer') ||
+                            bNode.classList.contains('RoundVideo') || bNode.classList.contains('AnimatedMedia') ||
+                            bNode.classList.contains('tgme_widget_message_video_player')) {
                             isVidBubble = true;
-                        } else if (bNode.querySelector && bNode.querySelector('.video-time, .video-duration, .video-play, .icon-play, .tgme_widget_message_video_duration, video')) {
+                        } else if (bNode.querySelector && bNode.querySelector('.video-time, .video-duration, .video-play, .icon-play, .tgico-play, .tgme_widget_message_video_duration, .message-media-duration, video')) {
                             isVidBubble = true;
                         } else if (bNode.classList.contains('document-container') || bNode.classList.contains('Document')) {
                             var dt = cleanText(bNode.innerText || bNode.textContent).toLowerCase();
@@ -521,7 +629,8 @@ object WebInteractiveVideoSelector {
                         var bUrl = (bKind === 'http') ? dataVid : '';
                         var bMid = bMeta.mid;
                         if (!bMid && !bUrl) continue;
-                        if (bMid && seenMids[bMid]) continue;
+                        var slotK = bMid ? (bMid + '#' + (bMeta.subIdx || 0)) : '';
+                        if (slotK && seenSlots[slotK]) continue;
 
                         var bTitle = bMeta.fileName || bMeta.caption || '';
                         if (!bTitle) {
@@ -530,11 +639,16 @@ object WebInteractiveVideoSelector {
                                 : ('Vídeo #' + (found.length + 1));
                         }
                         addCandidate({
-                            key: bMid ? ('mid:' + bMid) : ('url:' + bUrl),
+                            key: buildStableKey(bMeta, bUrl),
                             el: bNode,
                             kind: bKind,
                             url: bUrl,
                             mid: bMid,
+                            peerId: bMeta.peerId,
+                            subIdx: bMeta.subIdx,
+                            scrollTop: bMeta.scrollTop,
+                            distFromBottom: bMeta.distFromBottom,
+                            shared: bMeta.shared,
                             title: bTitle.slice(0, 100),
                             duration: bMeta.durBadge,
                             sizeBytes: bMeta.sizeBytes,
@@ -562,6 +676,11 @@ object WebInteractiveVideoSelector {
                     kind: c.kind,
                     url: c.url || '',
                     mid: c.mid || '',
+                    peerId: c.peerId || '',
+                    subIdx: c.subIdx || 0,
+                    scrollTop: typeof c.scrollTop === 'number' ? c.scrollTop : -1,
+                    distFromBottom: typeof c.distFromBottom === 'number' ? c.distFromBottom : -1,
+                    shared: c.shared ? 1 : 0,
                     title: c.title || '',
                     duration: c.duration || '',
                     sizeBytes: c.sizeBytes || -1,
@@ -574,13 +693,13 @@ object WebInteractiveVideoSelector {
             }
 
             function syncPositionsAndBadges() {
-                if (!active) return;
+                if (!active || suspended) return;
                 var root = ensureStylesAndRoot();
                 var alive = Object.create(null);
 
                 for (var i = 0; i < candidates.length; i++) {
                     var c = candidates[i];
-                    if (!c.el || !c.el.getBoundingClientRect) continue;
+                    if (!c.el || !document.contains(c.el) || !c.el.getBoundingClientRect) continue;
                     var rect = c.el.getBoundingClientRect();
                     if (rect.width < 46 || rect.height < 40 || rect.bottom < 0 || rect.top > (window.innerHeight || 900)) {
                         continue;
@@ -611,9 +730,19 @@ object WebInteractiveVideoSelector {
                                 }
                             }, { passive: true });
                             box.addEventListener('click', function(ev) {
+                                if (!active || suspended) return;
                                 ev.preventDefault();
                                 ev.stopPropagation();
                                 if (touchMoved) return;
+                                // Optimistic local toggle for immediate badge response across fast scrolling
+                                var idxExisting = selectedKeys.indexOf(cand.key);
+                                if (idxExisting !== -1) {
+                                    selectedKeys.splice(idxExisting, 1);
+                                } else {
+                                    selectedKeys.push(cand.key);
+                                }
+                                rebuildOrderMap();
+                                syncPositionsAndBadges();
                                 if (BRIDGE && BRIDGE.onToggleVideo) {
                                     try { BRIDGE.onToggleVideo(JSON.stringify(serializeCandidate(cand))); } catch (_) {}
                                 }
@@ -655,22 +784,42 @@ object WebInteractiveVideoSelector {
             }
 
             function scheduleSync() {
-                if (!active || rafId !== null) return;
-                rafId = window.requestAnimationFrame(function() {
-                    rafId = null;
+                if (!active || suspended) return;
+                var now = Date.now();
+                if (now - lastScrollScanAt >= 120) {
+                    lastScrollScanAt = now;
+                    if (rafId === null) {
+                        rafId = window.requestAnimationFrame(function() {
+                            rafId = null;
+                            if (!active || suspended) return;
+                            scanCandidates();
+                            syncPositionsAndBadges();
+                        });
+                    }
+                } else if (rafId === null) {
+                    rafId = window.requestAnimationFrame(function() {
+                        rafId = null;
+                        if (!active || suspended) return;
+                        syncPositionsAndBadges();
+                    });
+                }
+                if (scrollScanTimer !== null) clearTimeout(scrollScanTimer);
+                scrollScanTimer = setTimeout(function() {
+                    scrollScanTimer = null;
+                    if (!active || suspended) return;
                     scanCandidates();
                     syncPositionsAndBadges();
-                });
+                }, 170);
             }
 
             function scheduleRescan() {
-                if (!active || rescanTimer !== null) return;
+                if (!active || suspended || rescanTimer !== null) return;
                 rescanTimer = setTimeout(function() {
                     rescanTimer = null;
-                    if (!active) return;
+                    if (!active || suspended) return;
                     scanCandidates();
                     syncPositionsAndBadges();
-                }, 180);
+                }, 150);
             }
 
             function attachListeners() {
@@ -688,7 +837,9 @@ object WebInteractiveVideoSelector {
                     });
                     observer.observe(document.documentElement, {
                         childList: true,
-                        subtree: true
+                        subtree: true,
+                        attributes: true,
+                        attributeFilter: ['data-mid', 'data-message-id', 'src', 'class', 'style']
                     });
                 }
             }
@@ -708,17 +859,21 @@ object WebInteractiveVideoSelector {
                 }
                 if (rafId !== null) { window.cancelAnimationFrame(rafId); rafId = null; }
                 if (rescanTimer !== null) { clearTimeout(rescanTimer); rescanTimer = null; }
+                if (scrollScanTimer !== null) { clearTimeout(scrollScanTimer); scrollScanTimer = null; }
             }
 
             window.__kuroVideoSelectMode = {
                 activate: function(stateJson) {
                     active = true;
+                    suspended = false;
                     try {
                         var parsed = typeof stateJson === 'string' ? JSON.parse(stateJson) : stateJson;
                         selectedKeys = (parsed && Array.isArray(parsed.selectedKeys)) ? parsed.selectedKeys : [];
                     } catch (_) {}
                     rebuildOrderMap();
                     attachListeners();
+                    var rootEl = document.getElementById(ROOT_ID);
+                    if (rootEl) rootEl.style.display = 'block';
                     scanCandidates();
                     syncPositionsAndBadges();
                 },
@@ -728,7 +883,7 @@ object WebInteractiveVideoSelector {
                         selectedKeys = (parsed && Array.isArray(parsed.selectedKeys)) ? parsed.selectedKeys : [];
                     } catch (_) {}
                     rebuildOrderMap();
-                    if (active) {
+                    if (active && !suspended) {
                         scanCandidates();
                         syncPositionsAndBadges();
                     }
@@ -751,12 +906,22 @@ object WebInteractiveVideoSelector {
                         try { BRIDGE.onDeselectAllVideos(); } catch (_) {}
                     }
                 },
+                setSuspended: function(val) {
+                    suspended = !!val;
+                    var root = document.getElementById(ROOT_ID);
+                    if (root) root.style.display = suspended ? 'none' : 'block';
+                    if (!suspended && active) {
+                        scanCandidates();
+                        syncPositionsAndBadges();
+                    }
+                },
                 setOverlayVisible: function(visible) {
                     var root = document.getElementById(ROOT_ID);
                     if (root) root.style.display = visible ? 'block' : 'none';
                 },
                 destroy: function() {
                     active = false;
+                    suspended = false;
                     detachListeners();
                     var root = document.getElementById(ROOT_ID);
                     if (root && root.parentNode) root.parentNode.removeChild(root);

@@ -17,7 +17,13 @@ data class InteractiveSelectedImageItem(
     val pageUrl: String = "",
     val cookies: String = "",
     val userAgent: String = "",
-    val candidateUrls: List<String> = emptyList()
+    val candidateUrls: List<String> = emptyList(),
+    val tgMid: String = "",
+    val tgPeerId: String = "",
+    val tgSubIdx: Int = 0,
+    val tgScrollTop: Int = -1,
+    val tgDistFromBottom: Int = -1,
+    val tgShared: Boolean = false
 )
 
 data class InteractiveSelectionChapter(
@@ -166,6 +172,12 @@ object WebInteractiveImageSelector {
             .take(18)
         val nonThumbHighRes = allCands.firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
         val resolvedHighRes = nonThumbHighRes ?: highRes ?: allCands.firstOrNull() ?: rawUrl
+        val tgMid = obj.optString("mid").trim()
+        val tgPeerId = obj.optString("peerId").trim()
+        val tgSubIdx = obj.optInt("subIdx", 0).coerceAtLeast(0)
+        val tgScrollTop = obj.optInt("scrollTop", -1)
+        val tgDistFromBottom = obj.optInt("distFromBottom", -1)
+        val tgShared = obj.optInt("shared", 0) == 1
         return InteractiveSelectedImageItem(
             key = key,
             url = rawUrl,
@@ -178,7 +190,13 @@ object WebInteractiveImageSelector {
             pageUrl = pageUrl,
             cookies = cookies,
             userAgent = userAgent,
-            candidateUrls = allCands
+            candidateUrls = allCands,
+            tgMid = tgMid,
+            tgPeerId = tgPeerId,
+            tgSubIdx = tgSubIdx,
+            tgScrollTop = tgScrollTop,
+            tgDistFromBottom = tgDistFromBottom,
+            tgShared = tgShared
         )
     }
 
@@ -242,6 +260,7 @@ object WebInteractiveImageSelector {
           var STYLE_ID = '__kuro_sel_style';
 
           var active = false;
+          var suspended = false;
           var activeChapterId = '';
           var chapterStates = []; // [{ id, index, title, keys: [] }]
           var activeKeyMap = {};  // key -> 1-based order
@@ -253,12 +272,91 @@ object WebInteractiveImageSelector {
           var listenersAttached = false;
           var observer = null;
           var rescanTimer = null;
+          var scrollScanTimer = null;
+          var lastScrollScanAt = 0;
           var rafId = null;
           var touchStartX = 0;
           var touchStartY = 0;
           var touchMoved = false;
           var touchStartTime = 0;
           var lastReportedCount = -1;
+
+          function isTelegramWebApp() {
+            var h = (location.hostname || '').toLowerCase();
+            if (h === 'web.telegram.org' || h.slice(-17) === '.web.telegram.org') return true;
+            if ((h === 'telegram.org' || h.slice(-13) === '.telegram.org') && /^\/[kaz]\b/i.test(location.pathname || '')) return true;
+            return false;
+          }
+
+          function getTgPeerScope() {
+            try {
+              var h = String(location.hash || '').split('?')[0];
+              if (h && h.length > 1) return h.replace(/^#/, '');
+            } catch (e) {}
+            return location.pathname || 'tg';
+          }
+
+          function findTgScrollInfo(el) {
+            var cur = el;
+            while (cur && cur !== document.body && cur !== document.documentElement) {
+              try {
+                var cs = window.getComputedStyle ? window.getComputedStyle(cur) : null;
+                var oy = (cs && cs.overflowY) || '';
+                if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && cur.scrollHeight > cur.clientHeight + 40) {
+                  var st = Math.round(cur.scrollTop || 0);
+                  var db = Math.max(0, Math.round((cur.scrollHeight - cur.clientHeight) - st));
+                  var shared = !!(cur.closest && cur.closest('.search-super, .SharedMedia, .search-super-content-media, .shared-media-tab'));
+                  return { st: st, db: db, shared: shared ? 1 : 0 };
+                }
+              } catch (e) {}
+              cur = cur.parentElement;
+            }
+            return { st: -1, db: -1, shared: 0 };
+          }
+
+          function isTelegramIgnoredUiImg(el) {
+            if (!el || !isTelegramWebApp()) return false;
+            try {
+              if (el.closest && el.closest('.media-viewer-whole, #MediaViewer, .MediaViewer')) return true;
+              if (el.closest && el.closest('.Avatar, .avatar-photo, .peer-avatar, .emoji-dropdown, .emoticons-menu, .stickers-padding, .sticker-container, .Emoji')) return true;
+              var cls = (el.className || '').toString().toLowerCase();
+              if (cls.indexOf('avatar') !== -1 || cls.indexOf('emoji') !== -1) return true;
+            } catch (e) {}
+            return false;
+          }
+
+          function extractTelegramMediaMeta(el) {
+            if (!el || !isTelegramWebApp()) return null;
+            var container = el.closest ? el.closest('[data-mid], [data-message-id], .grid-item[data-mid], .Media[data-message-id], .bubble, .Message') : null;
+            if (!container) return null;
+            var mid = container.getAttribute('data-mid') || container.getAttribute('data-message-id') || '';
+            if (!mid && container.id) {
+              var idMatch = container.id.match(/^(?:message|shared-media)-?(-?\d+)$/i);
+              if (idMatch && idMatch[1]) mid = idMatch[1];
+            }
+            if (!mid) return null;
+            var peerId = container.getAttribute('data-peer-id') || (container.closest && container.closest('[data-peer-id]') ? container.closest('[data-peer-id]').getAttribute('data-peer-id') : '') || getTgPeerScope();
+            var subIdx = 0;
+            var albumSlot = el.closest ? el.closest('.album-item, .grouped-item, .media-container, .Media, .grid-item') : null;
+            if (albumSlot && container !== albumSlot) {
+              var siblings = container.querySelectorAll('.album-item, .grouped-item');
+              for (var si = 0; si < siblings.length; si++) {
+                if (siblings[si] === albumSlot) {
+                  subIdx = si;
+                  break;
+                }
+              }
+            }
+            var scrollInfo = findTgScrollInfo(container);
+            return {
+              mid: mid,
+              peerId: peerId,
+              subIdx: subIdx,
+              scrollTop: scrollInfo.st,
+              distFromBottom: scrollInfo.db,
+              shared: scrollInfo.shared
+            };
+          }
 
           function ensureStyle() {
             if (document.getElementById(STYLE_ID)) return;
@@ -787,7 +885,8 @@ object WebInteractiveImageSelector {
           }
 
           function scanCandidates() {
-            if (!active) return;
+            if (!active || suspended) return;
+            var tgSite = isTelegramWebApp();
             var nextList = [];
             var nextBySid = {};
 
@@ -796,6 +895,7 @@ object WebInteractiveImageSelector {
             for (var i = 0; i < imgs.length; i++) {
               var img = imgs[i];
               if (img.closest && img.closest('#' + ROOT_ID)) continue;
+              if (tgSite && isTelegramIgnoredUiImg(img)) continue;
               var rect = img.getBoundingClientRect();
               if (!isVisibleRect(img, rect)) continue;
               var info = extractImgBestAttrs(img, rect);
@@ -814,7 +914,10 @@ object WebInteractiveImageSelector {
                 sid = 'ks_' + (nextSid++);
                 img.setAttribute('data-kuro-sel-id', sid);
               }
-              var key = canonicalKey(info.viewerPageUrl || primaryUrl, sid);
+              var tgMeta = tgSite ? extractTelegramMediaMeta(img) : null;
+              var key = (tgMeta && tgMeta.mid)
+                ? ('tg:' + tgMeta.peerId + ':' + tgMeta.mid + (tgMeta.subIdx > 0 ? ('#' + tgMeta.subIdx) : ''))
+                : canonicalKey(info.viewerPageUrl || primaryUrl, sid);
               var cand = {
                 sid: sid,
                 key: key,
@@ -828,6 +931,12 @@ object WebInteractiveImageSelector {
                 height: (nw > 0 && nh > 0) ? nh : Math.max(attrH, Math.round(rect.height)),
                 isCanvas: false,
                 candidates: info.candidates,
+                mid: tgMeta ? tgMeta.mid : '',
+                peerId: tgMeta ? tgMeta.peerId : '',
+                subIdx: tgMeta ? tgMeta.subIdx : 0,
+                scrollTop: tgMeta ? tgMeta.scrollTop : -1,
+                distFromBottom: tgMeta ? tgMeta.distFromBottom : -1,
+                shared: tgMeta ? tgMeta.shared : 0,
                 docTop: rect.top + (window.scrollY || window.pageYOffset || 0),
                 docLeft: rect.left + (window.scrollX || window.pageXOffset || 0)
               };
@@ -840,6 +949,7 @@ object WebInteractiveImageSelector {
             for (var ci = 0; ci < canvases.length; ci++) {
               var cv = canvases[ci];
               if (cv.closest && cv.closest('#' + ROOT_ID)) continue;
+              if (tgSite && isTelegramIgnoredUiImg(cv)) continue;
               if ((cv.width || 0) < 120 || (cv.height || 0) < 120) continue;
               var crect = cv.getBoundingClientRect();
               if (!isVisibleRect(cv, crect)) continue;
@@ -848,8 +958,12 @@ object WebInteractiveImageSelector {
                 csid = 'ksc_' + (nextSid++);
                 cv.setAttribute('data-kuro-sel-id', csid);
               }
+              var tgCvMeta = tgSite ? extractTelegramMediaMeta(cv) : null;
               var cKey = cv.getAttribute('data-kuro-sel-canvas-key');
-              if (!cKey) {
+              if (tgCvMeta && tgCvMeta.mid) {
+                cKey = 'tg:' + tgCvMeta.peerId + ':' + tgCvMeta.mid + (tgCvMeta.subIdx > 0 ? ('#' + tgCvMeta.subIdx) : '');
+                cv.setAttribute('data-kuro-sel-canvas-key', cKey);
+              } else if (!cKey) {
                 cKey = 'canvas://' + (window.location.pathname || '/') + '#' + csid + '_' + cv.width + 'x' + cv.height;
                 cv.setAttribute('data-kuro-sel-canvas-key', cKey);
               }
@@ -865,6 +979,12 @@ object WebInteractiveImageSelector {
                 height: Math.max(cv.height || 0, Math.round(crect.height)),
                 isCanvas: true,
                 candidates: [cKey],
+                mid: tgCvMeta ? tgCvMeta.mid : '',
+                peerId: tgCvMeta ? tgCvMeta.peerId : '',
+                subIdx: tgCvMeta ? tgCvMeta.subIdx : 0,
+                scrollTop: tgCvMeta ? tgCvMeta.scrollTop : -1,
+                distFromBottom: tgCvMeta ? tgCvMeta.distFromBottom : -1,
+                shared: tgCvMeta ? tgCvMeta.shared : 0,
                 docTop: crect.top + (window.scrollY || window.pageYOffset || 0),
                 docLeft: crect.left + (window.scrollX || window.pageXOffset || 0)
               };
@@ -872,15 +992,21 @@ object WebInteractiveImageSelector {
               nextBySid[csid] = ccand;
             }
 
-            // 3. Large CSS background-image / data-bg readers (targeted selector avoids scanning every div/span/a)
-            var bgNodes = document.querySelectorAll('[data-bg], [data-background-image], [data-background], [style*="background-image"], [style*="background:"]');
-            var bgCap = Math.min(bgNodes.length, 120);
+            // 3. Large CSS background-image / data-bg readers (and Telegram Shared Media background-image tiles)
+            var bgNodes = document.querySelectorAll(
+              tgSite
+                ? '[data-bg], [data-background-image], [data-background], [style*="background-image"], [style*="background:"], .grid-item-media, .media-photo'
+                : '[data-bg], [data-background-image], [data-background], [style*="background-image"], [style*="background:"]'
+            );
+            var bgCap = Math.min(bgNodes.length, tgSite ? 220 : 120);
+            var minBgDim = tgSite ? 64 : 150;
             for (var bi = 0; bi < bgCap; bi++) {
               var bn = bgNodes[bi];
               if (bn.closest && bn.closest('#' + ROOT_ID)) continue;
+              if (tgSite && isTelegramIgnoredUiImg(bn)) continue;
               if (bn.querySelector && bn.querySelector('img, canvas')) continue;
               var brect = bn.getBoundingClientRect();
-              if (brect.width < 150 || brect.height < 150) continue;
+              if (brect.width < minBgDim || brect.height < minBgDim) continue;
               var bcs = null;
               try { bcs = window.getComputedStyle(bn); } catch (e) {}
               if (bcs && (bcs.display === 'none' || bcs.visibility === 'hidden' || parseFloat(bcs.opacity || '1') <= 0.02)) continue;
@@ -899,7 +1025,10 @@ object WebInteractiveImageSelector {
                 bsid = 'ksb_' + (nextSid++);
                 bn.setAttribute('data-kuro-sel-id', bsid);
               }
-              var bKey = canonicalKey(bgBest, bsid);
+              var tgBgMeta = tgSite ? extractTelegramMediaMeta(bn) : null;
+              var bKey = (tgBgMeta && tgBgMeta.mid)
+                ? ('tg:' + tgBgMeta.peerId + ':' + tgBgMeta.mid + (tgBgMeta.subIdx > 0 ? ('#' + tgBgMeta.subIdx) : ''))
+                : canonicalKey(bgBest, bsid);
               var bcand = {
                 sid: bsid,
                 key: bKey,
@@ -912,6 +1041,12 @@ object WebInteractiveImageSelector {
                 height: Math.round(brect.height),
                 isCanvas: false,
                 candidates: bgCands,
+                mid: tgBgMeta ? tgBgMeta.mid : '',
+                peerId: tgBgMeta ? tgBgMeta.peerId : '',
+                subIdx: tgBgMeta ? tgBgMeta.subIdx : 0,
+                scrollTop: tgBgMeta ? tgBgMeta.scrollTop : -1,
+                distFromBottom: tgBgMeta ? tgBgMeta.distFromBottom : -1,
+                shared: tgBgMeta ? tgBgMeta.shared : 0,
                 docTop: brect.top + (window.scrollY || window.pageYOffset || 0),
                 docLeft: brect.left + (window.scrollX || window.pageXOffset || 0)
               };
@@ -945,12 +1080,18 @@ object WebInteractiveImageSelector {
               width: c.width,
               height: c.height,
               isCanvas: !!c.isCanvas,
-              candidates: c.candidates || []
+              candidates: c.candidates || [],
+              mid: c.mid || '',
+              peerId: c.peerId || '',
+              subIdx: c.subIdx || 0,
+              scrollTop: typeof c.scrollTop === 'number' ? c.scrollTop : -1,
+              distFromBottom: typeof c.distFromBottom === 'number' ? c.distFromBottom : -1,
+              shared: c.shared ? 1 : 0
             };
           }
 
           function syncPositionsAndBadges() {
-            if (!active) return;
+            if (!active || suspended) return;
             ensureStyle();
             var root = ensureRoot();
             if (!root) return;
@@ -1041,25 +1182,55 @@ object WebInteractiveImageSelector {
           }
 
           function schedulePositionSync() {
-            if (!active || rafId !== null) return;
+            if (!active || suspended) return;
+            if (isTelegramWebApp()) {
+              var now = Date.now();
+              if (now - lastScrollScanAt >= 120) {
+                lastScrollScanAt = now;
+                if (rafId === null) {
+                  rafId = window.requestAnimationFrame(function() {
+                    rafId = null;
+                    if (!active || suspended) return;
+                    scanCandidates();
+                    syncPositionsAndBadges();
+                  });
+                }
+              } else if (rafId === null) {
+                rafId = window.requestAnimationFrame(function() {
+                  rafId = null;
+                  if (!active || suspended) return;
+                  syncPositionsAndBadges();
+                });
+              }
+              if (scrollScanTimer !== null) clearTimeout(scrollScanTimer);
+              scrollScanTimer = setTimeout(function() {
+                scrollScanTimer = null;
+                if (!active || suspended) return;
+                scanCandidates();
+                syncPositionsAndBadges();
+              }, 170);
+              return;
+            }
+            if (rafId !== null) return;
             rafId = window.requestAnimationFrame(function() {
               rafId = null;
+              if (!active || suspended) return;
               syncPositionsAndBadges();
             });
           }
 
           function scheduleRescan() {
-            if (!active) return;
-            if (rescanTimer !== null) return;
+            if (!active || suspended || rescanTimer !== null) return;
             rescanTimer = setTimeout(function() {
               rescanTimer = null;
+              if (!active || suspended) return;
               scanCandidates();
               syncPositionsAndBadges();
-            }, 350);
+            }, isTelegramWebApp() ? 150 : 350);
           }
 
           function onImgLoad(ev) {
-            if (!active) return;
+            if (!active || suspended) return;
             var t = ev && ev.target;
             if (t && t.tagName === 'IMG') {
               scheduleRescan();
@@ -1067,7 +1238,7 @@ object WebInteractiveImageSelector {
           }
 
           function onTouchStart(ev) {
-            if (!active || !ev.touches || !ev.touches.length) return;
+            if (!active || suspended || !ev.touches || !ev.touches.length) return;
             touchStartX = ev.touches[0].clientX;
             touchStartY = ev.touches[0].clientY;
             touchMoved = false;
@@ -1075,7 +1246,7 @@ object WebInteractiveImageSelector {
           }
 
           function onTouchMove(ev) {
-            if (!active || !ev.touches || !ev.touches.length) return;
+            if (!active || suspended || !ev.touches || !ev.touches.length) return;
             var dx = Math.abs(ev.touches[0].clientX - touchStartX);
             var dy = Math.abs(ev.touches[0].clientY - touchStartY);
             if (dx > 10 || dy > 10) touchMoved = true;
@@ -1115,7 +1286,7 @@ object WebInteractiveImageSelector {
           }
 
           function onDocClick(e) {
-            if (!active) return;
+            if (!active || suspended) return;
             if (touchMoved && (Date.now() - touchStartTime) < 600) return;
             var hit = findHitCandidate(e);
             if (!hit) return;
@@ -1164,7 +1335,7 @@ object WebInteractiveImageSelector {
             document.addEventListener('click', onDocClick, true);
             if (typeof MutationObserver === 'function' && document.documentElement) {
               observer = new MutationObserver(function(muts) {
-                if (!active) return;
+                if (!active || suspended) return;
                 for (var i = 0; i < muts.length; i++) {
                   var m = muts[i];
                   if (m.target && (m.target.id === ROOT_ID || (m.target.closest && m.target.closest('#' + ROOT_ID)))) {
@@ -1174,7 +1345,7 @@ object WebInteractiveImageSelector {
                     var relevant = false;
                     for (var an = 0; an < m.addedNodes.length; an++) {
                       var nd = m.addedNodes[an];
-                      if (nd && nd.nodeType === 1 && (nd.tagName === 'IMG' || nd.tagName === 'CANVAS' || (nd.querySelector && nd.querySelector('img, canvas, [data-bg]')))) {
+                      if (nd && nd.nodeType === 1 && (nd.tagName === 'IMG' || nd.tagName === 'CANVAS' || (nd.querySelector && nd.querySelector('img, canvas, [data-bg], .grid-item-media, .media-photo')))) {
                         relevant = true;
                         break;
                       }
@@ -1189,7 +1360,7 @@ object WebInteractiveImageSelector {
                 childList: true,
                 subtree: true,
                 attributes: true,
-                attributeFilter: ['src', 'srcset', 'data-src', 'data-srcset', 'data-original', 'data-full', 'data-lazy-src']
+                attributeFilter: ['src', 'srcset', 'data-src', 'data-srcset', 'data-original', 'data-full', 'data-lazy-src', 'data-mid', 'data-message-id', 'style']
               });
             }
           }
@@ -1212,6 +1383,7 @@ object WebInteractiveImageSelector {
               observer = null;
             }
             if (rescanTimer !== null) { clearTimeout(rescanTimer); rescanTimer = null; }
+            if (scrollScanTimer !== null) { clearTimeout(scrollScanTimer); scrollScanTimer = null; }
             if (rafId !== null) { window.cancelAnimationFrame(rafId); rafId = null; }
           }
 
@@ -1235,9 +1407,38 @@ object WebInteractiveImageSelector {
             return BLOB_BRIDGE.extractEnd(tid) || dataUrl;
           }
 
+          function lookupCachedBlobObject(blobUrl) {
+            if (!blobUrl) return null;
+            try {
+              var tgH = window.__kuroTgHooks;
+              if (tgH) {
+                if (tgH.photoBlobMap && tgH.photoBlobMap[blobUrl] && tgH.photoBlobMap[blobUrl].blob) {
+                  return tgH.photoBlobMap[blobUrl].blob;
+                }
+                if (tgH.blobMap && tgH.blobMap[blobUrl] && tgH.blobMap[blobUrl].blob) {
+                  return tgH.blobMap[blobUrl].blob;
+                }
+              }
+              if (window.__kuroBlobMap && window.__kuroBlobMap[blobUrl]) {
+                return window.__kuroBlobMap[blobUrl];
+              }
+            } catch (e) {}
+            return null;
+          }
+
           function blobUrlToFileUri(blobUrl) {
             return new Promise(function(resolve) {
               try {
+                var cached = lookupCachedBlobObject(blobUrl);
+                if (cached) {
+                  var frCached = new FileReader();
+                  frCached.onloadend = function() {
+                    resolve(sendDataUriViaBridge(frCached.result || ''));
+                  };
+                  frCached.onerror = function() { resolve(''); };
+                  frCached.readAsDataURL(cached);
+                  return;
+                }
                 fetch(blobUrl).then(function(r) { return r.blob(); }).then(function(blob) {
                   var fr = new FileReader();
                   fr.onloadend = function() {
@@ -1255,6 +1456,7 @@ object WebInteractiveImageSelector {
           window.__kuroSelectMode = {
             activate: function(stateJson) {
               active = true;
+              suspended = false;
               try {
                 var parsed = typeof stateJson === 'string' ? JSON.parse(stateJson) : stateJson;
                 activeChapterId = (parsed && parsed.activeChapterId) || '';
@@ -1262,6 +1464,8 @@ object WebInteractiveImageSelector {
               } catch (e) {}
               rebuildStateMaps();
               attachListeners();
+              var rootEl = document.getElementById(ROOT_ID);
+              if (rootEl) rootEl.style.display = 'block';
               scanCandidates();
               syncPositionsAndBadges();
             },
@@ -1272,7 +1476,7 @@ object WebInteractiveImageSelector {
                 chapterStates = (parsed && parsed.chapters) || [];
               } catch (e) {}
               rebuildStateMaps();
-              if (active) {
+              if (active && !suspended) {
                 scanCandidates();
                 syncPositionsAndBadges();
               }
@@ -1354,12 +1558,22 @@ object WebInteractiveImageSelector {
                 return '[]';
               }
             },
+            setSuspended: function(val) {
+              suspended = !!val;
+              var root = document.getElementById(ROOT_ID);
+              if (root) root.style.display = suspended ? 'none' : 'block';
+              if (!suspended && active) {
+                scanCandidates();
+                syncPositionsAndBadges();
+              }
+            },
             setOverlayVisible: function(visible) {
               var root = document.getElementById(ROOT_ID);
               if (root) root.style.display = visible ? 'block' : 'none';
             },
             destroy: function() {
               active = false;
+              suspended = false;
               detachListeners();
               var root = document.getElementById(ROOT_ID);
               if (root && root.parentNode) root.parentNode.removeChild(root);

@@ -1332,6 +1332,12 @@ fun WebBrowserScreen(
                 prepareStatusText = null
             )
         }
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__kuroSelectMode && window.__kuroSelectMode.setSuspended && window.__kuroSelectMode.setSuspended(false);",
+                null
+            )
+        }
     }
 
     fun closeInteractiveSelection(cleanWebView: Boolean = true) {
@@ -1503,17 +1509,28 @@ fun WebBrowserScreen(
                 }
 
                 // 0.5. Telegram-only full-resolution photo upgrade (opens selected chat / Shared Media thumbnails in MediaViewer)
-                val isTelegramImagePage = TelegramWebVideoEngine.isTelegramPageUrl(liveUrl)
+                val isTelegramImagePage = TelegramWebVideoEngine.isTelegramWebAppUrl(liveUrl)
                 val resolvedTelegramPhotos = if (isTelegramImagePage) {
                     val tgTargets = refreshedChapters.flatMap { it.items }
                         .distinctBy { it.key }
                         .map { item ->
                             TelegramWebPhotoEngine.PhotoTarget(
                                 key = item.key,
-                                url = item.highResUrl?.takeIf { it.isNotBlank() } ?: item.url
+                                url = item.highResUrl?.takeIf { it.isNotBlank() } ?: item.url,
+                                mid = item.tgMid,
+                                subIdx = item.tgSubIdx,
+                                scrollTop = item.tgScrollTop,
+                                distFromBottom = item.tgDistFromBottom,
+                                shared = item.tgShared
                             )
                         }
                     if (tgTargets.isNotEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            webView.evaluateJavascript(
+                                "window.__kuroSelectMode && window.__kuroSelectMode.setSuspended && window.__kuroSelectMode.setSuspended(true);",
+                                null
+                            )
+                        }
                         TelegramWebPhotoEngine.resolveSelectedPhotosToLocalFiles(
                             context = context,
                             webView = webView,
@@ -1685,6 +1702,10 @@ fun WebBrowserScreen(
                         prepareStatusText = null
                     )
                     if (finalStaged.isEmpty()) {
+                        webView.evaluateJavascript(
+                            "window.__kuroSelectMode && window.__kuroSelectMode.setSuspended && window.__kuroSelectMode.setSuspended(false);",
+                            null
+                        )
                         onShowMessage(s.t("No quedaron imágenes válidas para descargar.", "No valid images left to download."))
                         return@withContext
                     }
@@ -1717,6 +1738,10 @@ fun WebBrowserScreen(
                         isPreparingDownload = false,
                         prepareStatusText = null
                     )
+                    webView.evaluateJavascript(
+                        "window.__kuroSelectMode && window.__kuroSelectMode.setSuspended && window.__kuroSelectMode.setSuspended(false);",
+                        null
+                    )
                 }
                 throw ce
             } catch (e: Throwable) {
@@ -1724,6 +1749,10 @@ fun WebBrowserScreen(
                     interactiveSelection = interactiveSelectionLatest.copy(
                         isPreparingDownload = false,
                         prepareStatusText = null
+                    )
+                    webView.evaluateJavascript(
+                        "window.__kuroSelectMode && window.__kuroSelectMode.setSuspended && window.__kuroSelectMode.setSuspended(false);",
+                        null
                     )
                     onShowMessage(e.message ?: s.t("Error al preparar imágenes seleccionadas.", "Error preparing selected images."))
                 }
@@ -2205,6 +2234,16 @@ fun WebBrowserScreen(
                 injectAdGuardShield(view, url)
             }
 
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                super.onPageCommitVisible(view, url)
+                if (webHolder.isWebViewDead(view)) return
+                runCatching { view?.evaluateJavascript(blobHookJs, null) }
+                if (TelegramWebVideoEngine.isTelegramPageUrl(url)) {
+                    TelegramWebVideoEngine.registerWebView(activeWebTabId, view)
+                    runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
+                }
+            }
+
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 if (webHolder.isWebViewDead(view)) return
@@ -2275,6 +2314,15 @@ fun WebBrowserScreen(
                         val latest = interactiveSelectionLatest
                         if (!webHolder.isWebViewDead(view) && latest.isActive && !latest.isPreparingDownload && !isCreatingWebMangaLatest && !interactiveSelectionMinimizedLatest) {
                             syncInteractiveSelectionToWebView(latest, activateIfNeeded = true)
+                        }
+                    }, 220L)
+                }
+
+                if (isVideoSelectionActive && !autoPilotActiveState && url != null && url != "about:blank" && blockedMainHost == null) {
+                    view?.postDelayed({
+                        val latestV = videoSelectionLatest
+                        if (!webHolder.isWebViewDead(view) && latestV.isActive && !latestV.isDownloading) {
+                            syncVideoSelectionToWebView(latestV, activateIfNeeded = true)
                         }
                     }, 220L)
                 }
@@ -4273,6 +4321,12 @@ fun WebBrowserScreen(
                                     if (detected.any { item -> item.options.any { opt -> TelegramWebVideoEngine.isTelegramSchemeUrl(opt.downloadUrl) } }) {
                                         TelegramWebVideoEngine.registerWebView(activeWebTabId, webView)
                                     }
+                                    webView.post {
+                                        webView.evaluateJavascript(
+                                            "window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.setSuspended && window.__kuroVideoSelectMode.setSuspended(true);",
+                                            null
+                                        )
+                                    }
                                     videoSelection = cur.copy(
                                         isDownloading = true,
                                         downloadCurrentIndex = 1,
@@ -4312,6 +4366,12 @@ fun WebBrowserScreen(
                                                         downloadStatusText = "",
                                                         speedBytesPerSec = 0L
                                                     )
+                                                    webView.post {
+                                                        webView.evaluateJavascript(
+                                                            "window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.setSuspended && window.__kuroVideoSelectMode.setSuspended(false);",
+                                                            null
+                                                        )
+                                                    }
                                                 }
                                                 if (!errorMsg.isNullOrBlank()) {
                                                     showMessageState(errorMsg)
@@ -4331,6 +4391,12 @@ fun WebBrowserScreen(
                                     downloadStatusText = "",
                                     speedBytesPerSec = 0L
                                 )
+                                webView.post {
+                                    webView.evaluateJavascript(
+                                        "window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.setSuspended && window.__kuroVideoSelectMode.setSuspended(false);",
+                                        null
+                                    )
+                                }
                             }
                         },
                         onClose = {
