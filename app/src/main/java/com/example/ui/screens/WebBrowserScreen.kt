@@ -232,15 +232,21 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Collections
@@ -1032,6 +1038,8 @@ fun WebBrowserScreen(
     var blockedMainHost by remember { mutableStateOf<String?>(null) }
     var allowOnceHost by remember { mutableStateOf<String?>(null) }
     var pendingExternalDownload by remember { mutableStateOf<ExternalWebDownloadRequest?>(null) }
+    var autoCbzState by remember { mutableStateOf(AutoCbzRunnerState()) }
+    var autoCbzJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var showLinkContextModal by remember { mutableStateOf(false) }
     var pendingLinkUrl by remember { mutableStateOf("") }
     var pendingLinkText by remember { mutableStateOf("") }
@@ -1810,6 +1818,138 @@ fun WebBrowserScreen(
             mimeType = "application/vnd.comicbook+zip",
             galleryPageUrls = urls.toList()
         )
+    }
+
+    fun startAutoCbzRunner(
+        request: ExternalWebDownloadRequest,
+        requestedFilename: String,
+        targetDest: ExternalDownloadDestination
+    ) {
+        autoCbzJob?.cancel()
+        val urls = request.galleryPageUrls
+        if (urls.isEmpty()) return
+        val sanitized = DeviceDownloadExporter.sanitizeFilename(
+            requestedFilename.ifBlank { request.initialFilename },
+            fallback = "imagenes_kuro"
+        )
+        val cbzName = when {
+            sanitized.endsWith(".cbz", true) -> sanitized
+            sanitized.endsWith(".zip", true) -> sanitized.dropLast(4) + ".cbz"
+            else -> "$sanitized.cbz"
+        }
+        val finalMime = "application/vnd.comicbook+zip"
+        val dlDir = File(context.cacheDir, "kuro_web_downloads").apply { mkdirs() }
+        val outZip = File(dlDir, "gallery_${System.currentTimeMillis()}.cbz")
+        val initialTotal = urls.size
+
+        autoCbzState = AutoCbzRunnerState(
+            isActive = true,
+            isMinimized = false,
+            isRunning = true,
+            isDone = false,
+            filename = cbzName,
+            doneCount = 0,
+            totalCount = initialTotal,
+            downloadedBytes = 0L,
+            speedBytesPerSec = 0L,
+            currentLabel = shortLabelForUrl(urls.first()),
+            currentPageNumber = 1,
+            previewBitmap = null,
+            fallbackWebView = null,
+            resultMessage = null,
+            errorMessage = null
+        )
+
+        autoCbzJob = ioScope.launch {
+            try {
+                packGalleryPagesToZip(
+                    context = context,
+                    urls = urls,
+                    destZip = outZip,
+                    referer = request.referer,
+                    cookies = request.cookies,
+                    userAgent = request.userAgent,
+                    onWebViewReady = { wv ->
+                        autoCbzState = autoCbzState.copy(fallbackWebView = wv)
+                    },
+                    onPreviewBitmap = { bmp, pageNum, label ->
+                        if (autoCbzState.isActive && !autoCbzState.isMinimized) {
+                            autoCbzState = autoCbzState.copy(
+                                previewBitmap = bmp,
+                                currentPageNumber = pageNum,
+                                currentLabel = label
+                            )
+                        }
+                    },
+                    onProgress = { done, total, bytes, speedBps, label, pageNum ->
+                        autoCbzState = autoCbzState.copy(
+                            doneCount = done,
+                            totalCount = total,
+                            downloadedBytes = bytes,
+                            speedBytesPerSec = speedBps,
+                            currentLabel = if (label.isNotBlank()) label else autoCbzState.currentLabel,
+                            currentPageNumber = if (pageNum > 0) pageNum else autoCbzState.currentPageNumber
+                        )
+                    }
+                )
+
+                val zipBytes = outZip.length()
+                val msgs = mutableListOf<String>()
+                if (targetDest == ExternalDownloadDestination.APP_ONLY ||
+                    targetDest == ExternalDownloadDestination.APP_AND_DEVICE
+                ) {
+                    val impRes = onImportDownloadedFile(outZip, cbzName, finalMime)
+                    if (impRes.isSuccess) {
+                        msgs.add(impRes.getOrNull() ?: s.t("Guardado en Kuro", "Saved in Kuro"))
+                    } else {
+                        msgs.add(impRes.exceptionOrNull()?.message ?: s.t("No se pudo importar en Kuro", "Could not import into Kuro"))
+                    }
+                }
+                if (targetDest == ExternalDownloadDestination.DEVICE_ONLY ||
+                    targetDest == ExternalDownloadDestination.APP_AND_DEVICE
+                ) {
+                    val devRes = DeviceDownloadExporter.saveFileToDeviceDownloads(
+                        context = context,
+                        sourceFile = outZip,
+                        desiredFilename = cbzName,
+                        mimeType = finalMime
+                    )
+                    msgs.add(s.t("Dispositivo: ${devRes.displayLocation}", "Device: ${devRes.displayLocation}"))
+                }
+                if (targetDest == ExternalDownloadDestination.APP_ONLY) {
+                    runCatching { outZip.delete() }
+                }
+                val summary = msgs.joinToString(" · ").ifBlank { s.t("CBZ listo", "CBZ ready") }
+                val wasMinimized = autoCbzState.isMinimized
+                autoCbzState = autoCbzState.copy(
+                    isRunning = false,
+                    isDone = true,
+                    doneCount = initialTotal,
+                    downloadedBytes = zipBytes,
+                    speedBytesPerSec = 0L,
+                    fallbackWebView = null,
+                    resultMessage = summary
+                )
+                if (wasMinimized) {
+                    showMessageState(s.t("CBZ guardado: $cbzName", "CBZ saved: $cbzName"))
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                runCatching { outZip.delete() }
+                autoCbzState = AutoCbzRunnerState()
+                throw ce
+            } catch (e: Throwable) {
+                runCatching { outZip.delete() }
+                autoCbzState = autoCbzState.copy(
+                    isRunning = false,
+                    isDone = false,
+                    speedBytesPerSec = 0L,
+                    fallbackWebView = null,
+                    errorMessage = e.message ?: s.t("Error al crear el archivo CBZ.", "Error creating CBZ file.")
+                )
+            } finally {
+                autoCbzJob = null
+            }
+        }
     }
 
     LaunchedEffect(currentUrl) {
@@ -4453,6 +4593,28 @@ fun WebBrowserScreen(
                     )
                 }
 
+                if (autoCbzState.isActive) {
+                    AutoCbzRunnerOverlay(
+                        state = autoCbzState,
+                        onMinimize = {
+                            autoCbzState = autoCbzState.copy(isMinimized = true, previewBitmap = null)
+                        },
+                        onRestore = {
+                            autoCbzState = autoCbzState.copy(isMinimized = false)
+                        },
+                        onCancelOrClose = {
+                            if (autoCbzState.isRunning) {
+                                autoCbzJob?.cancel()
+                            } else {
+                                autoCbzState = AutoCbzRunnerState()
+                            }
+                        },
+                        modifier = Modifier.align(
+                            if (autoCbzState.isMinimized) Alignment.BottomEnd else Alignment.BottomCenter
+                        )
+                    )
+                }
+
                 // Compact Draggable Floating Capture Action Pill (hidden during visible interactive selection HUD)
                 if ((!interactiveSelection.isActive || interactiveSelectionMinimized) && !videoSelection.isActive) {
                 Box(
@@ -6007,6 +6169,9 @@ fun WebBrowserScreen(
             onImportIntoApp = onImportDownloadedFile,
             onStartBackgroundDownload = { url, ref, ck, ua, name, mime, dest ->
                 onStartBackgroundWebDownload(url, ref, ck, ua, name, mime, dest)
+            },
+            onStartAutoCbzJob = { req, finalName, dest ->
+                startAutoCbzRunner(req, finalName, dest)
             },
             onShowMessage = showMessageState,
             onDismiss = {
@@ -8087,6 +8252,7 @@ private fun ExternalWebDownloadDialog(
     request: ExternalWebDownloadRequest,
     onImportIntoApp: suspend (file: File, displayFilename: String, mimeType: String?) -> Result<String>,
     onStartBackgroundDownload: ((url: String, referer: String, cookies: String, userAgent: String, filename: String, mimeType: String?, destination: ExternalDownloadDestination) -> Unit)? = null,
+    onStartAutoCbzJob: ((request: ExternalWebDownloadRequest, finalName: String, destination: ExternalDownloadDestination) -> Unit)? = null,
     onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -8151,6 +8317,15 @@ private fun ExternalWebDownloadDialog(
         if (isDownloading) return
         val remoteUrl = request.url?.trim().orEmpty()
         val hasPreCaptured = capturedFile?.let { it.exists() && it.length() > 0L } == true
+        if (isGalleryZipPack && !hasPreCaptured && onStartAutoCbzJob != null) {
+            val finalName = DeviceDownloadExporter.sanitizeFilename(
+                filenameText.ifBlank { request.initialFilename },
+                fallback = "imagenes_kuro"
+            )
+            onStartAutoCbzJob(request, finalName, targetDest)
+            onDismiss()
+            return
+        }
         if (!isGalleryZipPack && !hasPreCaptured && remoteUrl.isNotBlank() && onStartBackgroundDownload != null) {
             val finalName = DeviceDownloadExporter.sanitizeFilename(
                 filenameText.ifBlank { request.initialFilename },
@@ -8205,7 +8380,7 @@ private fun ExternalWebDownloadDialog(
                             cookies = request.cookies,
                             userAgent = request.userAgent,
                             onWebViewReady = { wv -> activeAutoWebView = wv },
-                            onProgress = { done, total, label ->
+                            onProgress = { done, total, _, _, label, _ ->
                                 galleryPagesDone = done
                                 downloadedBytes = done.toLong()
                                 totalBytes = total.toLong()
@@ -8799,6 +8974,308 @@ private fun shortLabelForUrl(rawUrl: String): String {
     return clean.substringAfterLast('/').takeIf { it.isNotBlank() } ?: clean.takeLast(40)
 }
 
+private data class AutoCbzRunnerState(
+    val isActive: Boolean = false,
+    val isMinimized: Boolean = false,
+    val isRunning: Boolean = false,
+    val isDone: Boolean = false,
+    val filename: String = "",
+    val doneCount: Int = 0,
+    val totalCount: Int = 0,
+    val downloadedBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val currentLabel: String = "",
+    val currentPageNumber: Int = 0,
+    val previewBitmap: Bitmap? = null,
+    val fallbackWebView: WebView? = null,
+    val resultMessage: String? = null,
+    val errorMessage: String? = null
+)
+
+private fun formatCbzBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 KB"
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1.0) String.format(Locale.ROOT, "%.1f MB", mb)
+    else String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0)
+}
+
+@Composable
+private fun AutoCbzRunnerOverlay(
+    state: AutoCbzRunnerState,
+    onMinimize: () -> Unit,
+    onRestore: () -> Unit,
+    onCancelOrClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
+    val progress = if (state.totalCount > 0) {
+        (state.doneCount.toFloat() / state.totalCount.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    if (state.isMinimized) {
+        Surface(
+            color = kuro.bgCard,
+            shape = RoundedCornerShape(999.dp),
+            shadowElevation = 6.dp,
+            modifier = modifier
+                .padding(end = 12.dp, bottom = 84.dp)
+                .border(1.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                .clickable { onRestore() }
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                if (state.isDone) {
+                    Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(16.dp))
+                } else if (state.errorMessage != null) {
+                    Icon(Icons.Default.Close, null, tint = kuro.danger, modifier = Modifier.size(16.dp))
+                } else {
+                    CircularProgressIndicator(
+                        progress = { progress },
+                        strokeWidth = 2.dp,
+                        color = kuro.accent,
+                        trackColor = kuro.bgElevated,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Text(
+                    text = when {
+                        state.isDone -> s.t("CBZ listo (${state.doneCount})", "CBZ ready (${state.doneCount})")
+                        state.errorMessage != null -> s.t("Error CBZ", "CBZ error")
+                        else -> buildString {
+                            append("CBZ ${state.doneCount}/${state.totalCount}")
+                            if (state.speedBytesPerSec > 0L) {
+                                append(" · ${formatCbzBytes(state.speedBytesPerSec)}/s")
+                            }
+                        }
+                    },
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.textPrimary
+                )
+            }
+        }
+        return
+    }
+
+    Surface(
+        color = kuro.bgCard,
+        shape = RoundedCornerShape(18.dp),
+        shadowElevation = 10.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 14.dp)
+            .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = if (state.isDone) Icons.Default.CheckCircle else Icons.Default.CloudDownload,
+                    contentDescription = null,
+                    tint = if (state.isDone) kuro.success else if (state.errorMessage != null) kuro.danger else kuro.accent,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.filename.ifBlank { s.t("Descarga automática CBZ", "Auto CBZ download") },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = buildString {
+                            append("${state.doneCount} / ${state.totalCount}")
+                            if (state.downloadedBytes > 0L) append(" · ${formatCbzBytes(state.downloadedBytes)}")
+                            if (state.isRunning && state.speedBytesPerSec > 0L) {
+                                append(" · ${formatCbzBytes(state.speedBytesPerSec)}/s")
+                            }
+                        },
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.isRunning) kuro.accent else kuro.textMuted
+                    )
+                }
+                if (state.isRunning) {
+                    TextButton(
+                        onClick = onMinimize,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = s.t("Segundo plano", "Background"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.accent,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onCancelOrClose,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = s.cancelWord,
+                        tint = if (state.isRunning) kuro.danger else kuro.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Live visible image viewport (shows each image as it's extracted or live fallback WebView)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(kuro.bgElevated)
+                    .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+            ) {
+                val fbWv = state.fallbackWebView
+                if (fbWv != null && state.isRunning) {
+                    AndroidView(
+                        factory = { ctx -> android.widget.FrameLayout(ctx) },
+                        update = { container ->
+                            if (fbWv.parent !== container) {
+                                (fbWv.parent as? android.view.ViewGroup)?.removeView(fbWv)
+                                container.removeAllViews()
+                                container.addView(
+                                    fbWv,
+                                    android.widget.FrameLayout.LayoutParams(
+                                        android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                                        android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+                                    )
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (state.previewBitmap != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = state.previewBitmap.asImageBitmap(),
+                        contentDescription = state.currentLabel,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (state.isRunning) {
+                    CircularProgressIndicator(color = kuro.accent, modifier = Modifier.size(30.dp))
+                } else if (state.isDone) {
+                    Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(46.dp))
+                } else if (state.errorMessage != null) {
+                    Text(
+                        text = state.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.danger,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+
+                if (state.currentPageNumber > 0 && state.totalCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(kuro.bgCard.copy(alpha = 0.88f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = if (fbWv != null && state.isRunning) {
+                                s.t("Navegador #${state.currentPageNumber}", "Browser #${state.currentPageNumber}")
+                            } else {
+                                s.t("Imagen #${state.currentPageNumber} / ${state.totalCount}", "Image #${state.currentPageNumber} / ${state.totalCount}")
+                            },
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { progress },
+                color = if (state.isDone) kuro.success else kuro.accent,
+                trackColor = kuro.bgElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = when {
+                        state.isDone -> state.resultMessage ?: s.t("CBZ guardado", "CBZ saved")
+                        state.errorMessage != null -> state.errorMessage
+                        else -> state.currentLabel.ifBlank { s.t("Descargando…", "Downloading…") }
+                    },
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        state.isDone -> kuro.success
+                        state.errorMessage != null -> kuro.danger
+                        else -> kuro.textMuted
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    onClick = onCancelOrClose,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (state.isRunning) s.cancelWord else s.t("Cerrar", "Close"),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (state.isRunning) kuro.danger else kuro.accent
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun decodeFastPreviewBitmap(bytes: ByteArray, maxDim: Int = 320): Bitmap? {
+    if (bytes.size < 32) return null
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return@runCatching null
+        var sample = 1
+        while (w / sample > maxDim * 2 || h / sample > maxDim * 2) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }.getOrNull()
+}
+
 private suspend fun packGalleryPagesToZip(
     context: Context,
     urls: List<String>,
@@ -8807,9 +9284,12 @@ private suspend fun packGalleryPagesToZip(
     cookies: String,
     userAgent: String,
     onWebViewReady: (WebView?) -> Unit = {},
-    onProgress: (done: Int, total: Int, currentLabel: String) -> Unit
+    onPreviewBitmap: (bitmap: Bitmap, pageNumber: Int, label: String) -> Unit = { _, _, _ -> },
+    onProgress: (done: Int, total: Int, bytes: Long, speedBps: Long, currentLabel: String, pageNumber: Int) -> Unit
 ) = withContext(Dispatchers.IO) {
     if (urls.isEmpty()) throw IllegalStateException("No se encontraron imágenes para empaquetar.")
+    com.example.data.web.HighSpeedDownloadEngine.configureUnlimitedNetworking()
+
     val total = urls.size
     val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     val ua = userAgent.ifBlank {
@@ -8819,12 +9299,55 @@ private suspend fun packGalleryPagesToZip(
     val writtenFlags = Array(total) { AtomicBoolean(false) }
     val doneCount = AtomicInteger(0)
     val savedCount = AtomicInteger(0)
+    val totalBytesCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    val lastLabelRef = java.util.concurrent.atomic.AtomicReference("")
+    val lastPageNumRef = AtomicInteger(0)
+    val lastPreviewMs = java.util.concurrent.atomic.AtomicLong(0L)
     val zipLock = Any()
+
+    // Rolling speed window for accurate live MB/s
+    var lastTickTimeMs = android.os.SystemClock.elapsedRealtime()
+    var lastTickBytes = 0L
+    var smoothedSpeedBps = 0L
+    val tickerActive = AtomicBoolean(true)
+
+    val speedTickerJob = launch {
+        while (tickerActive.get()) {
+            kotlinx.coroutines.delay(140L)
+            val now = android.os.SystemClock.elapsedRealtime()
+            val curBytes = totalBytesCounter.get()
+            val dtMs = (now - lastTickTimeMs).coerceAtLeast(1L)
+            val instantBps = ((curBytes - lastTickBytes).coerceAtLeast(0L) * 1000L) / dtMs
+            smoothedSpeedBps = if (smoothedSpeedBps == 0L) instantBps else ((smoothedSpeedBps * 3L) + instantBps) / 4L
+            lastTickTimeMs = now
+            lastTickBytes = curBytes
+            val curDone = doneCount.get()
+            val lbl = lastLabelRef.get()
+            val pg = lastPageNumRef.get()
+            val spd = smoothedSpeedBps
+            mainHandler.post { onProgress(curDone, total, curBytes, spd, lbl, pg) }
+        }
+    }
+
+    fun emitPreview(idx: Int, bytes: ByteArray, force: Boolean = false) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val prev = lastPreviewMs.get()
+        if (!force && now - prev < 50L) return
+        if (!force && !lastPreviewMs.compareAndSet(prev, now)) return
+        if (force) lastPreviewMs.set(now)
+        val bmp = decodeFastPreviewBitmap(bytes, 320) ?: return
+        val lbl = shortLabelForUrl(urls[idx])
+        mainHandler.post { onPreviewBitmap(bmp, idx + 1, lbl) }
+    }
 
     fun reportDone(idx: Int, label: String) {
         if (doneFlags[idx].compareAndSet(false, true)) {
             val cur = doneCount.incrementAndGet()
-            mainHandler.post { onProgress(cur, total, label) }
+            lastLabelRef.set(label)
+            lastPageNumRef.set(idx + 1)
+            val curBytes = totalBytesCounter.get()
+            val spd = smoothedSpeedBps
+            mainHandler.post { onProgress(cur, total, curBytes, spd, label, idx + 1) }
         }
     }
 
@@ -8833,19 +9356,19 @@ private suspend fun packGalleryPagesToZip(
     val activeOriginNav = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Boolean>?>(null)
     val activeBatchDone = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Unit>?>(null)
     val lastActivityMs = java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime())
+    var mainClient: OkHttpClient? = null
 
     try {
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(destZip), 256 * 1024)).use { zos ->
-            fun writeEntry(idx: Int, ext: String, bytes: ByteArray) {
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(destZip), 512 * 1024)).use { zos ->
+            fun writeEntry(idx: Int, ext: String, bytes: ByteArray, precomputedCrc: Long? = null) {
                 if (bytes.isEmpty()) return
                 if (!writtenFlags[idx].compareAndSet(false, true)) return
-                val crc = java.util.zip.CRC32()
-                crc.update(bytes)
+                val crcVal = precomputedCrc ?: java.util.zip.CRC32().apply { update(bytes) }.value
                 val entry = ZipEntry(String.format(Locale.ROOT, "%04d.%s", idx + 1, ext)).apply {
                     method = ZipEntry.STORED
                     size = bytes.size.toLong()
                     compressedSize = bytes.size.toLong()
-                    this.crc = crc.value
+                    crc = crcVal
                 }
                 synchronized(zipLock) {
                     zos.putNextEntry(entry)
@@ -8855,9 +9378,8 @@ private suspend fun packGalleryPagesToZip(
                 savedCount.incrementAndGet()
             }
 
-            // 1. Handle any inline data:image URLs immediately and group HTTP(S) URLs by origin
-            val originGroups = LinkedHashMap<String, MutableList<Pair<Int, String>>>()
-            val orphanHttp = mutableListOf<Pair<Int, String>>()
+            // 1. Decode inline data:image URLs immediately and collect HTTP(S) URLs
+            val httpEntries = mutableListOf<Pair<Int, String>>()
             urls.forEachIndexed { idx, raw ->
                 if (raw.startsWith("data:image/", ignoreCase = true)) {
                     runCatching {
@@ -8866,273 +9388,41 @@ private suspend fun packGalleryPagesToZip(
                         if (payload.isNotBlank() && header.contains(";base64", ignoreCase = true)) {
                             val bytes = android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
                             if (bytes.isNotEmpty()) {
+                                totalBytesCounter.addAndGet(bytes.size.toLong())
                                 val mime = header.removePrefix("data:").substringBefore(';')
                                 writeEntry(idx, quickExtFromUrlOrMime("", mime), bytes)
+                                emitPreview(idx, bytes)
                             }
                         }
                     }
                     reportDone(idx, "#${idx + 1}")
+                } else if (raw.startsWith("http", ignoreCase = true)) {
+                    httpEntries.add(idx to raw)
                 } else {
-                    val origin = originOfUrl(raw)
-                    if (origin.isNotBlank()) {
-                        originGroups.getOrPut(origin) { mutableListOf() }.add(idx to raw)
-                    } else {
-                        orphanHttp.add(idx to raw)
-                    }
+                    reportDone(idx, "#${idx + 1}")
                 }
             }
 
-            // 2. Automated live WebView extractor: opens each origin once so Chromium fetches
-            //    all images same-origin using its warm HTTP/2 connection, cache, and cookies.
-            if (originGroups.isNotEmpty()) {
-                val bridge = object {
-                    @JavascriptInterface
-                    fun onImage(idx: Int, mime: String, b64: String) {
-                        lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
-                        if (idx !in 0 until total) return
-                        runCatching {
-                            val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                            if (bytes.isNotEmpty()) {
-                                val ext = quickExtFromUrlOrMime(urls[idx], mime)
-                                writeEntry(idx, ext, bytes)
-                            }
-                        }
-                        if (writtenFlags[idx].get()) {
-                            reportDone(idx, shortLabelForUrl(urls[idx]))
-                        }
-                    }
-
-                    @JavascriptInterface
-                    fun onChunkStart(idx: Int, mime: String) {
-                        lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
-                        chunkBuffers[idx] = mime to StringBuilder()
-                    }
-
-                    @JavascriptInterface
-                    fun onChunk(idx: Int, chunk: String) {
-                        lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
-                        chunkBuffers[idx]?.second?.append(chunk)
-                    }
-
-                    @JavascriptInterface
-                    fun onChunkEnd(idx: Int) {
-                        lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
-                        val entry = chunkBuffers.remove(idx) ?: return
-                        if (idx !in 0 until total) return
-                        runCatching {
-                            val bytes = android.util.Base64.decode(entry.second.toString(), android.util.Base64.DEFAULT)
-                            if (bytes.isNotEmpty()) {
-                                val ext = quickExtFromUrlOrMime(urls[idx], entry.first)
-                                writeEntry(idx, ext, bytes)
-                            }
-                        }
-                        if (writtenFlags[idx].get()) {
-                            reportDone(idx, shortLabelForUrl(urls[idx]))
-                        }
-                    }
-
-                    @JavascriptInterface
-                    fun onFail(idx: Int) {
-                        lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
-                        chunkBuffers.remove(idx)
-                    }
-
-                    @JavascriptInterface
-                    fun onBatchDone() {
-                        lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
-                        activeBatchDone.get()?.complete(Unit)
-                    }
-                }
-
-                val wv = withContext(Dispatchers.Main) {
-                    WebView(context).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
-                        settings.loadsImagesAutomatically = true
-                        settings.blockNetworkImage = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        settings.userAgentString = ua
-                        runCatching {
-                            val cm = CookieManager.getInstance()
-                            cm.setAcceptCookie(true)
-                            cm.setAcceptThirdPartyCookies(this, true)
-                        }
-                        setDownloadListener { _, _, _, _, _ ->
-                            activeOriginNav.get()?.complete(false)
-                        }
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                activeOriginNav.get()?.complete(true)
-                            }
-
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: android.webkit.WebResourceRequest?,
-                                error: android.webkit.WebResourceError?
-                            ) {
-                                if (request?.isForMainFrame == true) {
-                                    activeOriginNav.get()?.complete(false)
-                                }
-                            }
-
-                            override fun onReceivedSslError(
-                                view: WebView?,
-                                handler: android.webkit.SslErrorHandler?,
-                                error: android.net.http.SslError?
-                            ) {
-                                handler?.cancel()
-                                activeOriginNav.get()?.complete(false)
-                            }
-                        }
-                        addJavascriptInterface(bridge, "__kuroFastCbz")
-                    }.also { onWebViewReady(it) }
-                }
-                helperWebView = wv
-
-                for ((origin, group) in originGroups) {
-                    currentCoroutineContext().ensureActive()
-                    val firstUrl = group.first().second
-                    mainHandler.post { onProgress(doneCount.get(), total, shortLabelForUrl(firstUrl)) }
-
-                    val navDeferred = CompletableDeferred<Boolean>()
-                    activeOriginNav.set(navDeferred)
-                    withContext(Dispatchers.Main) {
-                        val hdrs = if (referer.isNotBlank()) mapOf("Referer" to referer) else emptyMap()
-                        wv.loadUrl(firstUrl, hdrs)
-                    }
-                    val navOk = withTimeoutOrNull(3500L) { navDeferred.await() } ?: false
-                    activeOriginNav.set(null)
-                    if (!navOk) continue
-
-                    val loadedOrigin = withContext(Dispatchers.Main) { originOfUrl(wv.url.orEmpty()) }
-                    if (loadedOrigin != origin) continue
-
-                    val pending = group.filter { !writtenFlags[it.first].get() }
-                    if (pending.isEmpty()) continue
-
-                    val jsonArr = JSONArray()
-                    pending.forEach { (idx, u) ->
-                        jsonArr.put(JSONObject().put("i", idx).put("u", u))
-                    }
-                    val batchDeferred = CompletableDeferred<Unit>()
-                    activeBatchDone.set(batchDeferred)
-                    lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
-
-                    val js = """
-                        (function(){
-                          try {
-                            var items = $jsonArr;
-                            var concurrency = 6;
-                            var ptr = 0;
-                            var active = 0;
-                            var finished = false;
-                            function finish(){
-                              if (finished) return;
-                              finished = true;
-                              try { window.__kuroFastCbz.onBatchDone(); } catch(_){}
-                            }
-                            function bufToBase64(buf){
-                              var bytes = new Uint8Array(buf);
-                              var len = bytes.byteLength;
-                              var chunk = 0x4000;
-                              var parts = [];
-                              for (var i = 0; i < len; i += chunk) {
-                                parts.push(String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunk, len))));
-                              }
-                              return btoa(parts.join(''));
-                            }
-                            function sendBytes(idx, mime, buf){
-                              var b64 = bufToBase64(buf);
-                              var maxPart = 450000;
-                              if (b64.length <= maxPart) {
-                                window.__kuroFastCbz.onImage(idx, mime, b64);
-                              } else {
-                                window.__kuroFastCbz.onChunkStart(idx, mime);
-                                for (var p = 0; p < b64.length; p += maxPart) {
-                                  window.__kuroFastCbz.onChunk(idx, b64.slice(p, p + maxPart));
-                                }
-                                window.__kuroFastCbz.onChunkEnd(idx);
-                              }
-                            }
-                            function next(){
-                              while (active < concurrency && ptr < items.length) {
-                                var it = items[ptr++];
-                                active++;
-                                (function(item){
-                                  var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                                  var timer = ctrl ? setTimeout(function(){ try { ctrl.abort(); } catch(_){} }, 8000) : null;
-                                  var opts = { credentials: 'include', cache: 'force-cache' };
-                                  if (ctrl) opts.signal = ctrl.signal;
-                                  fetch(item.u, opts).then(function(r){
-                                    if (!r || !r.ok) throw new Error('http');
-                                    var mime = r.headers.get('content-type') || '';
-                                    return r.arrayBuffer().then(function(buf){
-                                      if (!buf || buf.byteLength === 0) throw new Error('empty');
-                                      sendBytes(item.i, mime, buf);
-                                    });
-                                  }).catch(function(){
-                                    try { window.__kuroFastCbz.onFail(item.i); } catch(_){}
-                                  }).finally(function(){
-                                    if (timer) clearTimeout(timer);
-                                    active--;
-                                    if (ptr >= items.length && active === 0) finish();
-                                    else next();
-                                  });
-                                })(it);
-                              }
-                              if (items.length === 0 && active === 0) finish();
-                            }
-                            next();
-                          } catch(e) {
-                            try { window.__kuroFastCbz.onBatchDone(); } catch(_){}
-                          }
-                        })();
-                    """.trimIndent()
-
-                    withContext(Dispatchers.Main) {
-                        wv.evaluateJavascript(js, null)
-                    }
-
-                    // Watchdog: keep waiting as long as progress is arriving; bail only if completely stalled for 10s
-                    while (!batchDeferred.isCompleted) {
-                        currentCoroutineContext().ensureActive()
-                        val doneNow = withTimeoutOrNull(1000L) { batchDeferred.await() } != null
-                        if (doneNow) break
-                        if (android.os.SystemClock.elapsedRealtime() - lastActivityMs.get() > 10_000L) {
-                            break
-                        }
-                    }
-                    activeBatchDone.set(null)
-                    chunkBuffers.clear()
-                }
-            }
-
-            // 3. Fast tuned OkHttp fallback for any URLs not retrieved by WebView (controlled concurrency avoids CDN stalls)
-            val remaining = buildList {
-                urls.forEachIndexed { idx, u ->
-                    if (!writtenFlags[idx].get() && !doneFlags[idx].get()) add(idx to u)
-                }
-                orphanHttp.forEach { pair ->
-                    if (!writtenFlags[pair.first].get() && !doneFlags[pair.first].get() && none { it.first == pair.first }) {
-                        add(pair)
-                    }
-                }
-            }
-
-            if (remaining.isNotEmpty()) {
+            // 2. Primary engine: unlimited async OkHttp HTTP/2 + keep-alive pool (ZERO Semaphore, ZERO JS base64 stall)
+            val failedForWebView = Collections.synchronizedList(mutableListOf<Pair<Int, String>>())
+            if (httpEntries.isNotEmpty()) {
                 val dispatcher = okhttp3.Dispatcher().apply {
-                    maxRequests = 16
-                    maxRequestsPerHost = 6
+                    maxRequests = 512
+                    maxRequestsPerHost = 256
                 }
                 val client = OkHttpClient.Builder()
                     .dispatcher(dispatcher)
-                    .connectionPool(okhttp3.ConnectionPool(16, 60, TimeUnit.SECONDS))
+                    .connectionPool(okhttp3.ConnectionPool(256, 5, TimeUnit.MINUTES))
+                    .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
                     .connectTimeout(5, TimeUnit.SECONDS)
-                    .readTimeout(8, TimeUnit.SECONDS)
-                    .callTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .callTimeout(15, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(true)
                     .followRedirects(true)
+                    .followSslRedirects(true)
                     .build()
+                mainClient = client
+
                 val hostCookieCache = ConcurrentHashMap<String, String>()
                 fun cookiesFor(url: String): String {
                     val host = runCatching { java.net.URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
@@ -9149,43 +9439,318 @@ private suspend fun packGalleryPagesToZip(
                         else -> "$cookies; $hostCk"
                     }
                 }
-                val sem = Semaphore(12)
-                try {
-                    coroutineScope {
-                        remaining.map { (idx, pageUrl) ->
-                            async {
-                                sem.withPermit {
-                                    runCatching {
-                                        val req = Request.Builder()
-                                            .url(pageUrl)
-                                            .header("User-Agent", ua)
-                                            .header("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
-                                            .header("Sec-Fetch-Dest", "image")
-                                            .header("Sec-Fetch-Mode", "no-cors")
-                                            .header("Sec-Fetch-Site", "cross-site")
-                                            .apply {
-                                                if (referer.isNotBlank()) header("Referer", referer)
-                                                val ck = cookiesFor(pageUrl)
-                                                if (ck.isNotBlank()) header("Cookie", ck)
-                                            }
-                                            .get()
-                                            .build()
-                                        client.newCall(req).execute().use { resp ->
-                                            if (!resp.isSuccessful) return@use
-                                            val bytes = resp.body?.bytes() ?: return@use
-                                            if (bytes.isEmpty()) return@use
-                                            val ext = quickExtFromUrlOrMime(pageUrl, resp.header("Content-Type"))
-                                            writeEntry(idx, ext, bytes)
+
+                val pendingRemaining = AtomicInteger(httpEntries.size)
+                val allDone = CompletableDeferred<Unit>()
+                val readBufLocal = ThreadLocal.withInitial { ByteArray(64 * 1024) }
+
+                fun markOneFinished() {
+                    if (pendingRemaining.decrementAndGet() <= 0) {
+                        allDone.complete(Unit)
+                    }
+                }
+
+                for ((idx, pageUrl) in httpEntries) {
+                    val req = Request.Builder()
+                        .url(pageUrl)
+                        .header("User-Agent", ua)
+                        .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                        .header("Accept-Language", "es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7")
+                        .header("Sec-Fetch-Dest", "image")
+                        .header("Sec-Fetch-Mode", "no-cors")
+                        .header("Sec-Fetch-Site", "cross-site")
+                        .apply {
+                            if (referer.isNotBlank()) header("Referer", referer)
+                            val ck = cookiesFor(pageUrl)
+                            if (ck.isNotBlank()) header("Cookie", ck)
+                        }
+                        .get()
+                        .build()
+
+                    client.newCall(req).enqueue(object : Callback {
+                        override fun onFailure(call: Call, e: IOException) {
+                            if (!call.isCanceled()) {
+                                failedForWebView.add(idx to pageUrl)
+                            }
+                            markOneFinished()
+                        }
+
+                        override fun onResponse(call: Call, response: Response) {
+                            var ok = false
+                            response.use { resp ->
+                                if (!resp.isSuccessful) {
+                                    failedForWebView.add(idx to pageUrl)
+                                    return@use
+                                }
+                                val body = resp.body ?: run {
+                                    failedForWebView.add(idx to pageUrl)
+                                    return@use
+                                }
+                                val estLen = body.contentLength().coerceIn(0L, 16L * 1024L * 1024L).toInt()
+                                val baos = if (estLen > 0) ByteArrayOutputStream(estLen) else ByteArrayOutputStream(64 * 1024)
+                                val crc = java.util.zip.CRC32()
+                                val buf = readBufLocal.get() ?: ByteArray(64 * 1024)
+                                try {
+                                    body.byteStream().use { ins ->
+                                        while (true) {
+                                            val read = ins.read(buf)
+                                            if (read == -1) break
+                                            baos.write(buf, 0, read)
+                                            crc.update(buf, 0, read)
+                                            totalBytesCounter.addAndGet(read.toLong())
                                         }
                                     }
-                                    reportDone(idx, shortLabelForUrl(pageUrl))
+                                    val bytes = baos.toByteArray()
+                                    if (bytes.isNotEmpty()) {
+                                        val ext = quickExtFromUrlOrMime(pageUrl, resp.header("Content-Type"))
+                                        writeEntry(idx, ext, bytes, crc.value)
+                                        emitPreview(idx, bytes, force = (idx == total - 1))
+                                        ok = true
+                                    }
+                                } catch (_: Throwable) {
+                                    ok = false
+                                }
+                                if (!ok) {
+                                    failedForWebView.add(idx to pageUrl)
                                 }
                             }
-                        }.awaitAll()
-                    }
+                            if (ok) {
+                                reportDone(idx, shortLabelForUrl(pageUrl))
+                            }
+                            markOneFinished()
+                        }
+                    })
+                }
+
+                try {
+                    allDone.await()
                 } finally {
-                    runCatching { client.dispatcher.executorService.shutdown() }
-                    runCatching { client.connectionPool.evictAll() }
+                    runCatching { client.dispatcher.cancelAll() }
+                }
+            }
+
+            // 3. Targeted WebView fallback ONLY for URLs blocked by Cloudflare/403/429 in OkHttp
+            val blockedEntries = failedForWebView.filter { !writtenFlags[it.first].get() }
+            if (blockedEntries.isNotEmpty()) {
+                val originGroups = LinkedHashMap<String, MutableList<Pair<Int, String>>>()
+                blockedEntries.forEach { pair ->
+                    val origin = originOfUrl(pair.second)
+                    if (origin.isNotBlank()) {
+                        originGroups.getOrPut(origin) { mutableListOf() }.add(pair)
+                    }
+                }
+                if (originGroups.isNotEmpty()) {
+                    val bridge = object {
+                        @JavascriptInterface
+                        fun onImage(idx: Int, mime: String, b64: String) {
+                            lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
+                            if (idx !in 0 until total) return
+                            runCatching {
+                                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                                if (bytes.isNotEmpty()) {
+                                    totalBytesCounter.addAndGet(bytes.size.toLong())
+                                    val ext = quickExtFromUrlOrMime(urls[idx], mime)
+                                    writeEntry(idx, ext, bytes)
+                                    emitPreview(idx, bytes)
+                                }
+                            }
+                            if (writtenFlags[idx].get()) reportDone(idx, shortLabelForUrl(urls[idx]))
+                        }
+
+                        @JavascriptInterface
+                        fun onChunkStart(idx: Int, mime: String) {
+                            lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
+                            chunkBuffers[idx] = mime to StringBuilder()
+                        }
+
+                        @JavascriptInterface
+                        fun onChunk(idx: Int, chunk: String) {
+                            lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
+                            chunkBuffers[idx]?.second?.append(chunk)
+                        }
+
+                        @JavascriptInterface
+                        fun onChunkEnd(idx: Int) {
+                            lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
+                            val entry = chunkBuffers.remove(idx) ?: return
+                            if (idx !in 0 until total) return
+                            runCatching {
+                                val bytes = android.util.Base64.decode(entry.second.toString(), android.util.Base64.DEFAULT)
+                                if (bytes.isNotEmpty()) {
+                                    totalBytesCounter.addAndGet(bytes.size.toLong())
+                                    val ext = quickExtFromUrlOrMime(urls[idx], entry.first)
+                                    writeEntry(idx, ext, bytes)
+                                    emitPreview(idx, bytes)
+                                }
+                            }
+                            if (writtenFlags[idx].get()) reportDone(idx, shortLabelForUrl(urls[idx]))
+                        }
+
+                        @JavascriptInterface
+                        fun onFail(idx: Int) {
+                            lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
+                            chunkBuffers.remove(idx)
+                        }
+
+                        @JavascriptInterface
+                        fun onBatchDone() {
+                            lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
+                            activeBatchDone.get()?.complete(Unit)
+                        }
+                    }
+
+                    val wv = withContext(Dispatchers.Main) {
+                        WebView(context).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
+                            settings.loadsImagesAutomatically = true
+                            settings.blockNetworkImage = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            settings.userAgentString = ua
+                            runCatching {
+                                val cm = CookieManager.getInstance()
+                                cm.setAcceptCookie(true)
+                                cm.setAcceptThirdPartyCookies(this, true)
+                            }
+                            setDownloadListener { _, _, _, _, _ -> activeOriginNav.get()?.complete(false) }
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    activeOriginNav.get()?.complete(true)
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: android.webkit.WebResourceRequest?,
+                                    error: android.webkit.WebResourceError?
+                                ) {
+                                    if (request?.isForMainFrame == true) activeOriginNav.get()?.complete(false)
+                                }
+
+                                override fun onReceivedSslError(
+                                    view: WebView?,
+                                    handler: android.webkit.SslErrorHandler?,
+                                    error: android.net.http.SslError?
+                                ) {
+                                    handler?.cancel()
+                                    activeOriginNav.get()?.complete(false)
+                                }
+                            }
+                            addJavascriptInterface(bridge, "__kuroFastCbz")
+                        }.also { onWebViewReady(it) }
+                    }
+                    helperWebView = wv
+
+                    for ((origin, group) in originGroups) {
+                        currentCoroutineContext().ensureActive()
+                        val firstUrl = group.first().second
+                        val navDeferred = CompletableDeferred<Boolean>()
+                        activeOriginNav.set(navDeferred)
+                        withContext(Dispatchers.Main) {
+                            val hdrs = if (referer.isNotBlank()) mapOf("Referer" to referer) else emptyMap()
+                            wv.loadUrl(firstUrl, hdrs)
+                        }
+                        val navOk = withTimeoutOrNull(3500L) { navDeferred.await() } ?: false
+                        activeOriginNav.set(null)
+                        if (!navOk) continue
+                        val loadedOrigin = withContext(Dispatchers.Main) { originOfUrl(wv.url.orEmpty()) }
+                        if (loadedOrigin != origin) continue
+
+                        val pending = group.filter { !writtenFlags[it.first].get() }
+                        if (pending.isEmpty()) continue
+                        val jsonArr = JSONArray()
+                        pending.forEach { (idx, u) -> jsonArr.put(JSONObject().put("i", idx).put("u", u)) }
+                        val batchDeferred = CompletableDeferred<Unit>()
+                        activeBatchDone.set(batchDeferred)
+                        lastActivityMs.set(android.os.SystemClock.elapsedRealtime())
+
+                        val js = """
+                            (function(){
+                              try {
+                                var items = $jsonArr;
+                                var concurrency = 12;
+                                var ptr = 0;
+                                var active = 0;
+                                var finished = false;
+                                function finish(){
+                                  if (finished) return;
+                                  finished = true;
+                                  try { window.__kuroFastCbz.onBatchDone(); } catch(_){}
+                                }
+                                function bufToBase64(buf){
+                                  var bytes = new Uint8Array(buf);
+                                  var len = bytes.byteLength;
+                                  var chunk = 0x4000;
+                                  var parts = [];
+                                  for (var i = 0; i < len; i += chunk) {
+                                    parts.push(String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunk, len))));
+                                  }
+                                  return btoa(parts.join(''));
+                                }
+                                function sendBytes(idx, mime, buf){
+                                  var b64 = bufToBase64(buf);
+                                  var maxPart = 450000;
+                                  if (b64.length <= maxPart) {
+                                    window.__kuroFastCbz.onImage(idx, mime, b64);
+                                  } else {
+                                    window.__kuroFastCbz.onChunkStart(idx, mime);
+                                    for (var p = 0; p < b64.length; p += maxPart) {
+                                      window.__kuroFastCbz.onChunk(idx, b64.slice(p, p + maxPart));
+                                    }
+                                    window.__kuroFastCbz.onChunkEnd(idx);
+                                  }
+                                }
+                                function next(){
+                                  while (active < concurrency && ptr < items.length) {
+                                    var it = items[ptr++];
+                                    active++;
+                                    (function(item){
+                                      var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                                      var timer = ctrl ? setTimeout(function(){ try { ctrl.abort(); } catch(_){} }, 8000) : null;
+                                      var opts = { credentials: 'include', cache: 'force-cache' };
+                                      if (ctrl) opts.signal = ctrl.signal;
+                                      fetch(item.u, opts).then(function(r){
+                                        if (!r || !r.ok) throw new Error('http');
+                                        var mime = r.headers.get('content-type') || '';
+                                        return r.arrayBuffer().then(function(buf){
+                                          if (!buf || buf.byteLength === 0) throw new Error('empty');
+                                          sendBytes(item.i, mime, buf);
+                                        });
+                                      }).catch(function(){
+                                        try { window.__kuroFastCbz.onFail(item.i); } catch(_){}
+                                      }).finally(function(){
+                                        if (timer) clearTimeout(timer);
+                                        active--;
+                                        if (ptr >= items.length && active === 0) finish();
+                                        else next();
+                                      });
+                                    })(it);
+                                  }
+                                  if (items.length === 0 && active === 0) finish();
+                                }
+                                next();
+                              } catch(e) {
+                                try { window.__kuroFastCbz.onBatchDone(); } catch(_){}
+                              }
+                            })();
+                        """.trimIndent()
+                        withContext(Dispatchers.Main) { wv.evaluateJavascript(js, null) }
+                        while (!batchDeferred.isCompleted) {
+                            currentCoroutineContext().ensureActive()
+                            val doneNow = withTimeoutOrNull(1000L) { batchDeferred.await() } != null
+                            if (doneNow) break
+                            if (android.os.SystemClock.elapsedRealtime() - lastActivityMs.get() > 10_000L) break
+                        }
+                        activeBatchDone.set(null)
+                        chunkBuffers.clear()
+                    }
+                }
+            }
+
+            // Mark any still-unfetched entries as done so progress finishes cleanly at total
+            for (i in 0 until total) {
+                if (!doneFlags[i].get()) {
+                    reportDone(i, shortLabelForUrl(urls[i]))
                 }
             }
         }
@@ -9194,6 +9759,13 @@ private suspend fun packGalleryPagesToZip(
             throw IllegalStateException("No se pudieron descargar las imágenes.")
         }
     } finally {
+        tickerActive.set(false)
+        speedTickerJob.cancel()
+        mainClient?.let {
+            runCatching { it.dispatcher.cancelAll() }
+            runCatching { it.dispatcher.executorService.shutdown() }
+            runCatching { it.connectionPool.evictAll() }
+        }
         activeOriginNav.get()?.cancel()
         activeBatchDone.get()?.cancel()
         chunkBuffers.clear()
