@@ -17,6 +17,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -25,23 +27,27 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.coroutines.resume
 
 /**
- * Prueba 1 auto — simple, direct, persistent WebView automation.
+ * Prueba 1 auto — direct, fast, persistent image downloader into a single `.cbz`.
  *
- * Works just like manually opening each selected image in the live browser and saving it:
- *  1. Opens each selected image right inside the live WebView in exact selection order.
- *  2. Waits until the image finishes loading in the page.
- *  3. Downloads that exact original image straight to disk (`filesDir/kuro_auto1_session/pages/0001.ext`).
- *  4. Persists progress (`session.json`) immediately after every image so closing the app or
- *     hitting an error never loses already-saved images.
- *  5. Packs all saved images in exact order into a single `.cbz` and clears the saved session
- *     only once the `.cbz` is successfully saved into Kuro.
+ * Key behavior:
+ *  - Does NOT wait for full `<img>` rendering (`im.complete` / `naturalWidth`) inside the WebView.
+ *  - Processes images strictly ONE BY ONE in exact selection order (0, 1, 2, ..., N-1).
+ *  - Downloads each image directly to disk (`filesDir/kuro_auto1_session/pages/0001.ext`)
+ *    with live cookies, `Referer`, and `User-Agent`, moving immediately to the next image.
+ *  - If a viewer URL hides the real image filename, fetches only the tiny HTML (or reads the `<img src>`
+ *    attribute from the live WebView DOM the instant it appears) and downloads the image directly.
+ *  - Only uses the live WebView `fetch()` fallback when direct HTTP is blocked (e.g. Cloudflare 403).
+ *  - Persists `session.json` immediately after every saved image so closing the app or losing network
+ *    never loses progress; clears session only once the `.cbz` is saved cleanly in Kuro.
  */
 object AutoWebPageCbzPilot {
 
@@ -49,15 +55,21 @@ object AutoWebPageCbzPilot {
     private const val SESSION_FILE_NAME = "session.json"
     private const val PAGES_DIR_NAME = "pages"
     private const val MIN_VALID_IMAGE_BYTES = 512
-    private const val PAGE_LOAD_WAIT_MS = 15_000L
-    private const val POLL_INTERVAL_MS = 100L
+    private const val DOM_SRC_WAIT_MS = 5_000L
+    private const val POLL_INTERVAL_MS = 80L
     private const val B64_CHUNK_SIZE = 262_144
 
     private val directClient: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 8
+            maxRequestsPerHost = 4
+        }
         OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .callTimeout(35, TimeUnit.SECONDS)
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(28, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -284,8 +296,11 @@ object AutoWebPageCbzPilot {
         val startMs = SystemClock.elapsedRealtime()
         val mainHandler = Handler(Looper.getMainLooper())
         val pDir = pagesDir(context).apply { mkdirs() }
+        val stateLock = Any()
         val mutableItems = initialSession.items.toMutableList()
         var curSession = initialSession.copy(lastError = null)
+        val learnedDirExt = ConcurrentHashMap<String, String>()
+        val lastPreviewMs = AtomicLong(0L)
         persistSession(context, curSession)
 
         val effectiveUa = userAgent.ifBlank {
@@ -296,7 +311,198 @@ object AutoWebPageCbzPilot {
             "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
         }
 
-        suspend fun evalJs(script: String, timeoutMs: Long = 4_000L): String? {
+        fun mergedCookies(url: String, referer: String): String {
+            val ck1 = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+            val ck2 = if (referer.startsWith("http", true)) {
+                runCatching { CookieManager.getInstance().getCookie(referer).orEmpty() }.getOrDefault("")
+            } else ""
+            return when {
+                ck1.isBlank() -> ck2
+                ck2.isBlank() || ck1 == ck2 -> ck1
+                else -> "$ck1; $ck2"
+            }
+        }
+
+        fun downloadDirectBytes(imgUrl: String, referer: String): Pair<ByteArray, String>? {
+            if (!imgUrl.startsWith("http", true)) return null
+            return runCatching {
+                val cookie = mergedCookies(imgUrl, referer)
+                val reqBuilder = Request.Builder()
+                    .url(imgUrl)
+                    .get()
+                    .header("User-Agent", effectiveUa)
+                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                if (referer.startsWith("http", true)) reqBuilder.header("Referer", referer)
+                if (cookie.isNotBlank()) reqBuilder.header("Cookie", cookie)
+
+                directClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val mime = resp.header("Content-Type").orEmpty()
+                    val body = resp.body?.bytes() ?: return@use null
+                    if (isValidImage(body, mime)) body to mime else null
+                }
+            }.getOrNull()
+        }
+
+        /**
+         * Fetches only the tiny HTML of a viewer page (no images/CSS/JS downloaded) to extract
+         * the real full-res `<img src>` URL in milliseconds.
+         */
+        fun fetchImageUrlFromViewerHtml(viewerUrl: String, referer: String): String? {
+            if (!viewerUrl.startsWith("http", true)) return null
+            return runCatching {
+                val cookie = mergedCookies(viewerUrl, referer)
+                val reqBuilder = Request.Builder()
+                    .url(viewerUrl)
+                    .get()
+                    .header("User-Agent", effectiveUa)
+                    .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+                if (referer.startsWith("http", true)) reqBuilder.header("Referer", referer)
+                if (cookie.isNotBlank()) reqBuilder.header("Cookie", cookie)
+
+                directClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val html = resp.body?.string().orEmpty()
+                    if (html.length < 64) return@use null
+                    extractMainImageUrlFromHtml(html, viewerUrl)
+                }
+            }.getOrNull()
+        }
+
+        fun saveImageToDisk(idx: Int, bytes: ByteArray, ext: String): File? {
+            val cleanExt = ext.lowercase(Locale.ROOT)
+                .takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif", "avif", "bmp") }
+                ?.let { if (it == "jpeg") "jpg" else it }
+                ?: "jpg"
+            val name = String.format(Locale.ROOT, "%04d.%s", idx + 1, cleanExt)
+            val dest = File(pDir, name)
+            val tmp = File(pDir, "$name.tmp")
+            return runCatching {
+                FileOutputStream(tmp).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                }
+                if (dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                dest
+            }.getOrNull()
+        }
+
+        fun emitPreviewThrottled(pageNum: Int, bytes: ByteArray) {
+            val now = SystemClock.elapsedRealtime()
+            val prev = lastPreviewMs.get()
+            if (prev != 0L && now - prev < 180L) return
+            lastPreviewMs.set(now)
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                while (maxDim / sample > 200) sample *= 2
+                val bmp = BitmapFactory.decodeByteArray(
+                    bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }
+                )
+                if (bmp != null) mainHandler.post { onPreviewBitmap(bmp, pageNum) }
+            }
+        }
+
+        fun commitSavedImage(idx: Int, bytes: ByteArray, imgUrl: String, mime: String): Boolean {
+            val ext = extFromUrlOrMime(imgUrl, mime, bytes)
+            val savedFile = saveImageToDisk(idx, bytes, ext) ?: return false
+            val dims = probeDims(bytes)
+            rememberLearnedExt(imgUrl, ext, learnedDirExt)
+            val snapshot: SavedSession
+            val total: Int
+            synchronized(stateLock) {
+                val item = mutableItems[idx]
+                mutableItems[idx] = item.copy(
+                    done = true,
+                    savedFileName = savedFile.name,
+                    ext = ext,
+                    savedBytes = savedFile.length(),
+                    width = if (dims.first > 0) dims.first else item.width,
+                    height = if (dims.second > 0) dims.second else item.height
+                )
+                curSession = curSession.copy(items = mutableItems.toList(), lastError = null)
+                snapshot = curSession
+                total = mutableItems.size
+                persistSession(context, snapshot)
+            }
+            emitPreviewThrottled(idx + 1, bytes)
+            val resTxt = if (dims.first > 0 && dims.second > 0) "${dims.first}×${dims.second}" else ""
+            onProgress(
+                ProgressUpdate(
+                    session = snapshot,
+                    currentIndex = idx + 1,
+                    phaseText = "Descargando directo (${snapshot.savedCount}/$total)…",
+                    resolutionText = resTxt
+                )
+            )
+            return true
+        }
+
+        fun buildCandidates(item: SessionItem): List<String> {
+            val pageRef = item.viewerPageUrl.ifBlank { curSession.originalGalleryUrl }
+            val resolved = MaxUrlResolver.resolve(
+                rawUrl = item.url,
+                preferredHighResUrl = item.highResUrl.ifBlank { null },
+                pageUrl = pageRef
+            ).candidates
+            val base = (listOfNotNull(item.highResUrl.takeIf { it.startsWith("http", true) }) +
+                resolved +
+                listOfNotNull(item.url.takeIf { it.startsWith("http", true) })).distinct()
+            return prioritizeByLearnedExt(base, learnedDirExt)
+        }
+
+        /**
+         * Fast direct download attempt for a single item (NO WebView rendering wait!).
+         */
+        fun tryDirectDownloadItem(idx: Int): Boolean {
+            val item = synchronized(stateLock) { mutableItems[idx] }
+            if (item.done) return true
+
+            // Inline data URI -> save immediately
+            if (item.viewerPageUrl.isBlank() && item.url.startsWith("data:image/", true)) {
+                val decoded = decodeDataUri(item.url)
+                if (decoded != null && isValidImage(decoded.first, decoded.second)) {
+                    return commitSavedImage(idx, decoded.first, "", decoded.second)
+                }
+            }
+
+            val ref = item.viewerPageUrl.ifBlank { curSession.originalGalleryUrl }
+            val cands = buildCandidates(item)
+
+            // 1. Try resolved direct full-res candidates immediately (zero HTML load!)
+            val nonThumbFirst = cands.sortedBy { if (WebPageImageScanner.isLikelyThumbnailUrl(it)) 1 else 0 }
+            for (cand in nonThumbFirst.take(6)) {
+                val isThumb = WebPageImageScanner.isLikelyThumbnailUrl(cand)
+                if (isThumb && item.viewerPageUrl.isNotBlank()) continue
+                val got = downloadDirectBytes(cand, ref)
+                    ?: (if (ref != curSession.originalGalleryUrl) downloadDirectBytes(cand, curSession.originalGalleryUrl) else null)
+                if (got != null) {
+                    if (commitSavedImage(idx, got.first, cand, got.second)) return true
+                }
+            }
+
+            // 2. If viewerPageUrl exists, fetch ONLY the tiny HTML text to grab the exact <img src> URL
+            if (item.viewerPageUrl.startsWith("http", true)) {
+                val htmlImgUrl = fetchImageUrlFromViewerHtml(item.viewerPageUrl, curSession.originalGalleryUrl)
+                if (!htmlImgUrl.isNullOrBlank()) {
+                    val got = downloadDirectBytes(htmlImgUrl, item.viewerPageUrl)
+                    if (got != null) {
+                        if (commitSavedImage(idx, got.first, htmlImgUrl, got.second)) return true
+                    }
+                }
+            }
+
+            return false
+        }
+
+        // --- WebView helpers ONLY for items where direct HTTP was blocked (e.g. Cloudflare) ---
+        suspend fun evalJs(script: String, timeoutMs: Long = 3_500L): String? {
             return withTimeoutOrNull(timeoutMs) {
                 suspendCancellableCoroutine { cont ->
                     mainHandler.post {
@@ -325,87 +531,53 @@ object AutoWebPageCbzPilot {
             runCatching { webView.url.orEmpty() }.getOrDefault("")
         }
 
-        fun emitPreview(pageNum: Int, bytes: ByteArray) {
-            runCatching {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-                var sample = 1
-                while (maxDim / sample > 200) sample *= 2
-                val bmp = BitmapFactory.decodeByteArray(
-                    bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }
-                )
-                if (bmp != null) mainHandler.post { onPreviewBitmap(bmp, pageNum) }
-            }
-        }
-
         /**
-         * Opens a target URL in the live WebView and waits until the main image finishes loading.
-         * Returns Pair(exactImgSrc, Pair(w, h)).
+         * Reads the `<img src>` URL the INSTANT it appears in the DOM — does NOT wait for
+         * the image to finish downloading or decoding (`im.complete` NOT required!).
          */
-        suspend fun openAndWaitForImage(targetUrl: String, referer: String, previousUrl: String): Pair<String, Pair<Int, Int>>? {
+        suspend fun grabDomImageSrcFast(targetUrl: String, referer: String, prevUrl: String): String? {
             loadInWebView(targetUrl, referer)
-            val deadline = SystemClock.elapsedRealtime() + PAGE_LOAD_WAIT_MS
+            val deadline = SystemClock.elapsedRealtime() + DOM_SRC_WAIT_MS
             val targetNorm = targetUrl.substringBefore('#').trimEnd('/')
-            val prevNorm = previousUrl.substringBefore('#').trimEnd('/')
-            var sawNavigation = (prevNorm == targetNorm)
+            val prevNorm = prevUrl.substringBefore('#').trimEnd('/')
+            var sawNav = (prevNorm == targetNorm)
 
             val probeJs = """
                 (function() {
                   var href = location.href || '';
                   var imgs = Array.prototype.slice.call(document.querySelectorAll('img'));
-                  var best = null;
-                  var bestArea = 0;
+                  var best = '';
+                  var bestScore = 0;
                   for (var i = 0; i < imgs.length; i++) {
                     var im = imgs[i];
-                    var src = im.currentSrc || im.src || '';
-                    if (!src || src.indexOf('data:image/svg') === 0) continue;
+                    var src = im.getAttribute('data-original') || im.getAttribute('data-full') || im.currentSrc || im.getAttribute('src') || '';
+                    if (!src || src.indexOf('data:image/svg') === 0 || src.indexOf('blank.') !== -1) continue;
                     var cls = ((im.className || '') + ' ' + (im.alt || '')).toLowerCase();
                     if (imgs.length > 1 && (cls.indexOf('avatar') !== -1 || cls.indexOf('logo') !== -1 || cls.indexOf('icon') !== -1)) continue;
-                    var nw = im.naturalWidth || 0;
-                    var nh = im.naturalHeight || 0;
-                    if (nw <= 0 || nh <= 0) continue;
-                    if (imgs.length > 1 && nw < 180 && nh < 180) continue;
-                    var area = nw * nh;
-                    if (im.complete && area > bestArea) {
-                      bestArea = area;
-                      best = im;
+                    if (src.indexOf('http') !== 0 && src.indexOf('//') === 0) src = location.protocol + src;
+                    else if (src.indexOf('http') !== 0 && src.indexOf('data:') !== 0 && src.indexOf('blob:') !== 0) {
+                      try { src = new URL(src, location.href).href; } catch (e) {}
                     }
+                    var r = im.getBoundingClientRect();
+                    var score = Math.max((im.naturalWidth || 0) * (im.naturalHeight || 0), (r.width || 0) * (r.height || 0), imgs.length === 1 ? 100000 : 1000);
+                    if (score > bestScore) { bestScore = score; best = src; }
                   }
-                  if (best) {
-                    try {
-                      best.style.outline = '4px solid #7C4DFF';
-                      best.style.outlineOffset = '-4px';
-                      best.scrollIntoView({ behavior: 'auto', block: 'center' });
-                    } catch (e) {}
-                    return JSON.stringify({
-                      ok: true,
-                      href: href,
-                      src: best.currentSrc || best.src || '',
-                      w: best.naturalWidth || 0,
-                      h: best.naturalHeight || 0
-                    });
-                  }
-                  return JSON.stringify({ ok: false, href: href });
+                  return JSON.stringify({ href: href, src: best });
                 })();
             """.trimIndent()
 
             while (SystemClock.elapsedRealtime() < deadline) {
                 if (!isActive) throw CancellationException()
-                val raw = decodeJsString(evalJs(probeJs, 2_500L))
+                val raw = decodeJsString(evalJs(probeJs, 2_000L))
                 if (raw.startsWith("{")) {
                     val obj = runCatching { JSONObject(raw) }.getOrNull()
                     if (obj != null) {
                         val curNorm = obj.optString("href").substringBefore('#').trimEnd('/')
-                        if (!sawNavigation && curNorm.isNotBlank() && curNorm != prevNorm) {
-                            sawNavigation = true
+                        if (!sawNav && curNorm.isNotBlank() && curNorm != prevNorm) {
+                            sawNav = true
                         }
-                        if (sawNavigation && obj.optBoolean("ok")) {
-                            val src = obj.optString("src").trim()
-                            if (src.isNotBlank()) {
-                                return src to (obj.optInt("w", 0) to obj.optInt("h", 0))
-                            }
-                        }
+                        val src = obj.optString("src").trim()
+                        if (sawNav && src.isNotBlank()) return src
                     }
                 }
                 delay(POLL_INTERVAL_MS)
@@ -413,50 +585,13 @@ object AutoWebPageCbzPilot {
             return null
         }
 
-        /**
-         * Simple direct image download — equivalent to long-pressing an image in Chrome and
-         * tapping "Download image" with the active page's cookies, Referer, and User-Agent.
-         */
-        fun downloadDirectWithCookies(imgUrl: String, referer: String): Pair<ByteArray, String>? {
-            if (!imgUrl.startsWith("http", true)) return null
-            return runCatching {
-                val ck1 = runCatching { CookieManager.getInstance().getCookie(imgUrl).orEmpty() }.getOrDefault("")
-                val ck2 = if (referer.startsWith("http", true)) {
-                    runCatching { CookieManager.getInstance().getCookie(referer).orEmpty() }.getOrDefault("")
-                } else ""
-                val cookie = when {
-                    ck1.isBlank() -> ck2
-                    ck2.isBlank() || ck1 == ck2 -> ck1
-                    else -> "$ck1; $ck2"
-                }
-                val reqBuilder = Request.Builder()
-                    .url(imgUrl)
-                    .get()
-                    .header("User-Agent", effectiveUa)
-                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
-                if (referer.startsWith("http", true)) reqBuilder.header("Referer", referer)
-                if (cookie.isNotBlank()) reqBuilder.header("Cookie", cookie)
-
-                directClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val mime = resp.header("Content-Type").orEmpty()
-                    val body = resp.body?.bytes() ?: return@use null
-                    if (isValidImage(body, mime)) body to mime else null
-                }
-            }.getOrNull()
-        }
-
-        /**
-         * Reads the already-loaded image directly from inside the live WebView via
-         * `fetch` -> `FileReader.readAsDataURL` in safe 256 KB chunks (zero loopback server).
-         */
-        suspend fun downloadViaWebViewFetch(imgUrl: String): Pair<ByteArray, String>? {
+        suspend fun fetchViaWebView(imgUrl: String): Pair<ByteArray, String>? {
             val startJs = """
                 (function() {
                   window.__kuroA1State = 'loading';
                   window.__kuroA1B64 = '';
                   window.__kuroA1Mime = '';
-                  fetch(${JSONObject.quote(imgUrl)}, { credentials: 'include', cache: 'force-cache' })
+                  fetch(${JSONObject.quote(imgUrl)}, { credentials: 'include' })
                     .then(function(r) {
                       if (!r.ok) { window.__kuroA1State = 'err:' + r.status; return null; }
                       window.__kuroA1Mime = r.headers.get('content-type') || '';
@@ -487,13 +622,12 @@ object AutoWebPageCbzPilot {
                 if (!isActive) throw CancellationException()
                 state = decodeJsString(evalJs("window.__kuroA1State || ''", 2_000L))
                 if (state == "done" || state.startsWith("err:")) break
-                delay(100L)
+                delay(80L)
             }
             if (state != "done") {
                 evalJs("window.__kuroA1B64='';window.__kuroA1State='';", 1_000L)
                 return null
             }
-
             val metaRaw = decodeJsString(
                 evalJs("JSON.stringify({len:(window.__kuroA1B64||'').length,mime:window.__kuroA1Mime||''})", 2_000L)
             )
@@ -504,7 +638,6 @@ object AutoWebPageCbzPilot {
                 evalJs("window.__kuroA1B64='';window.__kuroA1State='';", 1_000L)
                 return null
             }
-
             val sb = StringBuilder(totalLen)
             var offset = 0
             while (offset < totalLen) {
@@ -520,165 +653,127 @@ object AutoWebPageCbzPilot {
             return if (isValidImage(bytes, mime)) bytes to mime else null
         }
 
-        fun saveImageToDisk(idx: Int, bytes: ByteArray, ext: String): File? {
-            val cleanExt = ext.lowercase(Locale.ROOT)
-                .takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif", "avif", "bmp") }
-                ?.let { if (it == "jpeg") "jpg" else it }
-                ?: "jpg"
-            val name = String.format(Locale.ROOT, "%04d.%s", idx + 1, cleanExt)
-            val dest = File(pDir, name)
-            val tmp = File(pDir, "$name.tmp")
-            return runCatching {
-                FileOutputStream(tmp).use { fos ->
-                    fos.write(bytes)
-                    fos.flush()
-                }
-                if (dest.exists()) dest.delete()
-                if (!tmp.renameTo(dest)) {
-                    tmp.copyTo(dest, overwrite = true)
-                    tmp.delete()
-                }
-                dest
-            }.getOrNull()
-        }
-
-        suspend fun processOne(idx: Int, isRetry: Boolean): Boolean {
+        suspend fun rescueViaWebView(idx: Int): Boolean {
             if (!isActive) throw CancellationException()
-            val item = mutableItems[idx]
+            val item = synchronized(stateLock) { mutableItems[idx] }
             if (item.done) return true
 
             val total = mutableItems.size
-            val phaseOpen = if (isRetry) "Reintentando imagen ${idx + 1}/$total…" else "Abriendo imagen ${idx + 1}/$total…"
-            onProgress(ProgressUpdate(curSession, idx + 1, phaseOpen))
+            onProgress(
+                ProgressUpdate(
+                    session = synchronized(stateLock) { curSession },
+                    currentIndex = idx + 1,
+                    phaseText = "Rescatando ${idx + 1}/$total…"
+                )
+            )
 
-            // Handle inline data URI immediately
-            if (item.viewerPageUrl.isBlank() && item.url.startsWith("data:image/", true)) {
-                val decoded = decodeDataUri(item.url)
-                if (decoded != null && isValidImage(decoded.first, decoded.second)) {
-                    val ext = extFromUrlOrMime("", decoded.second, decoded.first)
-                    val savedFile = saveImageToDisk(idx, decoded.first, ext)
-                    if (savedFile != null) {
-                        val dims = probeDims(decoded.first)
-                        mutableItems[idx] = item.copy(
-                            done = true,
-                            savedFileName = savedFile.name,
-                            ext = ext,
-                            savedBytes = savedFile.length(),
-                            width = if (dims.first > 0) dims.first else item.width,
-                            height = if (dims.second > 0) dims.second else item.height
-                        )
-                        curSession = curSession.copy(items = mutableItems.toList())
-                        persistSession(context, curSession)
-                        emitPreview(idx + 1, decoded.first)
-                        onProgress(ProgressUpdate(curSession, idx + 1, "Guardada ${idx + 1}/$total", "${dims.first}×${dims.second}"))
-                        return true
-                    }
-                }
-            }
-
-            // Always open the image page (or direct image URL) visibly inside the live WebView
             val openUrl = item.viewerPageUrl.ifBlank { item.highResUrl.ifBlank { item.url } }
             if (!openUrl.startsWith("http", true)) return false
 
             val prevUrl = getWebViewUrl()
-            val opened = openAndWaitForImage(
-                targetUrl = openUrl,
-                referer = curSession.originalGalleryUrl,
-                previousUrl = prevUrl
-            )
-            val exactImgUrl = opened?.first?.takeIf { it.isNotBlank() }
+            val domSrc = grabDomImageSrcFast(openUrl, curSession.originalGalleryUrl, prevUrl)
                 ?: item.highResUrl.ifBlank { item.url }
-            val domW = opened?.second?.first ?: item.width
-            val domH = opened?.second?.second ?: item.height
 
-            onProgress(ProgressUpdate(curSession, idx + 1, "Descargando imagen ${idx + 1}/$total…"))
-
-            // 1. Direct download (like long-press "Descargar imagen") with live cookies & exact Referer
-            var got: Pair<ByteArray, String>? = if (exactImgUrl.startsWith("data:image/", true)) {
-                decodeDataUri(exactImgUrl)
+            // Try direct HTTP immediately with the newly discovered src (NO waiting for im.complete!)
+            var got: Pair<ByteArray, String>? = if (domSrc.startsWith("data:image/", true)) {
+                decodeDataUri(domSrc)
             } else {
-                downloadDirectWithCookies(exactImgUrl, openUrl)
-                    ?: downloadDirectWithCookies(exactImgUrl, curSession.originalGalleryUrl)
+                downloadDirectBytes(domSrc, openUrl)
+                    ?: downloadDirectBytes(domSrc, curSession.originalGalleryUrl)
             }
 
-            // 2. Same live WebView cache grab via fetch -> FileReader if direct download was blocked
-            if (got == null && (exactImgUrl.startsWith("http", true) || exactImgUrl.startsWith("blob:", true))) {
-                got = downloadViaWebViewFetch(exactImgUrl)
+            // If Cloudflare/CORS blocked direct HTTP, use the live WebView's own fetch
+            if (got == null && (domSrc.startsWith("http", true) || domSrc.startsWith("blob:", true))) {
+                got = fetchViaWebView(domSrc)
             }
-
-            // 3. If still blocked (e.g., cross-origin CORS on CDN), open the image URL directly and grab it
-            if (got == null && exactImgUrl.startsWith("http", true) && exactImgUrl != openUrl) {
-                val curAfterOpen = getWebViewUrl()
-                openAndWaitForImage(exactImgUrl, openUrl, curAfterOpen)
-                got = downloadViaWebViewFetch(exactImgUrl)
+            if (got == null && domSrc.startsWith("http", true) && domSrc != openUrl) {
+                loadInWebView(domSrc, openUrl)
+                delay(250L)
+                got = fetchViaWebView(domSrc)
             }
 
             if (got != null) {
-                val ext = extFromUrlOrMime(exactImgUrl, got.second, got.first)
-                val savedFile = saveImageToDisk(idx, got.first, ext)
-                if (savedFile != null) {
-                    val dims = probeDims(got.first)
-                    val w = if (dims.first > 0) dims.first else domW
-                    val h = if (dims.second > 0) dims.second else domH
-                    mutableItems[idx] = item.copy(
-                        done = true,
-                        savedFileName = savedFile.name,
-                        ext = ext,
-                        savedBytes = savedFile.length(),
-                        width = w,
-                        height = h
-                    )
-                    curSession = curSession.copy(items = mutableItems.toList(), lastError = null)
-                    persistSession(context, curSession)
-                    emitPreview(idx + 1, got.first)
-                    val resTxt = if (w > 0 && h > 0) "${w}×${h}" else ""
-                    onProgress(ProgressUpdate(curSession, idx + 1, "Guardada ${idx + 1}/$total", resTxt))
-                    return true
-                }
+                return commitSavedImage(idx, got.first, domSrc, got.second)
             }
             return false
         }
 
+        var navigatedWebView = false
         try {
-            // Pass 1: exact selection order, skipping any images already saved on disk from earlier run
+            // Pass 1: strictly ONE BY ONE in exact selection order, zero parallel downloads, zero im.complete wait!
+            val total = mutableItems.size
             val missed = mutableListOf<Int>()
-            for (i in mutableItems.indices) {
-                if (mutableItems[i].done) continue
-                val ok = processOne(i, isRetry = false)
-                if (!ok) missed.add(i)
+            for (idx in mutableItems.indices) {
+                if (!isActive) throw CancellationException()
+                if (mutableItems[idx].done) continue
+
+                onProgress(
+                    ProgressUpdate(
+                        session = synchronized(stateLock) { curSession },
+                        currentIndex = idx + 1,
+                        phaseText = "Descargando ${idx + 1}/$total…"
+                    )
+                )
+
+                var ok = tryDirectDownloadItem(idx)
+                if (!ok && isActive) {
+                    navigatedWebView = true
+                    ok = rescueViaWebView(idx)
+                }
+                if (!ok) missed.add(idx)
             }
 
-            // Pass 2: one simple retry for missed images only
+            // Pass 2: single sequential retry for any missed image
             if (missed.isNotEmpty() && isActive) {
-                for (i in missed) {
-                    processOne(i, isRetry = true)
+                for (idx in missed) {
+                    if (!isActive) throw CancellationException()
+                    if (mutableItems[idx].done) continue
+                    onProgress(
+                        ProgressUpdate(
+                            session = synchronized(stateLock) { curSession },
+                            currentIndex = idx + 1,
+                            phaseText = "Reintentando ${idx + 1}/$total…"
+                        )
+                    )
+                    var ok = tryDirectDownloadItem(idx)
+                    if (!ok && isActive) {
+                        navigatedWebView = true
+                        rescueViaWebView(idx)
+                    }
                 }
             }
 
-            val remaining = mutableItems.count { !it.done }
-            curSession = curSession.copy(
-                items = mutableItems.toList(),
-                lastError = if (remaining > 0) "Faltaron $remaining por descargar" else null
-            )
-            persistSession(context, curSession)
+            synchronized(stateLock) {
+                val remaining = mutableItems.count { !it.done }
+                curSession = curSession.copy(
+                    items = mutableItems.toList(),
+                    lastError = if (remaining > 0) "Faltaron $remaining por descargar" else null
+                )
+                persistSession(context, curSession)
+            }
         } catch (ce: CancellationException) {
-            curSession = curSession.copy(items = mutableItems.toList(), lastError = "Pausado")
-            persistSession(context, curSession)
+            synchronized(stateLock) {
+                curSession = curSession.copy(items = mutableItems.toList(), lastError = "Pausado")
+                persistSession(context, curSession)
+            }
             throw ce
         } catch (e: Throwable) {
-            curSession = curSession.copy(
-                items = mutableItems.toList(),
-                lastError = e.message ?: "Error al descargar"
-            )
-            persistSession(context, curSession)
+            synchronized(stateLock) {
+                curSession = curSession.copy(
+                    items = mutableItems.toList(),
+                    lastError = e.message ?: "Error al descargar"
+                )
+                persistSession(context, curSession)
+            }
         } finally {
-            // Always return the live WebView to the original gallery page
-            withContext(NonCancellable + Dispatchers.Main) {
-                runCatching {
-                    val orig = curSession.originalGalleryUrl.substringBefore('#').trimEnd('/')
-                    val cur = webView.url.orEmpty().substringBefore('#').trimEnd('/')
-                    if (orig.startsWith("http", true) && cur.isNotBlank() && cur != orig) {
-                        webView.loadUrl(curSession.originalGalleryUrl)
+            if (navigatedWebView) {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    runCatching {
+                        val orig = curSession.originalGalleryUrl.substringBefore('#').trimEnd('/')
+                        val cur = webView.url.orEmpty().substringBefore('#').trimEnd('/')
+                        if (orig.startsWith("http", true) && cur.isNotBlank() && cur != orig) {
+                            webView.loadUrl(curSession.originalGalleryUrl)
+                        }
                     }
                 }
             }
@@ -691,6 +786,48 @@ object AutoWebPageCbzPilot {
             totalCount = curSession.totalCount,
             elapsedMs = elapsed
         )
+    }
+
+    private fun extractMainImageUrlFromHtml(html: String, baseUrl: String): String? {
+        val patterns = listOf(
+            Regex("""<img[^>]+(?:data-original|data-full|data-lazy-src|src)\s*=\s*["']([^"']+\.(?:jpg|jpeg|png|webp|avif|gif)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE),
+            Regex("""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        )
+        val candidates = mutableListOf<String>()
+        for (rx in patterns) {
+            rx.findAll(html).forEach { m ->
+                val raw = m.groupValues[1].trim()
+                val low = raw.lowercase(Locale.ROOT)
+                if (low.contains("avatar") || low.contains("logo") || low.contains("favicon") ||
+                    low.contains("sprite") || low.contains("banner") || low.contains("icon") ||
+                    WebPageImageScanner.isLikelyThumbnailUrl(raw)
+                ) return@forEach
+                val abs = WebMangaCreator.normalizeFetchUrl(raw, baseUrl)
+                if (abs.startsWith("http", true)) candidates.add(abs)
+            }
+        }
+        return candidates.firstOrNull()
+    }
+
+    private fun rememberLearnedExt(url: String, ext: String, map: ConcurrentHashMap<String, String>) {
+        val dir = url.substringBefore('?').substringBefore('#').substringBeforeLast('/', "")
+        val clean = if (ext == "jpeg") "jpg" else ext.lowercase(Locale.ROOT)
+        if (dir.isNotBlank() && clean in setOf("jpg", "png", "webp", "avif", "gif")) {
+            map[dir] = clean
+        }
+    }
+
+    private fun prioritizeByLearnedExt(
+        candidates: List<String>,
+        learned: ConcurrentHashMap<String, String>
+    ): List<String> {
+        if (learned.isEmpty() || candidates.size <= 1) return candidates
+        return candidates.sortedByDescending { u ->
+            val clean = u.substringBefore('?').substringBefore('#')
+            val dir = clean.substringBeforeLast('/', "")
+            val ext = clean.substringAfterLast('.', "").lowercase(Locale.ROOT).let { if (it == "jpeg") "jpg" else it }
+            if (learned[dir] == ext) 1 else 0
+        }
     }
 
     private fun decodeJsString(raw: String?): String {
