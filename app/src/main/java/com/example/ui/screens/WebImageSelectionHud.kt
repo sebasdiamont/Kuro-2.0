@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.RemoveDone
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -71,6 +72,7 @@ fun BoxScope.WebImageSelectionHud(
     onRenameChapter: (chapterId: String, newTitle: String) -> Unit,
     onRenameMangaTitle: (newTitle: String) -> Unit,
     onDownload: () -> Unit,
+    onFastZip: () -> Unit = {},
     onClose: () -> Unit,
     onBackground: () -> Unit = onClose,
     onCancelDownload: () -> Unit
@@ -388,74 +390,111 @@ fun BoxScope.WebImageSelectionHud(
                     }
                 }
             } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    OutlinedButton(
-                        onClick = onSelectAll,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 40.dp)
-                            .testTag("web_sel_select_all")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.SelectAll, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = s.t("Seleccionar todo", "Select all"),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = kuro.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        OutlinedButton(
+                            onClick = onSelectAll,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp)
+                                .testTag("web_sel_select_all")
+                        ) {
+                            Icon(Icons.Default.SelectAll, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = s.t("Seleccionar todo", "Select all"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = kuro.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onDeselectAll,
+                            enabled = state.activeChapterCount > 0,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp)
+                                .testTag("web_sel_deselect_all")
+                        ) {
+                            Icon(Icons.Default.RemoveDone, null, tint = kuro.textSecondary, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = s.t("Deseleccionar todo", "Deselect all"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (state.activeChapterCount > 0) kuro.textPrimary else kuro.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
-                    OutlinedButton(
-                        onClick = onDeselectAll,
-                        enabled = state.activeChapterCount > 0,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 40.dp)
-                            .testTag("web_sel_deselect_all")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.RemoveDone, null, tint = kuro.textSecondary, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = s.t("Deseleccionar todo", "Deselect all"),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (state.activeChapterCount > 0) kuro.textPrimary else kuro.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                        OutlinedButton(
+                            onClick = onFastZip,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp)
+                                .testTag("web_sel_fast_zip")
+                        ) {
+                            Icon(Icons.Default.SaveAlt, null, tint = kuro.success, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (state.totalSelectedCount > 0) {
+                                    s.t("ZIP rápido (${state.totalSelectedCount})", "Fast ZIP (${state.totalSelectedCount})")
+                                } else {
+                                    s.t("ZIP rápido", "Fast ZIP")
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.success,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
 
-                    val onAccent = MaterialTheme.colorScheme.onPrimary
-                    Button(
-                        onClick = onDownload,
-                        enabled = state.totalSelectedCount > 0,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = kuro.accent,
-                            contentColor = onAccent
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .heightIn(min = 40.dp)
-                            .testTag("web_sel_download")
-                    ) {
-                        Icon(Icons.Default.CloudDownload, null, tint = onAccent, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = s.t("Descargar (${state.totalSelectedCount})", "Download (${state.totalSelectedCount})"),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = onAccent,
-                            maxLines = 1
-                        )
+                        val onAccent = MaterialTheme.colorScheme.onPrimary
+                        Button(
+                            onClick = onDownload,
+                            enabled = state.totalSelectedCount > 0,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = kuro.accent,
+                                contentColor = onAccent
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp)
+                                .testTag("web_sel_download")
+                        ) {
+                            Icon(Icons.Default.CloudDownload, null, tint = onAccent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = s.t("Descargar (${state.totalSelectedCount})", "Download (${state.totalSelectedCount})"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = onAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }

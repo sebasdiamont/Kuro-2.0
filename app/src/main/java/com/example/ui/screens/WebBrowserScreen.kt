@@ -1764,6 +1764,55 @@ fun WebBrowserScreen(
         }
     }
 
+    fun triggerFastZipFromInteractiveSelection() {
+        val snapshot = interactiveSelectionLatest
+        if (!snapshot.isActive || snapshot.isPreparingDownload || isCreatingWebManga) return
+        val liveUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl
+        if (snapshot.totalSelectedCount == 0) {
+            resolveGalleryZipFallbackOrPrompt(webView, liveUrl, liveUrl)
+            return
+        }
+        if (TelegramWebVideoEngine.isTelegramWebAppUrl(liveUrl)) {
+            triggerInteractiveSelectionDownload()
+            return
+        }
+        val liveUa = runCatching { webView.settings.userAgentString.orEmpty() }.getOrDefault("")
+        val liveCookies = runCatching { CookieManager.getInstance().getCookie(liveUrl).orEmpty() }.getOrDefault("")
+        val seenUrls = LinkedHashSet<String>()
+        val entries = mutableListOf<GalleryZipPageEntry>()
+        snapshot.chapters.filter { it.items.isNotEmpty() }.forEach { ch ->
+            ch.items.forEach { item ->
+                val rawCand = item.highResUrl?.takeIf { it.isNotBlank() } ?: item.url
+                val upgraded = upgradeGalleryThumbUrlForZip(rawCand.trim())
+                val rawClean = item.url.trim()
+                val validPrimary = upgraded.startsWith("http", ignoreCase = true) || upgraded.startsWith("data:image/", ignoreCase = true)
+                val validFallback = rawClean.startsWith("http", ignoreCase = true) || rawClean.startsWith("data:image/", ignoreCase = true)
+                val primaryUrl = if (validPrimary) upgraded else if (validFallback) rawClean else ""
+                if (primaryUrl.isNotBlank() && seenUrls.add(primaryUrl)) {
+                    val fb = if (validFallback && rawClean != primaryUrl) rawClean else null
+                    entries.add(GalleryZipPageEntry(url = primaryUrl, fallbackUrl = fb))
+                }
+            }
+        }
+        if (entries.isEmpty()) {
+            resolveGalleryZipFallbackOrPrompt(webView, liveUrl, liveUrl)
+            return
+        }
+        val safeTitle = DeviceDownloadExporter.sanitizeFilename(
+            snapshot.mangaTitle.ifBlank { pageTitle.ifBlank { "imagenes_kuro" } },
+            fallback = "imagenes_kuro"
+        ).removeSuffix(".zip").removeSuffix(".cbz")
+        pendingExternalDownload = ExternalWebDownloadRequest(
+            url = null,
+            referer = liveUrl,
+            cookies = liveCookies,
+            userAgent = liveUa,
+            initialFilename = "$safeTitle.zip",
+            mimeType = "application/zip",
+            galleryPageUrls = entries
+        )
+    }
+
     LaunchedEffect(currentUrl) {
         if (currentUrl == null && interactiveSelectionLatest.isActive) {
             closeInteractiveSelection(cleanWebView = true)
@@ -4267,6 +4316,7 @@ fun WebBrowserScreen(
                             interactiveSelection = interactiveSelection.copy(mangaTitle = newTitle)
                         },
                         onDownload = { triggerInteractiveSelectionDownload() },
+                        onFastZip = { triggerFastZipFromInteractiveSelection() },
                         onBackground = { minimizeInteractiveSelectionToBackground() },
                         onCancelDownload = {
                             cancelInteractivePrepareOnly()
@@ -4589,22 +4639,6 @@ fun WebBrowserScreen(
                                 syncVideoSelectionToWebView(initState, activateIfNeeded = true)
                             },
                             modifier = Modifier.testTag("capture_mode_videos")
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    s.t("Guardar imágenes en ZIP", "Save images as ZIP"),
-                                    color = kuro.textPrimary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            },
-                            leadingIcon = { Icon(Icons.Default.SaveAlt, null, tint = kuro.success) },
-                            onClick = {
-                                showCaptureMenu = false
-                                val liveUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl
-                                resolveGalleryZipFallbackOrPrompt(webView, liveUrl, liveUrl)
-                            },
-                            modifier = Modifier.testTag("capture_mode_gallery_zip")
                         )
                         DropdownMenuItem(
                             text = {
@@ -8845,6 +8879,7 @@ private val GALLERY_ZIP_EXTRACTOR_JS = """
             var bgNodes = document.querySelectorAll('div, figure, a, span');
             for (var bi = 0; bi < bgNodes.length && items.length < 200; bi++) {
               var el = bgNodes[bi];
+              if (el.className && ('' + el.className).indexOf('kuro-sel-') !== -1) continue;
               var br = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
               if (Math.max(br.width, br.height) < 100) continue;
               try {
@@ -8862,6 +8897,14 @@ private val GALLERY_ZIP_EXTRACTOR_JS = """
       }
     })();
 """.trimIndent()
+
+private fun upgradeGalleryThumbUrlForZip(url: String): String = url
+    .replace(Regex("""^(https?://)t(\d*)\.nhentai\.net/""", RegexOption.IGNORE_CASE), "$1i$2.nhentai.net/")
+    .replace(Regex("""^(https?://)t(\d*)\.nhentai\.xxx/""", RegexOption.IGNORE_CASE), "$1i$2.nhentai.xxx/")
+    .replace(Regex("""^(https?://)t\.3hentai\.net/""", RegexOption.IGNORE_CASE), "$1cdn.3hentai.net/")
+    .replace(Regex("""^(https?://)t(\d*)\.hentaifox\.com/""", RegexOption.IGNORE_CASE), "$1i$2.hentaifox.com/")
+    .replace(Regex("""^(https?://)t(\d*)\.imhentai\.xxx/""", RegexOption.IGNORE_CASE), "$1m$2.imhentai.xxx/")
+    .replace(Regex("""(/\d+)t(\.(?:jpe?g|png|webp|gif|avif))(\?.*)?$""", RegexOption.IGNORE_CASE), "$1$2")
 
 private fun parseGalleryZipMetadata(rawEval: String?, sourceUrl: String): Pair<String, List<GalleryZipPageEntry>>? {
     if (rawEval.isNullOrBlank() || rawEval == "null") return null
