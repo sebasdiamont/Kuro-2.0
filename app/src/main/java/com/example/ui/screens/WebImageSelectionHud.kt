@@ -75,6 +75,7 @@ fun BoxScope.WebImageSelectionHud(
     onDownload: () -> Unit,
     onFastZip: () -> Unit = {},
     onTestAuto1: () -> Unit = {},
+    showLegacyDownloadButtons: Boolean = false,
     onClose: () -> Unit,
     onBackground: () -> Unit = onClose,
     onCancelDownload: () -> Unit
@@ -443,86 +444,115 @@ fun BoxScope.WebImageSelectionHud(
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedButton(
-                            onClick = onFastZip,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 40.dp)
-                                .testTag("web_sel_fast_zip")
+                    val onAccent = MaterialTheme.colorScheme.onPrimary
+                    if (showLegacyDownloadButtons) {
+                        // Legacy buttons preserved for quick rollback (disabled by default)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.SaveAlt, null, tint = kuro.success, modifier = Modifier.size(16.dp))
+                            OutlinedButton(
+                                onClick = onFastZip,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp)
+                                    .testTag("web_sel_fast_zip")
+                            ) {
+                                Icon(Icons.Default.SaveAlt, null, tint = kuro.success, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = if (state.totalSelectedCount > 0) {
+                                        s.t("ZIP rápido (${state.totalSelectedCount})", "Fast ZIP (${state.totalSelectedCount})")
+                                    } else {
+                                        s.t("ZIP rápido", "Fast ZIP")
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.success,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Button(
+                                onClick = onDownload,
+                                enabled = state.totalSelectedCount > 0,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = kuro.accent,
+                                    contentColor = onAccent
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp)
+                                    .testTag("web_sel_download_legacy")
+                            ) {
+                                Icon(Icons.Default.CloudDownload, null, tint = onAccent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = s.t("Descargar (${state.totalSelectedCount})", "Download (${state.totalSelectedCount})"),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = onAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onTestAuto1,
+                            enabled = state.totalSelectedCount > 0,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 38.dp)
+                                .testTag("web_sel_test_auto_1")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = if (state.totalSelectedCount > 0) kuro.accent else kuro.textMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(Modifier.width(5.dp))
                             Text(
-                                text = if (state.totalSelectedCount > 0) {
-                                    s.t("ZIP rápido (${state.totalSelectedCount})", "Fast ZIP (${state.totalSelectedCount})")
-                                } else {
-                                    s.t("ZIP rápido", "Fast ZIP")
-                                },
+                                text = "Prueba 1 auto",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = kuro.success,
+                                color = if (state.totalSelectedCount > 0) kuro.accent else kuro.textMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-
-                        val onAccent = MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        // Default action: launches the sequential auto-downloader under the standard Seleccionar imágenes styling
                         Button(
-                            onClick = onDownload,
+                            onClick = onTestAuto1,
                             enabled = state.totalSelectedCount > 0,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = kuro.accent,
                                 contentColor = onAccent
                             ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 40.dp)
+                                .fillMaxWidth()
+                                .heightIn(min = 42.dp)
                                 .testTag("web_sel_download")
                         ) {
-                            Icon(Icons.Default.CloudDownload, null, tint = onAccent, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
+                            Icon(Icons.Default.CloudDownload, null, tint = onAccent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 text = s.t("Descargar (${state.totalSelectedCount})", "Download (${state.totalSelectedCount})"),
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = onAccent,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-
-                    OutlinedButton(
-                        onClick = onTestAuto1,
-                        enabled = state.totalSelectedCount > 0,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 38.dp)
-                            .testTag("web_sel_test_auto_1")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            tint = if (state.totalSelectedCount > 0) kuro.accent else kuro.textMuted,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "Prueba 1 auto",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (state.totalSelectedCount > 0) kuro.accent else kuro.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                 }
             }

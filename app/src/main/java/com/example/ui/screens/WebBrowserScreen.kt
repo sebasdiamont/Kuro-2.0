@@ -1052,6 +1052,7 @@ fun WebBrowserScreen(
                 autoWebImgPilotState = AutoWebImgPilotState(
                     isActive = true,
                     isRunning = false,
+                    isMinimized = true,
                     filename = saved.cbzName,
                     title = saved.title,
                     doneCount = saved.savedCount,
@@ -1985,6 +1986,7 @@ fun WebBrowserScreen(
         autoWebImgPilotState = AutoWebImgPilotState(
             isActive = true,
             isRunning = true,
+            isMinimized = false,
             filename = session.cbzName,
             title = session.title,
             doneCount = session.savedCount,
@@ -2028,6 +2030,7 @@ fun WebBrowserScreen(
                     autoWebImgPilotState = autoWebImgPilotState.copy(
                         isActive = true,
                         isRunning = false,
+                        isMinimized = true,
                         doneCount = res.savedCount,
                         totalCount = res.totalCount,
                         downloadedBytes = res.session.totalSavedBytes,
@@ -2043,6 +2046,7 @@ fun WebBrowserScreen(
                 autoWebImgPilotState = autoWebImgPilotState.copy(
                     isActive = true,
                     isRunning = false,
+                    isMinimized = true,
                     doneCount = refreshed.savedCount,
                     totalCount = refreshed.totalCount,
                     downloadedBytes = refreshed.totalSavedBytes,
@@ -2058,12 +2062,13 @@ fun WebBrowserScreen(
                 autoWebImgPilotState = autoWebImgPilotState.copy(
                     isActive = true,
                     isRunning = false,
+                    isMinimized = true,
                     doneCount = refreshed.savedCount,
                     totalCount = refreshed.totalCount,
                     downloadedBytes = refreshed.totalSavedBytes,
                     phaseText = s.t("Sin terminar (${refreshed.savedCount}/${refreshed.totalCount})", "Unfinished (${refreshed.savedCount}/${refreshed.totalCount})"),
                     session = refreshed,
-                    errorMessage = e.message ?: s.t("Error en Prueba 1 auto.", "Error in Prueba 1 auto.")
+                    errorMessage = e.message ?: s.t("Error al descargar imágenes.", "Error downloading images.")
                 )
             } finally {
                 autoWebImgPilotJob = null
@@ -4412,10 +4417,13 @@ fun WebBrowserScreen(
             }
         }
 
-        // Persistent top bar for unfinished/running Prueba 1 auto sessions (visible on Start Page & inside WebView)
-        if (autoWebImgPilotState.isActive) {
+        // Persistent top bar for minimized running or unfinished image download sessions
+        if (autoWebImgPilotState.isActive && (!autoWebImgPilotState.isRunning || autoWebImgPilotState.isMinimized)) {
             AutoWebImgPilotBar(
                 state = autoWebImgPilotState,
+                onRestore = {
+                    autoWebImgPilotState = autoWebImgPilotState.copy(isMinimized = false)
+                },
                 onPause = {
                     autoWebImgPilotJob?.cancel()
                 },
@@ -4423,6 +4431,7 @@ fun WebBrowserScreen(
                     val ses = autoWebImgPilotState.session ?: com.example.data.web.AutoWebPageCbzPilot.loadActiveSession(context)
                     if (ses != null) {
                         if (ses.isComplete) {
+                            autoWebImgPilotState = autoWebImgPilotState.copy(isMinimized = false)
                             finalizeAutoWebImgSession(ses)
                         } else {
                             if (currentUrl == null && ses.originalGalleryUrl.startsWith("http", true)) {
@@ -4435,6 +4444,7 @@ fun WebBrowserScreen(
                 onBuildCbzNow = {
                     val ses = autoWebImgPilotState.session ?: com.example.data.web.AutoWebPageCbzPilot.loadActiveSession(context)
                     if (ses != null) {
+                        autoWebImgPilotState = autoWebImgPilotState.copy(isMinimized = false)
                         finalizeAutoWebImgSession(ses)
                     }
                 },
@@ -4442,6 +4452,19 @@ fun WebBrowserScreen(
                     autoWebImgPilotJob?.cancel()
                     com.example.data.web.AutoWebPageCbzPilot.discardSession(context)
                     autoWebImgPilotState = AutoWebImgPilotState()
+                }
+            )
+        }
+
+        // Centered progress screen while actively downloading (dismissable to Segundo plano or Cancelar)
+        if (autoWebImgPilotState.isActive && autoWebImgPilotState.isRunning && !autoWebImgPilotState.isMinimized) {
+            AutoWebImgPilotCenterDialog(
+                state = autoWebImgPilotState,
+                onBackground = {
+                    autoWebImgPilotState = autoWebImgPilotState.copy(isMinimized = true)
+                },
+                onCancel = {
+                    autoWebImgPilotJob?.cancel()
                 }
             )
         }
@@ -4806,9 +4829,11 @@ fun WebBrowserScreen(
                         onRenameMangaTitle = { newTitle ->
                             interactiveSelection = interactiveSelection.copy(mangaTitle = newTitle)
                         },
+                        // Legacy download/fast-zip functions kept intact in code; disabled in UI by default
                         onDownload = { triggerInteractiveSelectionDownload() },
                         onFastZip = { triggerFastZipFromInteractiveSelection() },
                         onTestAuto1 = { triggerPrueba1AutoFromInteractiveSelection() },
+                        showLegacyDownloadButtons = false,
                         onBackground = { minimizeInteractiveSelectionToBackground() },
                         onCancelDownload = {
                             cancelInteractivePrepareOnly()
@@ -9351,6 +9376,7 @@ private data class AutoCbzRunnerState(
 private data class AutoWebImgPilotState(
     val isActive: Boolean = false,
     val isRunning: Boolean = false,
+    val isMinimized: Boolean = false,
     val filename: String = "",
     val title: String = "",
     val doneCount: Int = 0,
@@ -9364,8 +9390,209 @@ private data class AutoWebImgPilotState(
 )
 
 @Composable
+private fun AutoWebImgPilotCenterDialog(
+    state: AutoWebImgPilotState,
+    onBackground: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
+    val progress = if (state.totalCount > 0) {
+        (state.doneCount.toFloat() / state.totalCount.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onBackground,
+        properties = androidx.compose.ui.window.DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Surface(
+            color = kuro.bgCard,
+            shape = RoundedCornerShape(22.dp),
+            shadowElevation = 14.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                .testTag("web_auto_download_center_dialog")
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(18.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(kuro.accentSubtle)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudDownload,
+                            contentDescription = null,
+                            tint = kuro.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = s.t("Descargando imágenes", "Downloading images"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (state.title.isNotBlank()) {
+                            Text(
+                                text = state.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(170.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(kuro.bgElevated)
+                        .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                ) {
+                    val bmp = state.previewBitmap
+                    if (bmp != null && !bmp.isRecycled) {
+                        androidx.compose.foundation.Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(6.dp)
+                        )
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.5.dp,
+                                color = kuro.accent,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = state.phaseText.ifBlank { s.t("Preparando…", "Preparing…") },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "${state.doneCount} / ${state.totalCount}",
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary
+                        )
+                        Text(
+                            text = buildString {
+                                append(formatCbzBytes(state.downloadedBytes))
+                                if (state.resolutionText.isNotBlank()) append(" · ${state.resolutionText}")
+                            },
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.accent
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        color = kuro.accent,
+                        trackColor = kuro.bgElevated,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                    Text(
+                        text = state.phaseText.ifBlank { s.t("Descargando imágenes…", "Downloading images…") },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = onBackground,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 42.dp)
+                            .testTag("web_auto_download_background")
+                    ) {
+                        Text(
+                            text = s.t("Segundo plano", "Background"),
+                            color = kuro.accent,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCancel,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 42.dp)
+                            .testTag("web_auto_download_cancel")
+                    ) {
+                        Text(
+                            text = s.t("Cancelar", "Cancel"),
+                            color = kuro.danger,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AutoWebImgPilotBar(
     state: AutoWebImgPilotState,
+    onRestore: () -> Unit,
     onPause: () -> Unit,
     onContinue: () -> Unit,
     onBuildCbzNow: () -> Unit,
@@ -9385,6 +9612,7 @@ private fun AutoWebImgPilotBar(
         modifier = modifier
             .fillMaxWidth()
             .border(0.8.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(0.dp))
+            .clickable(enabled = state.isRunning) { onRestore() }
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -9430,7 +9658,13 @@ private fun AutoWebImgPilotBar(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = buildString {
-                            append("Prueba 1 auto · ${state.doneCount}/${state.totalCount}")
+                            append(
+                                if (state.isRunning) {
+                                    s.t("Descargando imágenes · ${state.doneCount}/${state.totalCount}", "Downloading images · ${state.doneCount}/${state.totalCount}")
+                                } else {
+                                    s.t("Descarga sin terminar · ${state.doneCount}/${state.totalCount}", "Unfinished download · ${state.doneCount}/${state.totalCount}")
+                                }
+                            )
                             if (state.title.isNotBlank()) append(" · ${state.title}")
                         },
                         style = MaterialTheme.typography.labelMedium,
@@ -9458,12 +9692,24 @@ private fun AutoWebImgPilotBar(
 
                 if (state.isRunning) {
                     TextButton(
-                        onClick = onPause,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        onClick = onRestore,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                         modifier = Modifier.height(30.dp)
                     ) {
                         Text(
-                            text = s.t("Pausar", "Pause"),
+                            text = s.t("Ver", "View"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.accent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    TextButton(
+                        onClick = onPause,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text(
+                            text = s.t("Cancelar", "Cancel"),
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.danger,
                             fontWeight = FontWeight.Bold
