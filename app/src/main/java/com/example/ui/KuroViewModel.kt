@@ -88,8 +88,10 @@ import com.example.data.system.DiagnosticEvent
 import com.example.data.system.KuroDiagnostics
 import com.example.data.vault.PrivateVaultManager
 import com.example.data.video.DashMediaMuxer
+import com.example.data.video.VideoCompressionPreset
 import com.example.data.video.VideoDownloadForegroundService
 import com.example.data.video.VideoLibraryManager
+import com.example.data.video.VideoStorageOptimizer
 import com.example.data.music.KuroMusicDetailPage
 import com.example.data.music.KuroMusicHomeChip
 import com.example.data.music.KuroMusicHomeFeed
@@ -326,6 +328,9 @@ data class KuroUiState(
     val isOptimizingStorage: Boolean = false,
     val storageOptimizeProgress: Pair<Int, Int>? = null,
     val storageOptimizeDetail: String = "",
+    val isOptimizingVideoStorage: Boolean = false,
+    val videoOptimizeProgress: Pair<Int, Int>? = null,
+    val videoOptimizeDetail: String = "",
     val isCleaningResidualStorage: Boolean = false,
     val snackbarMessage: String? = null,
     val snackbarActionLabel: String? = null
@@ -1923,6 +1928,117 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     storageOptimizeDetail = "",
                     snackbarMessage = msg
                 )
+            }
+        }
+    }
+
+    fun optimizeMultipleVideosStorage(videoIds: Set<String>, preset: VideoCompressionPreset) {
+        if (_uiState.value.isOptimizingVideoStorage || videoIds.isEmpty()) return
+        val targets = videos.value
+            .filter { it.id in videoIds && it.storageMode == VideoStorageMode.INTERNAL }
+            .sortedByDescending { it.fileSize }
+        if (targets.isEmpty()) {
+            showSnackbar("Selecciona al menos un vídeo interno optimizable.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isOptimizingVideoStorage = true,
+                    videoOptimizeProgress = 0 to targets.size,
+                    videoOptimizeDetail = "Preparando ${targets.size} vídeo(s)..."
+                )
+            }
+            var totalBefore = 0L
+            var totalAfter = 0L
+            var optimizedCount = 0
+            var skippedCount = 0
+            var errorCount = 0
+
+            targets.forEachIndexed { index, video ->
+                _uiState.update {
+                    it.copy(
+                        videoOptimizeProgress = index to targets.size,
+                        videoOptimizeDetail = "${video.title} (${index + 1}/${targets.size})"
+                    )
+                }
+                runCatching {
+                    val (res, tmpFile) = VideoStorageOptimizer.optimizeVideo(
+                        context = getApplication(),
+                        video = video,
+                        preset = preset
+                    ) { pct ->
+                        _uiState.update {
+                            it.copy(
+                                videoOptimizeProgress = index to targets.size,
+                                videoOptimizeDetail = "${video.title} (${index + 1}/${targets.size}) · $pct%"
+                            )
+                        }
+                    }
+                    if (!res.skippedAlreadyOptimal && tmpFile != null) {
+                        val replaced = videoLibraryManager.replaceOptimizedVideoFile(video.id, tmpFile, res.updatedVideo)
+                        if (replaced != null) res else res.copy(
+                            optimizedBytes = res.originalBytes,
+                            skippedAlreadyOptimal = true
+                        )
+                    } else {
+                        tmpFile?.let { runCatching { it.delete() } }
+                        res
+                    }
+                }.onSuccess { res ->
+                    totalBefore += res.originalBytes
+                    totalAfter += res.optimizedBytes
+                    if (res.skippedAlreadyOptimal) skippedCount++ else optimizedCount++
+                }.onFailure {
+                    errorCount++
+                }
+            }
+
+            refreshStorageStats()
+            val savedBytes = (totalBefore - totalAfter).coerceAtLeast(0L)
+            val savedStr = MangaStorageOptimizer.formatBytesReadable(savedBytes)
+            val msg = buildString {
+                if (optimizedCount > 0) {
+                    append("$optimizedCount vídeo(s) optimizado(s) (-$savedStr liberados)")
+                } else {
+                    append("Los vídeos seleccionados ya estaban optimizados")
+                }
+                if (skippedCount > 0 && optimizedCount > 0) {
+                    append(" · $skippedCount ya óptimo(s)")
+                }
+                if (errorCount > 0) {
+                    append(" · $errorCount con error")
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isOptimizingVideoStorage = false,
+                    videoOptimizeProgress = null,
+                    videoOptimizeDetail = "",
+                    snackbarMessage = msg
+                )
+            }
+        }
+    }
+
+    private fun maybeAutoOptimizeVideoInBackground(video: VideoItem) {
+        if (!settings.value.autoOptimizeVideoStorage) return
+        if (video.storageMode != VideoStorageMode.INTERNAL) return
+        if (_uiState.value.isOptimizingVideoStorage) return
+        val preset = VideoCompressionPreset.fromId(settings.value.videoOptimizationPreset)
+        viewModelScope.launch {
+            runCatching {
+                val (res, tmpFile) = VideoStorageOptimizer.optimizeVideo(
+                    context = getApplication(),
+                    video = video,
+                    preset = preset
+                )
+                if (!res.skippedAlreadyOptimal && tmpFile != null) {
+                    videoLibraryManager.replaceOptimizedVideoFile(video.id, tmpFile, res.updatedVideo)
+                    refreshStorageStats()
+                } else {
+                    tmpFile?.let { runCatching { it.delete() } }
+                }
             }
         }
     }
@@ -6782,6 +6898,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             if (added.isNotEmpty()) {
                 refreshStorageStats()
                 showSnackbar("${added.size} vídeo(s) importado(s)")
+                if (settings.value.autoOptimizeVideoStorage) {
+                    added.forEach { maybeAutoOptimizeVideoInBackground(it) }
+                }
             } else {
                 showSnackbar("No se pudieron importar los vídeos seleccionados")
             }
@@ -8061,7 +8180,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             displayFilename = finalDisplayName,
                             folderId = folderId,
                             moveIfPossible = true
-                        ).getOrThrow()
+                        ).getOrThrow().also { v ->
+                            maybeAutoOptimizeVideoInBackground(v)
+                        }
                     } else {
                         runCatching { dlRes.file.delete() }
                         null
@@ -9441,6 +9562,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         return if (mime.startsWith("video/") || ext in videoExts) {
             videoLibraryManager.importVideoFile(file, displayFilename).map { v ->
                 refreshStorageStats()
+                maybeAutoOptimizeVideoInBackground(v)
                 "Guardado en Vídeos: \"${v.title}\""
             }
         } else {

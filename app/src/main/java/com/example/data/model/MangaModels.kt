@@ -1209,7 +1209,9 @@ data class AppSettings(
     val bookTranslationModelOverride: String = "",
     val translatorUiAdvancedMode: Boolean = false,
     val autoOptimizeMangaStorage: Boolean = true,
-    val mangaOptimizationPreset: String = "high_fidelity"
+    val mangaOptimizationPreset: String = "high_fidelity",
+    val autoOptimizeVideoStorage: Boolean = false,
+    val videoOptimizationPreset: String = "high_fidelity"
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

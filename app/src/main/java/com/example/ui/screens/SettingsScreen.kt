@@ -66,6 +66,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
@@ -152,6 +153,8 @@ import com.example.data.model.SupportedFormat
 import com.example.data.model.SwipeSensitivity
 import com.example.data.model.TranslationApiFormat
 import com.example.data.model.TranslationProviderProfile
+import com.example.data.model.VideoItem
+import com.example.data.model.VideoStorageMode
 import com.example.data.parser.FileParserService
 import com.example.data.reader.BookCacheStats
 import com.example.data.reader.BookTranslationCoordinator
@@ -166,6 +169,7 @@ import com.example.data.reader.resolveBookProvider
 import com.example.data.reader.resolveMangaProvider
 import com.example.data.repository.DownloadedStorageCategory
 import com.example.data.repository.StorageUsageStats
+import com.example.data.video.VideoCompressionPreset
 import com.example.data.web.MangaCompressionPreset
 import com.example.data.web.MangaStorageOptimizer
 import com.example.data.system.AdaptiveResourceManager
@@ -384,8 +388,13 @@ fun SettingsScreen(
     isOptimizingStorage: Boolean = false,
     storageOptimizeProgress: Pair<Int, Int>? = null,
     storageOptimizeDetail: String = "",
+    videos: List<VideoItem> = emptyList(),
+    isOptimizingVideoStorage: Boolean = false,
+    videoOptimizeProgress: Pair<Int, Int>? = null,
+    videoOptimizeDetail: String = "",
     isCleaningResidualStorage: Boolean = false,
     onOptimizeMangasStorage: (Set<String>, MangaCompressionPreset) -> Unit = { _, _ -> },
+    onOptimizeVideosStorage: (Set<String>, VideoCompressionPreset) -> Unit = { _, _ -> },
     onCleanResidualStorage: () -> Unit = {},
     accountState: AccountTransparencySummary = AccountTransparencySummary(),
     accountBusy: Boolean = false,
@@ -439,6 +448,7 @@ fun SettingsScreen(
 
     val selectedExportIds = remember { mutableStateListOf<String>() }
     val selectedOptimizeIds = remember { mutableStateListOf<String>() }
+    val selectedVideoOptimizeIds = remember { mutableStateListOf<String>() }
     var selectedExportFormat by remember { mutableStateOf(BackupExportFormat.KUROBACKUP) }
 
     val settingsFontPicker = rememberLauncherForActivityResult(
@@ -1710,6 +1720,51 @@ fun SettingsScreen(
                                     )
                                 }
                             }
+
+                            item {
+                                val currentVideoPreset = VideoCompressionPreset.fromId(settings.videoOptimizationPreset)
+                                SettingsSectionCard(
+                                    title = s.t("Compresión inteligente de vídeos al descargar", "Smart video compression on download"),
+                                    icon = Icons.Default.Movie
+                                ) {
+                                    SettingToggleRow(
+                                        label = s.t("Optimizar automáticamente vídeos nuevos (sin pérdida visual)", "Auto-optimize new videos (visually lossless)"),
+                                        checked = settings.autoOptimizeVideoStorage
+                                    ) { enabled ->
+                                        onUpdateSettings { it.copy(autoOptimizeVideoStorage = enabled) }
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = s.t(
+                                            "Re-codifica vídeos pesados a H.265 (o H.264 compatible) con resolución 100% original y audio AAC limpio. Solo sustituye el archivo si reduce espacio real.",
+                                            "Re-encodes heavy videos to H.265 (or compatible H.264) at 100% original resolution with clean AAC audio. Only replaces the file when real space is saved."
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textSecondary
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        VideoCompressionPreset.entries.forEach { preset ->
+                                            FilterChip(
+                                                selected = currentVideoPreset == preset,
+                                                onClick = {
+                                                    onUpdateSettings { it.copy(videoOptimizationPreset = preset.id) }
+                                                },
+                                                label = { Text(preset.localizedShortLabel(s), maxLines = 1, softWrap = false) }
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = currentVideoPreset.localizedDesc(s),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textMuted
+                                    )
+                                }
+                            }
                         }
 
                         SettingsCategory.INTELIGENCIA_ARTIFICIAL -> {
@@ -2407,6 +2462,213 @@ fun SettingsScreen(
                                         Text(
                                             if (isOptimizingStorage) s.t("Optimizando...", "Optimizing...")
                                             else s.t("Optimizar seleccionados (${selectedOptimizeIds.size})", "Optimize selected (${selectedOptimizeIds.size})")
+                                        )
+                                    }
+                                }
+                            }
+
+                            item {
+                                val optimizableVideos = remember(videos) {
+                                    videos.filter { it.storageMode == VideoStorageMode.INTERNAL }
+                                        .sortedByDescending { it.fileSize }
+                                }
+                                val currentVideoPreset = VideoCompressionPreset.fromId(settings.videoOptimizationPreset)
+
+                                SettingsSectionCard(
+                                    title = s.t("Compresor de vídeos sin pérdida visual", "Visually lossless video compressor"),
+                                    icon = Icons.Default.Movie
+                                ) {
+                                    SettingToggleRow(
+                                        label = s.t("Optimizar automáticamente nuevos vídeos y descargas", "Auto-optimize new videos and downloads"),
+                                        checked = settings.autoOptimizeVideoStorage
+                                    ) { enabled ->
+                                        onUpdateSettings { it.copy(autoOptimizeVideoStorage = enabled) }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        s.t("Nivel de compresión (resolución 100% original):", "Compression preset (100% original resolution):"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = kuro.textPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        VideoCompressionPreset.entries.forEach { preset ->
+                                            FilterChip(
+                                                selected = currentVideoPreset == preset,
+                                                onClick = {
+                                                    onUpdateSettings { it.copy(videoOptimizationPreset = preset.id) }
+                                                },
+                                                label = { Text(preset.localizedShortLabel(s), maxLines = 1, softWrap = false) }
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = currentVideoPreset.localizedDesc(s),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textMuted
+                                    )
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = s.t(
+                                                "Vídeos (${selectedVideoOptimizeIds.size} / ${optimizableVideos.size})",
+                                                "Videos (${selectedVideoOptimizeIds.size} / ${optimizableVideos.size})"
+                                            ),
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = kuro.accent
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            TextButton(
+                                                onClick = {
+                                                    selectedVideoOptimizeIds.clear()
+                                                    selectedVideoOptimizeIds.addAll(
+                                                        optimizableVideos.filter { it.fileSize >= 150L * 1024L * 1024L }.map { it.id }
+                                                    )
+                                                }
+                                            ) {
+                                                Text(">150 MB", color = kuro.accent)
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    selectedVideoOptimizeIds.clear()
+                                                    selectedVideoOptimizeIds.addAll(optimizableVideos.map { it.id })
+                                                },
+                                                modifier = Modifier.testTag("optimize_videos_select_all_button")
+                                            ) {
+                                                Text(s.t("Todos", "All"), color = kuro.accent)
+                                            }
+                                            if (selectedVideoOptimizeIds.isNotEmpty()) {
+                                                TextButton(onClick = { selectedVideoOptimizeIds.clear() }) {
+                                                    Text(s.t("Ninguno", "None"), color = kuro.textSecondary)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (optimizableVideos.isEmpty()) {
+                                        Text(
+                                            text = s.t(
+                                                "No tienes vídeos guardados internamente en Kuro (los vídeos enlazados por referencia no se modifican en disco).",
+                                                "You have no videos stored internally in Kuro (reference-linked videos are not modified on disk)."
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textMuted,
+                                            modifier = Modifier.padding(vertical = 8.dp)
+                                        )
+                                    } else {
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 220.dp)
+                                                .verticalScroll(rememberScrollState())
+                                        ) {
+                                            optimizableVideos.forEach { v ->
+                                                val checked = selectedVideoOptimizeIds.contains(v.id)
+                                                val resLabel = if (v.width > 0 && v.height > 0) "${v.width}×${v.height}" else "MP4"
+                                                val durLabel = if (v.durationMs > 0L) formatVideoDuration(v.durationMs) else "--:--"
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(if (checked) kuro.accentSubtle.copy(alpha = 0.45f) else kuro.bgElevated)
+                                                        .border(
+                                                            1.dp,
+                                                            if (checked) kuro.accent.copy(alpha = 0.55f) else kuro.border,
+                                                            RoundedCornerShape(10.dp)
+                                                        )
+                                                        .clickable(enabled = !isOptimizingVideoStorage) {
+                                                            if (checked) selectedVideoOptimizeIds.remove(v.id) else selectedVideoOptimizeIds.add(v.id)
+                                                        }
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                ) {
+                                                    Checkbox(
+                                                        checked = checked,
+                                                        enabled = !isOptimizingVideoStorage,
+                                                        onCheckedChange = {
+                                                            if (checked) selectedVideoOptimizeIds.remove(v.id) else selectedVideoOptimizeIds.add(v.id)
+                                                        },
+                                                        colors = CheckboxDefaults.colors(checkedColor = kuro.accent)
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = v.title,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = kuro.textPrimary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "$resLabel · $durLabel · ${MangaStorageOptimizer.formatBytesReadable(v.fileSize)}",
+                                                            fontFamily = KuroMonoFont,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = kuro.textMuted
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (isOptimizingVideoStorage) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        if (videoOptimizeDetail.isNotBlank()) {
+                                            Text(
+                                                text = videoOptimizeDetail,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = kuro.accent
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                        }
+                                        val prog = videoOptimizeProgress
+                                        if (prog != null && prog.second > 0) {
+                                            LinearProgressIndicator(
+                                                progress = { (prog.first.toFloat() / prog.second.toFloat()).coerceIn(0f, 1f) },
+                                                color = kuro.accent,
+                                                trackColor = kuro.bgElevated,
+                                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp))
+                                            )
+                                        } else {
+                                            LinearProgressIndicator(
+                                                color = kuro.accent,
+                                                trackColor = kuro.bgElevated,
+                                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp))
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Button(
+                                        enabled = selectedVideoOptimizeIds.isNotEmpty() && !isOptimizingVideoStorage,
+                                        onClick = {
+                                            onOptimizeVideosStorage(selectedVideoOptimizeIds.toSet(), currentVideoPreset)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("settings_optimize_videos_button")
+                                    ) {
+                                        Icon(Icons.Default.Compress, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            if (isOptimizingVideoStorage) s.t("Optimizando...", "Optimizing...")
+                                            else s.t("Optimizar seleccionados (${selectedVideoOptimizeIds.size})", "Optimize selected (${selectedVideoOptimizeIds.size})")
                                         )
                                     }
                                 }

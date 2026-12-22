@@ -26,6 +26,7 @@ import com.example.data.music.KuroMusicSearchFilter
 import com.example.data.music.KuroMusicTab
 import com.example.data.repository.DownloadedStorageCategory
 import com.example.data.system.KuroErrorCategory
+import com.example.data.video.VideoCompressionPreset
 import com.example.data.web.MangaCompressionPreset
 import com.example.ui.NavTab
 import java.util.Locale
@@ -658,6 +659,24 @@ fun MangaCompressionPreset.localizedDesc(s: KuroStrings): String = if (!s.isEngl
     MangaCompressionPreset.HIGH_FIDELITY -> "WebP quality 92 at 100% original resolution. Cuts 60–85% file size while preserving crisp line art and text."
     MangaCompressionPreset.BALANCED -> "WebP quality 86 at 100% original resolution. Cuts up to 75–90% file size with clean screentones and text."
     MangaCompressionPreset.LOSSLESS -> "Preserves every pixel bit-for-bit (ideal for PNG or BMP). Keeps existing compact JPEGs untouched."
+}
+
+fun VideoCompressionPreset.localizedLabel(s: KuroStrings): String = if (!s.isEnglish) labelEs else when (this) {
+    VideoCompressionPreset.HIGH_FIDELITY -> "High fidelity · Visually lossless"
+    VideoCompressionPreset.BALANCED -> "Max savings · Very high quality"
+    VideoCompressionPreset.LOSSLESS -> "Visually lossless (Heavy videos only)"
+}
+
+fun VideoCompressionPreset.localizedShortLabel(s: KuroStrings): String = if (!s.isEnglish) shortLabelEs else when (this) {
+    VideoCompressionPreset.HIGH_FIDELITY -> "High fidelity (92%)"
+    VideoCompressionPreset.BALANCED -> "Max savings (86%)"
+    VideoCompressionPreset.LOSSLESS -> "Lossless (100%)"
+}
+
+fun VideoCompressionPreset.localizedDesc(s: KuroStrings): String = if (!s.isEnglish) descriptionEs else when (this) {
+    VideoCompressionPreset.HIGH_FIDELITY -> "Re-encodes to H.265 (or H.264 fallback) at 100% original resolution. Cuts 35–65% file size preserving crisp detail and motion."
+    VideoCompressionPreset.BALANCED -> "Re-encodes to efficient H.265 at 100% original resolution. Cuts 55–80% file size with clean video and AAC audio."
+    VideoCompressionPreset.LOSSLESS -> "Only recompresses high-bitrate or older-codec videos to transparent H.265. Already efficient videos stay untouched."
 }
 
 fun KuroErrorCategory.localizedLabel(s: KuroStrings): String = if (!s.isEnglish) labelEs else when (this) {

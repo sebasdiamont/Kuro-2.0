@@ -309,6 +309,63 @@ class VideoLibraryManager(private val context: Context) {
         }
     }
 
+    suspend fun replaceOptimizedVideoFile(
+        videoId: String,
+        optimizedTempFile: File,
+        updatedMeta: VideoItem
+    ): VideoItem? = withContext(Dispatchers.IO) {
+        val existing = _videos.value.firstOrNull { it.id == videoId } ?: run {
+            runCatching { optimizedTempFile.delete() }
+            return@withContext null
+        }
+        val oldPath = existing.internalPath
+        val baseTitle = existing.originalFilename.substringBeforeLast('.').ifBlank { existing.id }
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val destFile = File(filesDir, "${existing.id}_${baseTitle}.mp4")
+
+        val copiedOk = runCatching {
+            val moved = optimizedTempFile.renameTo(destFile)
+            if (!moved) {
+                AdaptiveResourceManager.writeFileAtomically(
+                    targetFile = destFile,
+                    validateStaging = { f -> f.exists() && f.length() > 0L }
+                ) { tmp ->
+                    optimizedTempFile.inputStream().use { inp ->
+                        FileOutputStream(tmp).buffered(1024 * 1024).use { out ->
+                            inp.copyTo(out, 1024 * 1024)
+                            out.flush()
+                        }
+                    }
+                }
+                runCatching { optimizedTempFile.delete() }
+            }
+            true
+        }.getOrDefault(false)
+
+        if (!copiedOk || !destFile.exists() || destFile.length() <= 0L) {
+            runCatching { optimizedTempFile.delete() }
+            return@withContext null
+        }
+
+        if (!oldPath.isNullOrBlank() && oldPath != destFile.absolutePath) {
+            runCatching { File(oldPath).delete() }
+        }
+
+        val finalItem = existing.copy(
+            originalFilename = "${existing.originalFilename.substringBeforeLast('.')}.mp4",
+            internalPath = destFile.absolutePath,
+            fileSize = destFile.length(),
+            durationMs = if (updatedMeta.durationMs > 0L) updatedMeta.durationMs else existing.durationMs,
+            width = if (updatedMeta.width > 0) updatedMeta.width else existing.width,
+            height = if (updatedMeta.height > 0) updatedMeta.height else existing.height
+        )
+        synchronized(lock) {
+            _videos.value = _videos.value.map { if (it.id == videoId) finalItem else it }
+            saveLocked()
+        }
+        finalItem
+    }
+
     suspend fun registerRestoredVideo(
         item: PrivateVaultItemMeta,
         targetFolderId: String?,
