@@ -11,6 +11,7 @@ import android.webkit.CookieManager
 import android.webkit.WebView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -18,6 +19,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -44,20 +46,25 @@ import java.util.zip.ZipOutputStream
 import kotlin.coroutines.resume
 
 /**
- * Sequential 1-by-1 persistent image downloader into a single `.cbz`, accelerated with
- * IDM/aria2c-style **multi-socket HTTP Range segmentation** per image to break per-connection
- * ~200 KB/s CDN throttling!
+ * Experimental high-speed persistent image downloader into a single `.cbz`.
  *
- * Strictly downloads ONE image at a time in exact selection order (0, 1, 2, ..., N-1):
- *  - Tier 1: Multi-socket `Protocol.HTTP_1_1` `Range` (up to 8 independent TCP sockets on the
- *    SAME image; probe `bytes=0-65535` fans out remaining byte ranges the instant headers arrive!).
- *    Reuses a warm `ConnectionPool(32, 5 min)` so TCP/TLS handshakes happen once per session.
- *  - Tier 2 (Cloudflare HTTP/3-only hosts): Multi-stream `HttpEngine` HTTP/3 QUIC `Range`
- *    (up to 8 concurrent `Range` streams via `FastGalleryCbzEngine.fetchOriginalImage`).
- *  - Tier 3 (Hosts without Range support or blocked): Single direct `HttpEngine` QUIC GET ->
- *    tiny HTML `<img src>` extraction -> live WebView DOM-src / 1 MB Base64 chunk rescue.
- *  - Persists `session.json` immediately after every saved image so closing the app or losing
- *    network never loses progress; clears session only once the `.cbz` is saved cleanly in Kuro.
+ * Stacks four orthogonal speed mechanisms while keeping exact selection order (0001..NNNN)
+ * and atomic per-image crash-resume (`session.json` + `pages/XXXX.ext`):
+ *  1. **Isolated `HttpEngine` Chromium Lanes (`setTrafficStatsTag`)**: Uses a fixed ring of 12
+ *     socket tags on the singleton `HttpEngine` (Android 14+). Distinct tags prevent HTTP/2 and
+ *     HTTP/3 QUIC connection sharing, opening up to 12 truly independent BoringSSL/QUIC sockets
+ *     that all pass Cloudflare `cf_clearance` without JA3 403s.
+ *  2. **Multi-Socket `Protocol.HTTP_1_1` TCP Pool**: Escapes ISP/carrier UDP-443 QUIC throttling
+ *     by automatically measuring EWMA throughput (`QUIC_LANE` vs `H1_TCP`) per host and steering
+ *     all subsequent images onto whichever transport runs fastest.
+ *  3. **CDN Mirror `Range` Striping**: When `MaxUrlResolver` provides sibling mirrors sharing the
+ *     exact same URI path & query (e.g. `i1..i9.nhentai.net`, `m1..m9.imhentai.xxx`), byte-range
+ *     chunks stripe across different CDN edge hosts AND different sockets simultaneously.
+ *  4. **Adaptive 6-Worker Sliding-Window Pipeline + Batched WebView `fetch()` Pool**: Keeps up to
+ *     6 images concurrently in flight (automatically backing off on 429/503), multiplying throughput
+ *     even on servers that ignore `Range` (`200 OK`) and eliminating inter-image RTT/404 gaps.
+ *     Hosts blocked behind Turnstile fall back to a 4-way concurrent WebView `fetch()` pool
+ *     before touching live DOM viewer navigation.
  */
 object AutoWebPageCbzPilot {
 
@@ -66,25 +73,36 @@ object AutoWebPageCbzPilot {
     private const val PAGES_DIR_NAME = "pages"
     private const val MIN_VALID_IMAGE_BYTES = 512
     private const val MAX_IMAGE_BYTES = 32 * 1024 * 1024
+
+    // Fixed ring of 12 TrafficStats tags (safe app range, well below 0xFFFFFF00..0xFFFFFFFF).
+    // Official Android docs guarantee HttpEngine never shares TCP/H2/QUIC sockets across tags.
+    private const val LANE_TAG_BASE = 0x4B520001
+    private const val LANE_TAG_COUNT = 12
+
+    private const val PIPELINE_WORKERS = 6
+    private const val WEBVIEW_FETCH_CONCURRENCY = 4
     private const val RANGE_PROBE_BYTES = 64 * 1024
-    private const val MAX_RANGE_SOCKETS = 8
     private const val MIN_CHUNK_BYTES = 32 * 1024
+    private const val MAX_RANGE_SOCKETS_SOLO = 8
+    private const val MAX_RANGE_SOCKETS_PIPELINED = 3
+    private const val SLOW_TRANSPORT_THRESHOLD_BPS = 450.0 * 1024.0
+
     private const val DIRECT_TIMEOUT_MS = 14_000L
     private const val DOM_SRC_WAIT_MS = 4_500L
     private const val POLL_INTERVAL_MS = 40L
     private const val B64_CHUNK_SIZE = 1_048_576
     private const val CLOUDFLARE_HOST_SKIP_THRESHOLD = 3
 
-    // Dedicated multi-socket HTTP/1.1 client: forces independent TCP sockets (never multiplexed H2)
-    // so per-connection CDN caps (~200 KB/s) multiply cleanly across up to 8 sockets per image!
+    // Dedicated multi-socket HTTP/1.1 client: forces independent TCP congestion windows
+    // (never multiplexed H2) and bypasses carrier UDP/443 QUIC throttling when allowed by host.
     private val rangeHttp1Client: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
-            maxRequests = 48
-            maxRequestsPerHost = 16
+            maxRequests = 64
+            maxRequestsPerHost = 24
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(48, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_1_1))
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
@@ -97,12 +115,12 @@ object AutoWebPageCbzPilot {
 
     private val htmlClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
-            maxRequests = 8
-            maxRequestsPerHost = 4
+            maxRequests = 12
+            maxRequestsPerHost = 6
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(12, 3, TimeUnit.MINUTES))
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(14, TimeUnit.SECONDS)
@@ -164,7 +182,8 @@ object AutoWebPageCbzPilot {
         val bytes: ByteArray?,
         val mime: String,
         val statusCode: Int,
-        val cfChallenged: Boolean
+        val cfChallenged: Boolean,
+        val winningUrl: String = ""
     )
 
     private fun sessionRootDir(context: Context): File =
@@ -347,7 +366,9 @@ object AutoWebPageCbzPilot {
         val mutableItems = initialSession.items.toMutableList()
         var curSession = initialSession.copy(lastError = null)
 
-        // Speed caches (scoped strictly to this run)
+        // Adaptive transport, mirror, cookie & rate-limit state (scoped to this run)
+        val laneCounter = AtomicInteger(0)
+        val activeDirectImages = AtomicInteger(0)
         val learnedDirExt = ConcurrentHashMap<String, String>()
         val learnedWinHost = ConcurrentHashMap<String, Int>()
         val deadDirExtCounts = ConcurrentHashMap<String, AtomicInteger>()
@@ -356,7 +377,11 @@ object AutoWebPageCbzPilot {
         val directBlockedHosts = ConcurrentHashMap.newKeySet<String>()
         val hostNoRange = ConcurrentHashMap.newKeySet<String>()
         val hostNoHttp1Range = ConcurrentHashMap.newKeySet<String>()
+        val hostQuicBps = ConcurrentHashMap<String, Double>()
+        val hostH1Bps = ConcurrentHashMap<String, Double>()
+        val hostCooldownUntilMs = ConcurrentHashMap<String, AtomicLong>()
         val corsBlockedHosts = ConcurrentHashMap.newKeySet<String>()
+        val deadMirrorHosts = ConcurrentHashMap.newKeySet<String>()
         val lastPreviewMs = AtomicLong(0L)
         persistSession(context, curSession)
 
@@ -374,6 +399,35 @@ object AutoWebPageCbzPilot {
         val secChUa = chromeMajor?.let {
             val brand = if (isWebViewUa) "Android WebView" else "Google Chrome"
             "\"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"$it\", \"$brand\";v=\"$it\""
+        }
+
+        fun nextLaneTag(): Int = LANE_TAG_BASE + (Math.floorMod(laneCounter.getAndIncrement(), LANE_TAG_COUNT))
+
+        fun currentRangeSocketCap(): Int {
+            val inflight = activeDirectImages.get()
+            return if (inflight <= 2) MAX_RANGE_SOCKETS_SOLO else MAX_RANGE_SOCKETS_PIPELINED
+        }
+
+        fun recordEwma(map: ConcurrentHashMap<String, Double>, host: String, bytes: Int, elapsedMs: Long) {
+            if (host.isBlank() || bytes < 16 * 1024) return
+            val bps = (bytes.toDouble() * 1000.0) / elapsedMs.coerceAtLeast(15L).toDouble()
+            map.compute(host) { _, prev ->
+                if (prev == null || prev <= 0.0) bps else (prev * 0.6 + bps * 0.4)
+            }
+        }
+
+        fun markHostRateLimited(host: String) {
+            if (host.isBlank()) return
+            val until = SystemClock.elapsedRealtime() + 350L
+            hostCooldownUntilMs.computeIfAbsent(host) { AtomicLong(0L) }
+                .updateAndGet { prev -> maxOf(prev, until) }
+        }
+
+        suspend fun awaitHostCooldown(host: String) {
+            if (host.isBlank()) return
+            val until = hostCooldownUntilMs[host]?.get() ?: return
+            val wait = until - SystemClock.elapsedRealtime()
+            if (wait in 1L..2_000L) delay(wait)
         }
 
         fun cachedCookieForHost(url: String): String {
@@ -422,14 +476,13 @@ object AutoWebPageCbzPilot {
         }
 
         /**
-         * Splits the remaining bytes `[firstEnd + 1 .. totalSize - 1]` into balanced segments
-         * targeting up to `MAX_RANGE_SOCKETS - 1` parallel independent sockets.
+         * Splits `[firstEnd + 1 .. totalSize - 1]` into balanced segments up to `maxSockets - 1`.
          */
-        fun computeRemainingRanges(firstEnd: Int, totalSize: Int): List<IntRange> {
+        fun computeRemainingRanges(firstEnd: Int, totalSize: Int, maxSockets: Int): List<IntRange> {
             val startRem = firstEnd + 1
             val remLen = totalSize - startRem
             if (remLen <= 0) return emptyList()
-            val maxParallel = (MAX_RANGE_SOCKETS - 1).coerceAtLeast(1)
+            val maxParallel = (maxSockets - 1).coerceAtLeast(1)
             val chunkCount = (remLen / MIN_CHUNK_BYTES).coerceIn(1, maxParallel)
             val baseSize = remLen / chunkCount
             val ranges = ArrayList<IntRange>(chunkCount)
@@ -442,14 +495,45 @@ object AutoWebPageCbzPilot {
             return ranges
         }
 
-        fun fetchHttp1ChunkBytes(url: String, referer: String, range: IntRange, isCancelled: () -> Boolean): ByteArray? {
-            val expected = (range.last - range.first + 1)
+        fun mirrorListFor(primaryUrl: String, siblings: List<String>): List<String> {
+            val out = ArrayList<String>(siblings.size + 1)
+            out.add(primaryUrl)
+            siblings.forEach { s ->
+                val h = hostOf(s)
+                if (s != primaryUrl && h.isNotBlank() && h !in deadMirrorHosts && h !in directBlockedHosts) {
+                    out.add(s)
+                }
+            }
+            return out
+        }
+
+        fun fetchHttp1ChunkBytes(
+            primaryUrl: String,
+            mirrors: List<String>,
+            chunkIdx: Int,
+            referer: String,
+            range: IntRange,
+            isCancelled: () -> Boolean
+        ): ByteArray? {
+            val expected = range.last - range.first + 1
             val hdr = "bytes=${range.first}-${range.last}"
-            repeat(2) {
+            val firstTarget = if (mirrors.size > 1) mirrors[chunkIdx % mirrors.size] else primaryUrl
+            val attemptUrls = if (firstTarget == primaryUrl) listOf(primaryUrl, primaryUrl) else listOf(firstTarget, primaryUrl)
+
+            for (targetUrl in attemptUrls) {
                 if (isCancelled() || Thread.currentThread().isInterrupted) return null
                 val got = runCatching {
-                    rangeHttp1Client.newCall(buildHttp1Request(url, referer, hdr)).execute().use { resp ->
-                        if (resp.code != 206) return@use null
+                    rangeHttp1Client.newCall(buildHttp1Request(targetUrl, referer, hdr)).execute().use { resp ->
+                        if (resp.code == 429 || resp.code == 503) {
+                            markHostRateLimited(hostOf(targetUrl))
+                            return@use null
+                        }
+                        if (resp.code != 206) {
+                            if (targetUrl != primaryUrl && (resp.code == 403 || resp.code == 404)) {
+                                deadMirrorHosts.add(hostOf(targetUrl))
+                            }
+                            return@use null
+                        }
                         val body = resp.body ?: return@use null
                         val baos = ByteArrayOutputStream(expected)
                         val buf = ByteArray(64 * 1024)
@@ -471,60 +555,67 @@ object AutoWebPageCbzPilot {
         }
 
         /**
-         * Tier 1: Multi-socket `Protocol.HTTP_1_1` segmented download on a single image.
-         * Sends `Range: bytes=0-65535` on socket #1, and the INSTANT headers return `206`,
-         * fires up to 7 parallel TCP sockets for the remaining bytes while socket #1 streams!
+         * Engine B: Multi-socket `Protocol.HTTP_1_1` segmented download (independent TCP sockets)
+         * with optional CDN mirror striping. Ideal for non-Cloudflare hosts or carriers that
+         * throttle UDP/443 QUIC.
          */
-        suspend fun fetchSegmentedHttp1(imgUrl: String, referer: String): DirectAttempt? = coroutineScope {
+        suspend fun fetchSegmentedHttp1(
+            imgUrl: String,
+            mirrors: List<String>,
+            referer: String
+        ): DirectAttempt? = coroutineScope {
             val host = hostOf(imgUrl)
-            if (host.isBlank() || host in hostNoRange || host in hostNoHttp1Range || host in directBlockedHosts) {
+            if (host.isBlank() || host in hostNoHttp1Range || host in directBlockedHosts) {
                 return@coroutineScope null
             }
-            val probeRange = "bytes=0-${RANGE_PROBE_BYTES - 1}"
+            val t0 = SystemClock.elapsedRealtime()
+            val probeRange = if (host in hostNoRange) null else "bytes=0-${RANGE_PROBE_BYTES - 1}"
             val req = buildHttp1Request(imgUrl, referer, probeRange)
-            var activeRemJobs: List<kotlinx.coroutines.Deferred<Pair<IntRange, ByteArray?>>> = emptyList()
+            var activeRemJobs: List<Deferred<Pair<IntRange, ByteArray?>>> = emptyList()
 
             try {
                 rangeHttp1Client.newCall(req).execute().use { resp ->
                     val code = resp.code
                     val mime = resp.header("Content-Type").orEmpty()
                     val cfMit = resp.header("cf-mitigated")
+                    if (code == 429 || code == 503) {
+                        markHostRateLimited(host)
+                        return@use DirectAttempt(null, mime, code, false, imgUrl)
+                    }
                     if (code == 403 || cfMit.equals("challenge", ignoreCase = true)) {
                         hostNoHttp1Range.add(host)
-                        return@use DirectAttempt(null, mime, code, true)
+                        return@use DirectAttempt(null, mime, code, true, imgUrl)
                     }
                     if (code == 404) {
                         val key = dirExtKeyOf(imgUrl)
                         if (key != null) deadDirExtCounts.computeIfAbsent(key) { AtomicInteger(0) }.incrementAndGet()
-                        return@use DirectAttempt(null, mime, 404, false)
+                        return@use DirectAttempt(null, mime, 404, false, imgUrl)
                     }
                     if (code == 200) {
-                        // Server doesn't support Range -> consume full body immediately (0 wasted bytes!)
-                        hostNoRange.add(host)
-                        val body = resp.body?.bytes() ?: return@use DirectAttempt(null, mime, 200, false)
-                        return@use if (isValidImage(body, mime)) {
-                            DirectAttempt(body, mime, 200, false)
-                        } else {
-                            DirectAttempt(null, mime, 200, false)
+                        if (probeRange != null) hostNoRange.add(host)
+                        val body = resp.body?.bytes() ?: return@use DirectAttempt(null, mime, 200, false, imgUrl)
+                        if (isValidImage(body, mime)) {
+                            recordEwma(hostH1Bps, host, body.size, SystemClock.elapsedRealtime() - t0)
+                            learnedWinHost[host] = (learnedWinHost[host] ?: 0) + 1
+                            return@use DirectAttempt(body, mime, 200, false, imgUrl)
                         }
+                        return@use DirectAttempt(null, mime, 200, false, imgUrl)
                     }
                     if (code != 206) {
-                        return@use DirectAttempt(null, mime, code, false)
+                        return@use DirectAttempt(null, mime, code, false, imgUrl)
                     }
 
-                    val cr = parseContentRange(resp.header("Content-Range"))
-                        ?: return@use null
+                    val cr = parseContentRange(resp.header("Content-Range")) ?: return@use null
                     val (firstStart, firstEnd, totalSize) = cr
-                    if (firstStart != 0 || totalSize <= 0 || totalSize > MAX_IMAGE_BYTES) {
-                        return@use null
-                    }
+                    if (firstStart != 0 || totalSize <= 0 || totalSize > MAX_IMAGE_BYTES) return@use null
                     val firstExpected = firstEnd - firstStart + 1
-                    val remRanges = computeRemainingRanges(firstEnd, totalSize)
+                    val remRanges = computeRemainingRanges(firstEnd, totalSize, currentRangeSocketCap())
+                    val mirrorPool = mirrorListFor(imgUrl, mirrors)
 
-                    // Fire sockets #2..#8 IN PARALLEL RIGHT NOW while socket #1 streams bytes 0..firstEnd!
-                    val remJobs = remRanges.map { range ->
+                    // Fire remaining TCP sockets (+ sibling mirrors) immediately while socket #1 streams!
+                    val remJobs = remRanges.mapIndexed { cIdx, range ->
                         async(Dispatchers.IO) {
-                            range to fetchHttp1ChunkBytes(imgUrl, referer, range) { !isActive }
+                            range to fetchHttp1ChunkBytes(imgUrl, mirrorPool, cIdx + 1, referer, range) { !isActive }
                         }
                     }
                     activeRemJobs = remJobs
@@ -557,11 +648,10 @@ object AutoWebPageCbzPilot {
                     }
 
                     if (isValidImage(assembled, mime)) {
+                        recordEwma(hostH1Bps, host, assembled.size, SystemClock.elapsedRealtime() - t0)
                         learnedWinHost[host] = (learnedWinHost[host] ?: 0) + 1
-                        DirectAttempt(assembled, mime, 200, false)
-                    } else {
-                        null
-                    }
+                        DirectAttempt(assembled, mime, 200, false, imgUrl)
+                    } else null
                 }
             } catch (ce: CancellationException) {
                 activeRemJobs.forEach { it.cancel() }
@@ -573,16 +663,22 @@ object AutoWebPageCbzPilot {
         }
 
         /**
-         * Tier 2: Multi-stream `HttpEngine` HTTP/3 QUIC `Range` segmented download (for Cloudflare
-         * HTTP/3-only hosts that rejected plain TCP `HTTP/1.1` with 403!).
+         * Engine A: Isolated-lane Chromium `HttpEngine` HTTP/3 QUIC / HTTP/2 downloader.
+         * Every Range chunk receives its own `TrafficStatsTag` (preventing socket sharing!)
+         * AND stripes across sibling CDN mirrors when available.
          */
-        suspend fun fetchSegmentedQuic(imgUrl: String, referer: String): DirectAttempt? = coroutineScope {
+        suspend fun fetchSegmentedQuicMultiLane(
+            imgUrl: String,
+            mirrors: List<String>,
+            referer: String
+        ): DirectAttempt? = coroutineScope {
             val host = hostOf(imgUrl)
-            if (host.isBlank() || host in hostNoRange || host in directBlockedHosts) {
-                return@coroutineScope null
-            }
+            if (host.isBlank() || host in directBlockedHosts) return@coroutineScope null
+            val t0 = SystemClock.elapsedRealtime()
             val cookie = mergedCookies(imgUrl, referer)
-            val probeRange = "bytes=0-${RANGE_PROBE_BYTES - 1}"
+            val useRange = host !in hostNoRange
+            val probeRange = if (useRange) "bytes=0-${RANGE_PROBE_BYTES - 1}" else null
+            val probeTag = nextLaneTag()
             val metaReady = CompletableDeferred<Pair<Int, String?>?>()
 
             val probeJob = async(Dispatchers.IO) {
@@ -596,68 +692,95 @@ object AutoWebPageCbzPilot {
                         originOf = { originOf(it) },
                         timeoutMs = DIRECT_TIMEOUT_MS,
                         rangeHeader = probeRange,
-                        onResponseMeta = { code, cr -> metaReady.complete(code to cr) }
+                        onResponseMeta = { code, cr -> metaReady.complete(code to cr) },
+                        trafficStatsTag = probeTag
                     )
                 } finally {
                     if (!metaReady.isCompleted) metaReady.complete(null)
                 }
             }
 
-            // Launch remaining QUIC Range streams the instant probe headers arrive (~50ms)!
-            val meta = withTimeoutOrNull(4_000L) { metaReady.await() }
-            if (meta != null && meta.first == 206) {
-                val parsed = parseContentRange(meta.second)
-                if (parsed != null && parsed.first == 0 && parsed.third in 1..MAX_IMAGE_BYTES) {
-                    val (_, firstEnd, totalSize) = parsed
-                    val remRanges = computeRemainingRanges(firstEnd, totalSize)
-                    val remJobs = remRanges.map { range ->
-                        async(Dispatchers.IO) {
-                            val r = FastGalleryCbzEngine.fetchOriginalImage(
-                                context = context,
-                                url = imgUrl,
-                                referer = referer,
-                                cookies = cookie,
-                                userAgent = effectiveUa,
-                                originOf = { originOf(it) },
-                                timeoutMs = DIRECT_TIMEOUT_MS,
-                                rangeHeader = "bytes=${range.first}-${range.last}"
-                            )
-                            val expected = range.last - range.first + 1
-                            range to (if (r.bytes.size == expected) r.bytes else null)
-                        }
-                    }
+            if (useRange) {
+                val meta = withTimeoutOrNull(4_000L) { metaReady.await() }
+                if (meta != null && meta.first == 206) {
+                    val parsed = parseContentRange(meta.second)
+                    if (parsed != null && parsed.first == 0 && parsed.third in 1..MAX_IMAGE_BYTES) {
+                        val (_, firstEnd, totalSize) = parsed
+                        val remRanges = computeRemainingRanges(firstEnd, totalSize, currentRangeSocketCap())
+                        val mirrorPool = mirrorListFor(imgUrl, mirrors)
 
-                    val probeRes = probeJob.await()
-                    val firstExpected = firstEnd + 1
-                    if (probeRes.bytes.size != firstExpected) {
-                        remJobs.forEach { it.cancel() }
+                        val remJobs = remRanges.mapIndexed { cIdx, range ->
+                            async(Dispatchers.IO) {
+                                val expected = range.last - range.first + 1
+                                val hdr = "bytes=${range.first}-${range.last}"
+                                val firstTarget = if (mirrorPool.size > 1) mirrorPool[(cIdx + 1) % mirrorPool.size] else imgUrl
+                                val targets = if (firstTarget == imgUrl) listOf(imgUrl, imgUrl) else listOf(firstTarget, imgUrl)
+                                var chunkBytes: ByteArray? = null
+                                for (tUrl in targets) {
+                                    if (!isActive) throw CancellationException()
+                                    val r = FastGalleryCbzEngine.fetchOriginalImage(
+                                        context = context,
+                                        url = tUrl,
+                                        referer = referer,
+                                        cookies = if (tUrl == imgUrl) cookie else mergedCookies(tUrl, referer),
+                                        userAgent = effectiveUa,
+                                        originOf = { originOf(it) },
+                                        timeoutMs = DIRECT_TIMEOUT_MS,
+                                        rangeHeader = hdr,
+                                        trafficStatsTag = nextLaneTag()
+                                    )
+                                    if (r.statusCode == 429 || r.statusCode == 503) {
+                                        markHostRateLimited(hostOf(tUrl))
+                                    } else if (tUrl != imgUrl && (r.statusCode == 403 || r.statusCode == 404)) {
+                                        deadMirrorHosts.add(hostOf(tUrl))
+                                    }
+                                    if (r.statusCode == 206 && r.bytes.size == expected) {
+                                        chunkBytes = r.bytes
+                                        break
+                                    }
+                                }
+                                range to chunkBytes
+                            }
+                        }
+
+                        val probeRes = probeJob.await()
+                        val firstExpected = firstEnd + 1
+                        if (probeRes.bytes.size != firstExpected) {
+                            remJobs.forEach { it.cancel() }
+                            return@coroutineScope null
+                        }
+                        val assembled = ByteArray(totalSize)
+                        System.arraycopy(probeRes.bytes, 0, assembled, 0, firstExpected)
+                        val remResults = remJobs.awaitAll()
+                        for ((range, chunk) in remResults) {
+                            if (chunk == null) return@coroutineScope null
+                            System.arraycopy(chunk, 0, assembled, range.first, chunk.size)
+                        }
+                        val mime = probeRes.contentType.orEmpty()
+                        if (isValidImage(assembled, mime)) {
+                            host403Streaks.remove(host)
+                            recordEwma(hostQuicBps, host, assembled.size, SystemClock.elapsedRealtime() - t0)
+                            learnedWinHost[host] = (learnedWinHost[host] ?: 0) + 1
+                            return@coroutineScope DirectAttempt(assembled, mime, 200, false, imgUrl)
+                        }
                         return@coroutineScope null
                     }
-                    val assembled = ByteArray(totalSize)
-                    System.arraycopy(probeRes.bytes, 0, assembled, 0, firstExpected)
-                    val remResults = remJobs.awaitAll()
-                    for ((range, chunk) in remResults) {
-                        if (chunk == null) return@coroutineScope null
-                        System.arraycopy(chunk, 0, assembled, range.first, chunk.size)
-                    }
-                    val mime = probeRes.contentType.orEmpty()
-                    if (isValidImage(assembled, mime)) {
-                        host403Streaks.remove(host)
-                        learnedWinHost[host] = (learnedWinHost[host] ?: 0) + 1
-                        return@coroutineScope DirectAttempt(assembled, mime, 200, false)
-                    }
-                    return@coroutineScope null
                 }
             }
 
             val probeRes = probeJob.await()
+            if (probeRes.statusCode == 429 || probeRes.statusCode == 503) {
+                markHostRateLimited(host)
+                return@coroutineScope DirectAttempt(null, probeRes.contentType.orEmpty(), probeRes.statusCode, false, imgUrl)
+            }
             if (probeRes.statusCode == 200 && probeRes.bytes.isNotEmpty()) {
-                hostNoRange.add(host)
+                if (useRange) hostNoRange.add(host)
                 val mime = probeRes.contentType.orEmpty()
                 return@coroutineScope if (isValidImage(probeRes.bytes, mime)) {
                     host403Streaks.remove(host)
+                    recordEwma(hostQuicBps, host, probeRes.bytes.size, SystemClock.elapsedRealtime() - t0)
                     learnedWinHost[host] = (learnedWinHost[host] ?: 0) + 1
-                    DirectAttempt(probeRes.bytes, mime, 200, false)
+                    DirectAttempt(probeRes.bytes, mime, 200, false, imgUrl)
                 } else null
             }
             if (probeRes.cfChallenged) {
@@ -665,37 +788,56 @@ object AutoWebPageCbzPilot {
                 if (streak >= CLOUDFLARE_HOST_SKIP_THRESHOLD) {
                     directBlockedHosts.add(host)
                 }
-                return@coroutineScope DirectAttempt(null, probeRes.contentType.orEmpty(), probeRes.statusCode, true)
+                return@coroutineScope DirectAttempt(null, probeRes.contentType.orEmpty(), probeRes.statusCode, true, imgUrl)
             }
             if (probeRes.statusCode == 404) {
                 val key = dirExtKeyOf(imgUrl)
                 if (key != null) deadDirExtCounts.computeIfAbsent(key) { AtomicInteger(0) }.incrementAndGet()
-                return@coroutineScope DirectAttempt(null, probeRes.contentType.orEmpty(), 404, false)
+                return@coroutineScope DirectAttempt(null, probeRes.contentType.orEmpty(), 404, false, imgUrl)
             }
             null
         }
 
-        suspend fun fetchImageDirect(imgUrl: String, referer: String): DirectAttempt {
-            if (!imgUrl.startsWith("http", true)) return DirectAttempt(null, "", 0, false)
+        fun shouldPreferHttp1(host: String): Boolean {
+            if (host.isBlank() || host in hostNoHttp1Range) return false
+            val qBps = hostQuicBps[host] ?: 0.0
+            val hBps = hostH1Bps[host] ?: 0.0
+            if (hBps > 0.0 && qBps > 0.0) return hBps >= qBps * 1.05
+            // If QUIC was measured slow (< 450 KB/s), try TCP HTTP/1.1 to bypass possible UDP-443 throttling!
+            if (qBps in 1.0..SLOW_TRANSPORT_THRESHOLD_BPS) return true
+            // Known Cloudflare-strict hosts start on QUIC lanes to avoid JA3 403 handshake overhead
+            val isCfLikely = host.endsWith("3hentai.net") ||
+                host.endsWith("nhentai.net") ||
+                host.endsWith("imhentai.xxx") ||
+                host.endsWith("hentaifox.com") ||
+                host.endsWith("mangadex.org")
+            return !isCfLikely
+        }
+
+        suspend fun fetchImageDirect(imgUrl: String, mirrors: List<String>, referer: String): DirectAttempt {
+            if (!imgUrl.startsWith("http", true)) return DirectAttempt(null, "", 0, false, imgUrl)
             val host = hostOf(imgUrl)
             if (host.isNotBlank() && host in directBlockedHosts) {
-                return DirectAttempt(null, "", 403, true)
+                return DirectAttempt(null, "", 403, true, imgUrl)
+            }
+            awaitHostCooldown(host)
+
+            val preferH1 = shouldPreferHttp1(host)
+            if (preferH1) {
+                val h1 = fetchSegmentedHttp1(imgUrl, mirrors, referer)
+                if (h1 != null && (h1.bytes != null || h1.statusCode == 404)) return h1
+                val quic = fetchSegmentedQuicMultiLane(imgUrl, mirrors, referer)
+                if (quic != null && (quic.bytes != null || quic.statusCode == 404 || quic.cfChallenged)) return quic
+            } else {
+                val quic = fetchSegmentedQuicMultiLane(imgUrl, mirrors, referer)
+                if (quic != null && (quic.bytes != null || quic.statusCode == 404 || quic.cfChallenged)) return quic
+                val h1 = fetchSegmentedHttp1(imgUrl, mirrors, referer)
+                if (h1 != null && (h1.bytes != null || h1.statusCode == 404)) return h1
             }
 
-            // Tier 1: Multi-socket TCP HTTP/1.1 Range (breaks ~200 KB/s per-socket caps!)
-            val h1Seg = fetchSegmentedHttp1(imgUrl, referer)
-            if (h1Seg != null) {
-                if (h1Seg.bytes != null || h1Seg.statusCode == 404) return h1Seg
-            }
-
-            // Tier 2: Multi-stream HttpEngine HTTP/3 QUIC Range (for Cloudflare HTTP/3 hosts!)
-            val quicSeg = fetchSegmentedQuic(imgUrl, referer)
-            if (quicSeg != null) {
-                if (quicSeg.bytes != null || quicSeg.statusCode == 404 || quicSeg.cfChallenged) return quicSeg
-            }
-
-            // Tier 3: Standard single full GET via HttpEngine QUIC
+            // Last-resort single full GET on an isolated Chromium lane (handles edge cases where Range probe failed)
             val cookie = mergedCookies(imgUrl, referer)
+            val t0 = SystemClock.elapsedRealtime()
             val res = FastGalleryCbzEngine.fetchOriginalImage(
                 context = context,
                 url = imgUrl,
@@ -703,35 +845,33 @@ object AutoWebPageCbzPilot {
                 cookies = cookie,
                 userAgent = effectiveUa,
                 originOf = { originOf(it) },
-                timeoutMs = DIRECT_TIMEOUT_MS
+                timeoutMs = DIRECT_TIMEOUT_MS,
+                trafficStatsTag = nextLaneTag()
             )
             if (res.bytes.isNotEmpty() && isValidImage(res.bytes, res.contentType)) {
                 if (host.isNotBlank()) {
                     host403Streaks.remove(host)
+                    recordEwma(hostQuicBps, host, res.bytes.size, SystemClock.elapsedRealtime() - t0)
                     learnedWinHost[host] = (learnedWinHost[host] ?: 0) + 1
                 }
-                return DirectAttempt(res.bytes, res.contentType.orEmpty(), res.statusCode, false)
+                return DirectAttempt(res.bytes, res.contentType.orEmpty(), res.statusCode, false, imgUrl)
             }
             if (host.isNotBlank()) {
-                if (res.cfChallenged) {
+                if (res.statusCode == 429 || res.statusCode == 503) {
+                    markHostRateLimited(host)
+                } else if (res.cfChallenged) {
                     val streak = host403Streaks.computeIfAbsent(host) { AtomicInteger(0) }.incrementAndGet()
                     if (streak >= CLOUDFLARE_HOST_SKIP_THRESHOLD) {
                         directBlockedHosts.add(host)
                     }
                 } else if (res.statusCode == 404) {
                     val key = dirExtKeyOf(imgUrl)
-                    if (key != null) {
-                        deadDirExtCounts.computeIfAbsent(key) { AtomicInteger(0) }.incrementAndGet()
-                    }
+                    if (key != null) deadDirExtCounts.computeIfAbsent(key) { AtomicInteger(0) }.incrementAndGet()
                 }
             }
-            return DirectAttempt(null, res.contentType.orEmpty(), res.statusCode, res.cfChallenged)
+            return DirectAttempt(null, res.contentType.orEmpty(), res.statusCode, res.cfChallenged, imgUrl)
         }
 
-        /**
-         * Fetches only the tiny HTML of a viewer page (no images/CSS/JS downloaded) to extract
-         * the real full-res `<img src>` URL in milliseconds.
-         */
         fun fetchImageUrlFromViewerHtml(viewerUrl: String, referer: String): String? {
             if (!viewerUrl.startsWith("http", true)) return null
             val host = hostOf(viewerUrl)
@@ -788,7 +928,7 @@ object AutoWebPageCbzPilot {
         fun emitPreviewThrottled(pageNum: Int, bytes: ByteArray) {
             val now = SystemClock.elapsedRealtime()
             val prev = lastPreviewMs.get()
-            if (prev != 0L && now - prev < 160L) return
+            if (prev != 0L && now - prev < 180L) return
             lastPreviewMs.set(now)
             runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -858,6 +998,11 @@ object AutoWebPageCbzPilot {
             return prioritizeCandidates(alive, learnedDirExt, learnedWinHost)
         }
 
+        fun siblingsOf(targetUrl: String, allCands: List<String>): List<String> {
+            val targetPath = pathAndQueryOf(targetUrl) ?: return emptyList()
+            return allCands.filter { u -> u != targetUrl && pathAndQueryOf(u) == targetPath }
+        }
+
         suspend fun tryDirectDownloadItem(idx: Int): Boolean {
             val item = synchronized(stateLock) { mutableItems[idx] }
             if (item.done) return true
@@ -873,34 +1018,48 @@ object AutoWebPageCbzPilot {
             val cands = buildCandidates(item)
             val nonThumbFirst = cands.sortedBy { if (WebPageImageScanner.isLikelyThumbnailUrl(it)) 1 else 0 }
 
-            for (cand in nonThumbFirst.take(5)) {
-                if (!isActive) throw CancellationException()
-                val isThumb = WebPageImageScanner.isLikelyThumbnailUrl(cand)
-                if (isThumb && item.viewerPageUrl.isNotBlank()) continue
-                val attempt = fetchImageDirect(cand, ref)
-                if (attempt.bytes != null) {
-                    if (commitSavedImage(idx, attempt.bytes, cand, attempt.mime)) return true
-                }
-                if ((attempt.statusCode == 401 || attempt.statusCode == 403) &&
-                    !attempt.cfChallenged &&
-                    ref != curSession.originalGalleryUrl
-                ) {
-                    val alt = fetchImageDirect(cand, curSession.originalGalleryUrl)
-                    if (alt.bytes != null) {
-                        if (commitSavedImage(idx, alt.bytes, cand, alt.mime)) return true
-                    }
-                }
-                if (attempt.cfChallenged && hostOf(cand) in directBlockedHosts) break
+            // Deduplicate by path+query so sibling CDN mirrors stripe inside Range instead of wasting serial loops!
+            val seenPaths = HashSet<String>()
+            val uniquePathCands = ArrayList<String>(nonThumbFirst.size)
+            for (c in nonThumbFirst) {
+                val pq = pathAndQueryOf(c) ?: c
+                if (seenPaths.add(pq)) uniquePathCands.add(c)
             }
 
-            if (item.viewerPageUrl.startsWith("http", true)) {
-                val htmlImgUrl = fetchImageUrlFromViewerHtml(item.viewerPageUrl, curSession.originalGalleryUrl)
-                if (!htmlImgUrl.isNullOrBlank()) {
-                    val attempt = fetchImageDirect(htmlImgUrl, item.viewerPageUrl)
+            activeDirectImages.incrementAndGet()
+            try {
+                for (cand in uniquePathCands.take(5)) {
+                    if (!isActive) throw CancellationException()
+                    val isThumb = WebPageImageScanner.isLikelyThumbnailUrl(cand)
+                    if (isThumb && item.viewerPageUrl.isNotBlank()) continue
+                    val siblings = siblingsOf(cand, nonThumbFirst)
+                    val attempt = fetchImageDirect(cand, siblings, ref)
                     if (attempt.bytes != null) {
-                        if (commitSavedImage(idx, attempt.bytes, htmlImgUrl, attempt.mime)) return true
+                        if (commitSavedImage(idx, attempt.bytes, attempt.winningUrl.ifBlank { cand }, attempt.mime)) return true
+                    }
+                    if ((attempt.statusCode == 401 || attempt.statusCode == 403) &&
+                        !attempt.cfChallenged &&
+                        ref != curSession.originalGalleryUrl
+                    ) {
+                        val alt = fetchImageDirect(cand, siblings, curSession.originalGalleryUrl)
+                        if (alt.bytes != null) {
+                            if (commitSavedImage(idx, alt.bytes, alt.winningUrl.ifBlank { cand }, alt.mime)) return true
+                        }
+                    }
+                    if (attempt.cfChallenged && hostOf(cand) in directBlockedHosts) break
+                }
+
+                if (item.viewerPageUrl.startsWith("http", true)) {
+                    val htmlImgUrl = fetchImageUrlFromViewerHtml(item.viewerPageUrl, curSession.originalGalleryUrl)
+                    if (!htmlImgUrl.isNullOrBlank()) {
+                        val attempt = fetchImageDirect(htmlImgUrl, emptyList(), item.viewerPageUrl)
+                        if (attempt.bytes != null) {
+                            if (commitSavedImage(idx, attempt.bytes, htmlImgUrl, attempt.mime)) return true
+                        }
                     }
                 }
+            } finally {
+                activeDirectImages.decrementAndGet()
             }
 
             return false
@@ -934,6 +1093,134 @@ object AutoWebPageCbzPilot {
 
         suspend fun getWebViewUrl(): String = withContext(Dispatchers.Main) {
             runCatching { webView.url.orEmpty() }.getOrDefault("")
+        }
+
+        /**
+         * Batched concurrent WebView `fetch()` pool: runs up to `WEBVIEW_FETCH_CONCURRENCY` (4)
+         * parallel `fetch()` requests inside the live WebView (inheriting Turnstile/cf_clearance
+         * cookies & TLS fingerprint) without navigating pages!
+         */
+        suspend fun rescueBatchViaWebViewFetch(indices: List<Int>) {
+            val jobs = indices.mapNotNull { idx ->
+                val item = synchronized(stateLock) { mutableItems[idx] }
+                if (item.done) return@mapNotNull null
+                val url = buildCandidates(item).firstOrNull {
+                    it.startsWith("http", true) && !WebPageImageScanner.isLikelyThumbnailUrl(it)
+                } ?: return@mapNotNull null
+                val host = hostOf(url)
+                if (host.isNotBlank() && host in corsBlockedHosts) return@mapNotNull null
+                idx to url
+            }
+            if (jobs.isEmpty()) return
+
+            var pos = 0
+            while (pos < jobs.size && isActive) {
+                val slice = jobs.subList(pos, minOf(pos + WEBVIEW_FETCH_CONCURRENCY, jobs.size))
+                pos += slice.size
+
+                // Kick off all slice fetches concurrently inside JS
+                val entriesJson = JSONArray().apply {
+                    slice.forEach { (idx, url) ->
+                        put(JSONObject().apply {
+                            put("id", idx.toString())
+                            put("url", url)
+                        })
+                    }
+                }.toString()
+
+                val startJs = """
+                    (function() {
+                      if (!window.__kuroA1Map) window.__kuroA1Map = {};
+                      var list = $entriesJson;
+                      for (var i = 0; i < list.length; i++) {
+                        (function(entry) {
+                          window.__kuroA1Map[entry.id] = { state: 'loading', mime: '', b64: '' };
+                          fetch(entry.url, { credentials: 'include', cache: 'force-cache' })
+                            .then(function(r) {
+                              if (!r.ok) { window.__kuroA1Map[entry.id].state = 'err:' + r.status; return null; }
+                              window.__kuroA1Map[entry.id].mime = r.headers.get('content-type') || '';
+                              return r.blob();
+                            })
+                            .then(function(b) {
+                              if (!b) return;
+                              if (!window.__kuroA1Map[entry.id].mime) window.__kuroA1Map[entry.id].mime = b.type || '';
+                              var fr = new FileReader();
+                              fr.onloadend = function() {
+                                var res = String(fr.result || '');
+                                var comma = res.indexOf(',');
+                                window.__kuroA1Map[entry.id].b64 = comma >= 0 ? res.slice(comma + 1) : res;
+                                window.__kuroA1Map[entry.id].state = 'done';
+                              };
+                              fr.onerror = function() { window.__kuroA1Map[entry.id].state = 'err:fr'; };
+                              fr.readAsDataURL(b);
+                            })
+                            .catch(function() { window.__kuroA1Map[entry.id].state = 'err:cors'; });
+                        })(list[i]);
+                      }
+                      return 'ok';
+                    })();
+                """.trimIndent()
+                if (evalJs(startJs, 2_500L) == null) return
+
+                val pendingIds = slice.map { it.first to it.second }.toMutableList()
+                val curWvOrigin = originOf(getWebViewUrl())
+                val deadline = SystemClock.elapsedRealtime() + 14_000L
+                while (pendingIds.isNotEmpty() && SystemClock.elapsedRealtime() < deadline) {
+                    if (!isActive) throw CancellationException()
+                    val statusKeys = JSONArray(pendingIds.map { it.first.toString() }).toString()
+                    val pollRaw = decodeJsString(
+                        evalJs(
+                            "(function(){var m=window.__kuroA1Map||{};var ks=$statusKeys;var o={};for(var i=0;i<ks.length;i++){var e=m[ks[i]];if(e)o[ks[i]]={s:e.state,l:(e.b64||'').length,t:e.mime||''};}return JSON.stringify(o);})();",
+                            1_800L
+                        )
+                    )
+                    val pollObj = if (pollRaw.startsWith("{")) runCatching { JSONObject(pollRaw) }.getOrNull() else null
+                    val finished = ArrayList<Pair<Int, String>>()
+                    if (pollObj != null) {
+                        for (pair in pendingIds) {
+                            val idStr = pair.first.toString()
+                            val info = pollObj.optJSONObject(idStr) ?: continue
+                            val st = info.optString("s", "loading")
+                            if (st == "done") {
+                                val totalLen = info.optInt("l", 0)
+                                val mime = info.optString("t", "")
+                                if (totalLen in 1..45_000_000) {
+                                    val sb = StringBuilder(totalLen)
+                                    var offset = 0
+                                    while (offset < totalLen) {
+                                        if (!isActive) throw CancellationException()
+                                        val end = (offset + B64_CHUNK_SIZE).coerceAtMost(totalLen)
+                                        val chunk = decodeJsString(
+                                            evalJs("((window.__kuroA1Map||{})['$idStr']||{b64:''}).b64.slice($offset,$end)", 3_000L)
+                                        )
+                                        if (chunk.isEmpty()) break
+                                        sb.append(chunk)
+                                        offset = end
+                                    }
+                                    val bytes = runCatching { Base64.decode(sb.toString(), Base64.DEFAULT) }.getOrNull()
+                                    if (bytes != null && isValidImage(bytes, mime)) {
+                                        commitSavedImage(pair.first, bytes, pair.second, mime)
+                                    }
+                                }
+                                evalJs("if(window.__kuroA1Map) delete window.__kuroA1Map['$idStr'];", 800L)
+                                finished.add(pair)
+                            } else if (st.startsWith("err:")) {
+                                if (st == "err:cors") {
+                                    val h = hostOf(pair.second)
+                                    if (h.isNotBlank() && originOf(pair.second) != curWvOrigin) {
+                                        corsBlockedHosts.add(h)
+                                    }
+                                }
+                                evalJs("if(window.__kuroA1Map) delete window.__kuroA1Map['$idStr'];", 800L)
+                                finished.add(pair)
+                            }
+                        }
+                    }
+                    pendingIds.removeAll(finished.toSet())
+                    if (pendingIds.isNotEmpty()) delay(60L)
+                }
+                evalJs("window.__kuroA1Map={};", 800L)
+            }
         }
 
         suspend fun grabDomImageSrcFast(targetUrl: String, referer: String, prevUrl: String): String? {
@@ -986,7 +1273,7 @@ object AutoWebPageCbzPilot {
             return null
         }
 
-        suspend fun fetchViaWebView(imgUrl: String, forceSameOrigin: Boolean = false): Pair<ByteArray, String>? {
+        suspend fun fetchViaWebViewSingle(imgUrl: String, forceSameOrigin: Boolean = false): Pair<ByteArray, String>? {
             val host = hostOf(imgUrl)
             if (!forceSameOrigin && host.isNotBlank() && host in corsBlockedHosts) return null
             val startJs = """
@@ -1064,19 +1351,11 @@ object AutoWebPageCbzPilot {
             val item = synchronized(stateLock) { mutableItems[idx] }
             if (item.done) return true
 
-            val total = mutableItems.size
-            onProgress(
-                ProgressUpdate(
-                    session = synchronized(stateLock) { curSession },
-                    currentIndex = idx + 1,
-                    phaseText = "Descargando ${idx + 1}/$total…"
-                )
-            )
-
             val directNonThumb = buildCandidates(item).firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
             if (directNonThumb != null && hostOf(directNonThumb) in directBlockedHosts) {
                 loadInWebView(directNonThumb, item.viewerPageUrl.ifBlank { curSession.originalGalleryUrl })
-                val sameOrig = fetchViaWebView(directNonThumb, forceSameOrigin = true)
+                delay(120L)
+                val sameOrig = fetchViaWebViewSingle(directNonThumb, forceSameOrigin = true)
                 if (sameOrig != null) {
                     return commitSavedImage(idx, sameOrig.first, directNonThumb, sameOrig.second)
                 }
@@ -1101,14 +1380,14 @@ object AutoWebPageCbzPilot {
             }
 
             if (domSrc.startsWith("http", true) && domHost !in directBlockedHosts) {
-                val attempt = fetchImageDirect(domSrc, openUrl)
+                val attempt = fetchImageDirect(domSrc, emptyList(), openUrl)
                 if (attempt.bytes != null) {
                     return commitSavedImage(idx, attempt.bytes, domSrc, attempt.mime)
                 }
             }
 
             if (domSrc.startsWith("http", true) || domSrc.startsWith("blob:", true)) {
-                val wvGot = fetchViaWebView(domSrc, forceSameOrigin = false)
+                val wvGot = fetchViaWebViewSingle(domSrc, forceSameOrigin = false)
                 if (wvGot != null) {
                     return commitSavedImage(idx, wvGot.first, domSrc, wvGot.second)
                 }
@@ -1117,7 +1396,7 @@ object AutoWebPageCbzPilot {
             if (domSrc.startsWith("http", true) && domSrc != openUrl) {
                 loadInWebView(domSrc, openUrl)
                 delay(150L)
-                val wvSame = fetchViaWebView(domSrc, forceSameOrigin = true)
+                val wvSame = fetchViaWebViewSingle(domSrc, forceSameOrigin = true)
                 if (wvSame != null) {
                     return commitSavedImage(idx, wvSame.first, domSrc, wvSame.second)
                 }
@@ -1127,46 +1406,85 @@ object AutoWebPageCbzPilot {
 
         var navigatedWebView = false
         try {
-            // Strictly ONE image at a time in exact selection order; each image uses up to 8 parallel
-            // Range sockets/streams to smash per-connection ~200 KB/s throttling!
             val total = mutableItems.size
-            val missed = mutableListOf<Int>()
-            for (idx in mutableItems.indices) {
-                if (!isActive) throw CancellationException()
-                if (mutableItems[idx].done) continue
+            val pendingDirect = synchronized(stateLock) {
+                mutableItems.indices.filter { !mutableItems[it].done }
+            }
 
+            // Phase 1: Experimental 6-worker sliding-window pipeline over isolated QUIC lanes,
+            // multi-socket HTTP/1.1 TCP, and CDN mirror striping! Saves strictly by index `idx`.
+            if (pendingDirect.isNotEmpty()) {
+                val cursor = AtomicInteger(0)
+                val workerCount = minOf(PIPELINE_WORKERS, pendingDirect.size)
                 onProgress(
                     ProgressUpdate(
                         session = synchronized(stateLock) { curSession },
-                        currentIndex = idx + 1,
-                        phaseText = "Descargando ${idx + 1}/$total…"
+                        currentIndex = pendingDirect.first() + 1,
+                        phaseText = "Descargando ${synchronized(stateLock) { curSession.savedCount }}/$total…"
                     )
                 )
-
-                var ok = tryDirectDownloadItem(idx)
-                if (!ok && isActive) {
-                    navigatedWebView = true
-                    ok = rescueViaWebView(idx)
+                coroutineScope {
+                    val jobs = (0 until workerCount).map {
+                        launch(Dispatchers.IO) {
+                            while (isActive) {
+                                val pos = cursor.getAndIncrement()
+                                if (pos >= pendingDirect.size) break
+                                val idx = pendingDirect[pos]
+                                tryDirectDownloadItem(idx)
+                            }
+                        }
+                    }
+                    jobs.forEach { it.join() }
                 }
-                if (!ok) missed.add(idx)
             }
 
-            if (missed.isNotEmpty() && isActive) {
-                for (idx in missed) {
+            // Phase 2A: Batched 4-way concurrent WebView fetch() rescue for missed items
+            val afterPhase1 = synchronized(stateLock) {
+                mutableItems.indices.filter { !mutableItems[it].done }
+            }
+            if (afterPhase1.isNotEmpty() && isActive) {
+                rescueBatchViaWebViewFetch(afterPhase1)
+            }
+
+            // Phase 2B: Live WebView navigation rescue ONLY for items still missing
+            val afterPhase2A = synchronized(stateLock) {
+                mutableItems.indices.filter { !mutableItems[it].done }
+            }
+            if (afterPhase2A.isNotEmpty() && isActive) {
+                for (idx in afterPhase2A) {
                     if (!isActive) throw CancellationException()
-                    if (mutableItems[idx].done) continue
+                    val already = synchronized(stateLock) { mutableItems[idx].done }
+                    if (already) continue
                     onProgress(
                         ProgressUpdate(
                             session = synchronized(stateLock) { curSession },
                             currentIndex = idx + 1,
-                            phaseText = "Reintentando ${idx + 1}/$total…"
+                            phaseText = "Descargando ${synchronized(stateLock) { curSession.savedCount }}/$total…"
                         )
                     )
-                    var ok = tryDirectDownloadItem(idx)
-                    if (!ok && isActive) {
-                        navigatedWebView = true
-                        rescueViaWebView(idx)
+                    navigatedWebView = true
+                    rescueViaWebView(idx)
+                }
+            }
+
+            // Final quick retry pass (parallel direct) for any transient drop
+            val stillMissing = synchronized(stateLock) {
+                mutableItems.indices.filter { !mutableItems[it].done }
+            }
+            if (stillMissing.isNotEmpty() && isActive) {
+                val cursor = AtomicInteger(0)
+                val retryWorkers = minOf(3, stillMissing.size)
+                coroutineScope {
+                    val jobs = (0 until retryWorkers).map {
+                        launch(Dispatchers.IO) {
+                            while (isActive) {
+                                val pos = cursor.getAndIncrement()
+                                if (pos >= stillMissing.size) break
+                                tryDirectDownloadItem(stillMissing[pos])
+                            }
+                        }
                     }
+                    jobs.forEach { it.join() }
                 }
             }
 
@@ -1223,6 +1541,16 @@ object AutoWebPageCbzPilot {
         val total = m.groupValues[3].toIntOrNull() ?: return null
         if (start < 0 || end < start || total <= end) return null
         return Triple(start, end, total)
+    }
+
+    private fun pathAndQueryOf(url: String): String? {
+        return runCatching {
+            val u = URI(url)
+            val p = u.rawPath.orEmpty()
+            if (p.isBlank()) return null
+            val q = u.rawQuery?.let { "?$it" }.orEmpty()
+            "$p$q"
+        }.getOrNull()
     }
 
     private fun secFetchSiteFor(targetUrl: String, referer: String): String {

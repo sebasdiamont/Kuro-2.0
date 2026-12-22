@@ -70,7 +70,7 @@ object FastGalleryCbzEngine {
     private const val DEFAULT_COOLDOWN_MS = 1500L
     private const val CLOUDFLARE_SHORT_CIRCUIT_403_THRESHOLD = 3
     private const val READ_BUF_BYTES = 256 * 1024
-    private const val QUIC_DIRECT_BUF_BYTES = 64 * 1024
+    private const val QUIC_DIRECT_BUF_BYTES = 256 * 1024
     private const val QUIC_CACHE_MAX_BYTES = 16L * 1024L * 1024L
 
     data class BatchResult(
@@ -172,7 +172,7 @@ object FastGalleryCbzEngine {
     private object Api34HttpEngineHolder {
         @Volatile private var cachedEngine: HttpEngine? = null
         private val initLock = Any()
-        val callbackExecutor = Executors.newFixedThreadPool(8) { r ->
+        val callbackExecutor = Executors.newFixedThreadPool(16) { r ->
             Thread(r, "kuro-quic-cb").apply { isDaemon = true }
         }
 
@@ -214,7 +214,8 @@ object FastGalleryCbzEngine {
             onHeaders200: () -> Unit,
             onChunk: (ByteArray, Int) -> Unit,
             onComplete: (statusCode: Int, contentType: String?, retryAfter: String?, cfMitigated: String?, negotiatedProtocol: String, bodyBytes: ByteArray?, failed: Boolean) -> Unit,
-            onContentRange: (statusCode: Int, contentRange: String?) -> Unit = { _, _ -> }
+            onContentRange: (statusCode: Int, contentRange: String?) -> Unit = { _, _ -> },
+            trafficStatsTag: Int = 0
         ): CancellableHandle {
             val cancelled = AtomicBoolean(false)
             val finished = AtomicBoolean(false)
@@ -320,6 +321,9 @@ object FastGalleryCbzEngine {
             val builder = engine.newUrlRequestBuilder(url, callbackExecutor, callback)
                 .setHttpMethod("GET")
                 .setPriority(UrlRequest.REQUEST_PRIORITY_HIGHEST)
+            if (trafficStatsTag != 0) {
+                runCatching { builder.setTrafficStatsTag(trafficStatsTag) }
+            }
             headers.forEach { (k, v) ->
                 val kl = k.trim().lowercase(Locale.ROOT)
                 if (kl.isNotBlank() && v.isNotBlank() &&
@@ -380,6 +384,7 @@ object FastGalleryCbzEngine {
         timeoutMs: Long = 16_000L,
         rangeHeader: String? = null,
         onResponseMeta: (statusCode: Int, contentRange: String?) -> Unit = { _, _ -> },
+        trafficStatsTag: Int = 0,
         onChunkBytes: (Int) -> Unit = {}
     ): SingleFetchResult = withContext(Dispatchers.IO) {
         val host = runCatching { URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
@@ -465,7 +470,8 @@ object FastGalleryCbzEngine {
                         onHeaders200 = {},
                         onChunk = { _, n -> if (n > 0) onChunkBytes(n) },
                         onComplete = onDone,
-                        onContentRange = metaCb
+                        onContentRange = metaCb,
+                        trafficStatsTag = trafficStatsTag
                     )
                 } else {
                     startOkHttp1Get(
