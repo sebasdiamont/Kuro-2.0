@@ -1187,8 +1187,8 @@ fun WebBrowserScreen(
         if (targetWebView == null || webHolder.isWebViewDead(targetWebView)) {
             showMessageState(
                 s.t(
-                    "Abre la galería del manga y vuelve a pulsar Descargar ZIP.",
-                    "Open the manga gallery and tap Download ZIP again."
+                    "Abre la página con imágenes y vuelve a intentarlo.",
+                    "Open the page with images and try again."
                 )
             )
             return
@@ -1200,7 +1200,7 @@ fun WebBrowserScreen(
                 if (parsed != null && parsed.second.isNotEmpty()) {
                     val safeTitle = DeviceDownloadExporter.sanitizeFilename(
                         parsed.first,
-                        fallback = "manga_kuro"
+                        fallback = "imagenes_kuro"
                     ).removeSuffix(".zip").removeSuffix(".cbz")
                     pendingExternalDownload = ExternalWebDownloadRequest(
                         url = null,
@@ -1215,13 +1215,13 @@ fun WebBrowserScreen(
                     val endpointHost = AdGuardDnsBlocker.extractHost(blockedEndpointUrl).orEmpty()
                     val msg = if (blockedEndpointUrl.isNotBlank() && blockedEndpointUrl != sourceUrl && endpointHost.isNotBlank()) {
                         s.t(
-                            "El enlace externo ($endpointHost) es publicidad o está caído. Usa 'Seleccionar imágenes' desde el menú para bajar este manga.",
-                            "The external link ($endpointHost) is an ad/dead mirror. Use 'Select images' from the menu to download this manga."
+                            "El enlace externo ($endpointHost) es publicidad o está caído. Usa 'Seleccionar imágenes' desde el menú para bajar estas imágenes.",
+                            "The external link ($endpointHost) is an ad/dead mirror. Use 'Select images' from the menu to download these images."
                         )
                     } else {
                         s.t(
-                            "No se detectaron páginas de galería ZIP aquí. Abre la vista principal de la galería o usa 'Seleccionar imágenes'.",
-                            "No ZIP gallery pages detected here. Open the gallery overview or use 'Select images'."
+                            "No se detectaron imágenes descargables en esta página. Desplázate para cargarlas o usa 'Seleccionar imágenes'.",
+                            "No downloadable images detected on this page. Scroll to load them or use 'Select images'."
                         )
                     }
                     showMessageState(msg)
@@ -2054,8 +2054,6 @@ fun WebBrowserScreen(
                     val allowedOnce = host.isNotBlank() && host == allowOnceHostState
                     val currentGalleryUrl = activeLoadedUrlState
 
-                    // Si un enlace de descarga apunta a un espejo aparcado/publicitario (ej. zorocdn.xyz/download.php?id=...),
-                    // detenemos la redirección y construimos el ZIP directamente desde la galería actual.
                     if (BraveShieldsEngine.isAdParkedDownloadHost(host)) {
                         view?.post {
                             onIncrementBlocked()
@@ -2381,8 +2379,6 @@ fun WebBrowserScreen(
                         )
                         return false
                     }
-                    // Si el enlace target="_blank" apunta a un dominio de descarga aparcado/publicitario (ej. zorocdn.xyz/download.php),
-                    // activamos directamente la extracción en ZIP desde la galería sin abrir la página muerta.
                     val hitHostDirect = AdGuardDnsBlocker.extractHost(hitExtra).orEmpty()
                     if (BraveShieldsEngine.isAdParkedDownloadHost(hitHostDirect)) {
                         onIncrementBlocked()
@@ -4597,7 +4593,7 @@ fun WebBrowserScreen(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    s.t("Descargar galería (ZIP)", "Download gallery (ZIP)"),
+                                    s.t("Guardar imágenes en ZIP", "Save images as ZIP"),
                                     color = kuro.textPrimary,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -8007,6 +8003,11 @@ private fun BookmarkFolderPickerDialog(
     )
 }
 
+private data class GalleryZipPageEntry(
+    val url: String,
+    val fallbackUrl: String? = null
+)
+
 private data class ExternalWebDownloadRequest(
     val url: String? = null,
     val referer: String = "",
@@ -8016,7 +8017,7 @@ private data class ExternalWebDownloadRequest(
     val mimeType: String? = null,
     val contentLength: Long = -1L,
     val preCapturedFile: File? = null,
-    val galleryPageUrls: List<String> = emptyList()
+    val galleryPageUrls: List<GalleryZipPageEntry> = emptyList()
 )
 
 private val DIRECT_DOWNLOAD_DOC_EXTS = setOf(
@@ -8162,7 +8163,7 @@ private fun ExternalWebDownloadDialog(
                         finalName = zipName
                         finalMime = "application/zip"
                         packGalleryPagesToZip(
-                            urls = request.galleryPageUrls,
+                            entries = request.galleryPageUrls,
                             destZip = outZip,
                             referer = request.referer,
                             cookies = request.cookies,
@@ -8275,7 +8276,7 @@ private fun ExternalWebDownloadDialog(
                     Text(
                         text = when {
                             capturedFile != null -> s.t("Archivo listo (${formatSize(capturedFile!!.length())})", "Ready file (${formatSize(capturedFile!!.length())})")
-                            isGalleryZipPack -> s.t("Empaquetado ZIP (${request.galleryPageUrls.size} páginas)", "ZIP package (${request.galleryPageUrls.size} pages)")
+                            isGalleryZipPack -> s.t("Empaquetado ZIP (${request.galleryPageUrls.size} imágenes)", "ZIP package (${request.galleryPageUrls.size} images)")
                             else -> s.t("Descarga directa ilimitada", "Unlimited direct download")
                         },
                         style = MaterialTheme.typography.labelSmall,
@@ -8359,8 +8360,8 @@ private fun ExternalWebDownloadDialog(
                         Text(
                             text = if (isGalleryZipPack && capturedFile == null) {
                                 s.t(
-                                    "Descargando páginas $galleryPagesDone / ${request.galleryPageUrls.size}...",
-                                    "Downloading pages $galleryPagesDone / ${request.galleryPageUrls.size}..."
+                                    "Descargando imágenes $galleryPagesDone / ${request.galleryPageUrls.size}...",
+                                    "Downloading images $galleryPagesDone / ${request.galleryPageUrls.size}..."
                                 )
                             } else {
                                 buildString {
@@ -8620,28 +8621,130 @@ private suspend fun probeExternalDownloadEndpoint(
 
         if (outcome != null) return@withContext outcome
     }
-    EndpointProbeOutcome.AdParkedDeadMirror(cur)
+    EndpointProbeOutcome.NormalHtmlPage(cur)
 }
 
 private val GALLERY_ZIP_EXTRACTOR_JS = """
     (function(){
       try {
-        var titleEl = document.querySelector('h1, h2.title, .title, #info h1, #info h2');
+        var titleEl = document.querySelector('h1, h2.title, .title, #info h1, #info h2, .entry-title, .manga-title');
         var ogTitle = document.querySelector('meta[property="og:title"]');
-        var title = (titleEl && titleEl.innerText ? titleEl.innerText : (ogTitle ? ogTitle.getAttribute('content') : document.title)) || 'manga_kuro';
-        title = title.replace(/\s*[»|]\s*nhentai.*$/i, '').trim();
-        var urls = [];
+        var title = (titleEl && titleEl.innerText ? titleEl.innerText : (ogTitle ? ogTitle.getAttribute('content') : document.title)) || 'imagenes_kuro';
+        title = title.replace(/\s*[»|–-]\s*(?:nhentai|3hentai|e-hentai).*$/i, '').trim() || 'imagenes_kuro';
+
+        var items = [];
         var seen = new Set();
-        function pushUrl(u) {
-          if (!u) return;
+        function absUrl(u) {
+          if (!u) return '';
           u = u.toString().trim();
-          if (u.startsWith('//')) u = 'https:' + u;
-          if (!/^https?:\/\//i.test(u)) return;
-          if (!seen.has(u)) {
-            seen.add(u);
-            urls.push(u);
+          if (!u || u === 'about:blank') return '';
+          if (u.indexOf('data:image/') === 0) {
+            if (u.indexOf('data:image/svg') === 0) return '';
+            if (u.length < 256) return '';
+            return u;
+          }
+          if (u.indexOf('blob:') === 0) return u;
+          if (u.startsWith('//')) return 'https:' + u;
+          try {
+            var resolved = new URL(u, window.location.href).href;
+            return /^https?:\/\//i.test(resolved) ? resolved : '';
+          } catch (e) {
+            return /^https?:\/\//i.test(u) ? u : '';
           }
         }
+        function isImageFileUrl(u) {
+          return /\.(?:jpe?g|png|webp|gif|avif|bmp)(?:[?#]|$)/i.test(u || '');
+        }
+        function isJunkUrl(u) {
+          if (!u) return true;
+          var low = u.toLowerCase();
+          if (low.indexOf('data:image/svg') === 0) return true;
+          if (/(?:blank|spacer|transparent|placeholder|spinner|loading|loader|pixel|1x1)\./i.test(low)) return true;
+          if (/(?:doubleclick|googlesyndication|adservice|adsystem|exoclick|juicyads|trafficjunky|popads)/i.test(low)) return true;
+          if (/(?:favicon|gravatar|emoji|twemoji|\/avatars?\/|\/icons?\/)/i.test(low)) return true;
+          return false;
+        }
+        function pushEntry(primary, fallback) {
+          var u = absUrl(primary);
+          if (!u || isJunkUrl(u)) return;
+          var f = absUrl(fallback);
+          if (f === u || isJunkUrl(f)) f = '';
+          if (!seen.has(u)) {
+            seen.add(u);
+            items.push(f ? { u: u, f: f } : { u: u });
+          }
+        }
+        function pickBestSrcset(ss) {
+          if (!ss) return '';
+          var parts = ss.split(',');
+          var bestUrl = '';
+          var bestScore = -1;
+          for (var i = 0; i < parts.length; i++) {
+            var seg = parts[i].trim().split(/\s+/);
+            if (!seg[0]) continue;
+            var score = 1;
+            if (seg[1]) {
+              var m = seg[1].match(/^(\d+(?:\.\d+)?)(w|x)$/i);
+              if (m) score = parseFloat(m[1]) * (m[2].toLowerCase() === 'x' ? 1000 : 1);
+            }
+            if (score >= bestScore) {
+              bestScore = score;
+              bestUrl = seg[0];
+            }
+          }
+          return bestUrl;
+        }
+        function imgBestCandidate(im) {
+          if (!im) return { best: '', raw: '' };
+          var link = im.closest ? im.closest('a[href]') : null;
+          var href = link ? link.getAttribute('href') : '';
+          var pic = im.parentElement && im.parentElement.tagName === 'PICTURE' ? im.parentElement : null;
+          var picSrc = '';
+          if (pic) {
+            var sources = pic.querySelectorAll('source');
+            for (var sIdx = 0; sIdx < sources.length; sIdx++) {
+              var candSs = pickBestSrcset(sources[sIdx].getAttribute('data-srcset') || sources[sIdx].getAttribute('srcset') || '');
+              if (candSs) { picSrc = candSs; break; }
+            }
+          }
+          var attrs = [
+            'data-full', 'data-full-url', 'data-highres', 'data-hi-res',
+            'data-original', 'data-original-src', 'data-orig-file', 'data-raw-src',
+            'data-lazy-src', 'data-lazy-url', 'data-src', 'data-lazy',
+            'data-actualsrc', 'data-image-src', 'data-img-src', 'data-url'
+          ];
+          var attrUrl = '';
+          for (var a = 0; a < attrs.length; a++) {
+            var val = im.getAttribute(attrs[a]);
+            if (val && !isJunkUrl(absUrl(val))) { attrUrl = val; break; }
+          }
+          var ssUrl = pickBestSrcset(im.getAttribute('data-srcset') || im.getAttribute('data-lazy-srcset') || im.getAttribute('srcset') || '');
+          var curUrl = im.currentSrc || im.getAttribute('src') || '';
+          var directHref = (href && isImageFileUrl(href) && !isJunkUrl(absUrl(href))) ? href : '';
+          var best = directHref || attrUrl || picSrc || ssUrl || curUrl;
+          if (best && best.indexOf('blob:') === 0 && im.complete && im.naturalWidth > 0) {
+            try {
+              var cv = document.createElement('canvas');
+              cv.width = im.naturalWidth;
+              cv.height = im.naturalHeight;
+              cv.getContext('2d').drawImage(im, 0, 0);
+              best = cv.toDataURL('image/jpeg', 0.92);
+            } catch (eBlob) {}
+          }
+          var rawFallback = (curUrl && curUrl.indexOf('blob:') !== 0) ? curUrl : '';
+          return { best: best, raw: rawFallback };
+        }
+        function upgradeThumbUrl(u) {
+          if (!u) return u;
+          return u
+            .replace(/^(https?:\/\/)t(\d*)\.nhentai\.net\//i, '$1i$2.nhentai.net/')
+            .replace(/^(https?:\/\/)t(\d*)\.nhentai\.xxx\//i, '$1i$2.nhentai.xxx/')
+            .replace(/^(https?:\/\/)t\.3hentai\.net\//i, '$1cdn.3hentai.net/')
+            .replace(/^(https?:\/\/)t(\d*)\.hentaifox\.com\//i, '$1i$2.hentaifox.com/')
+            .replace(/^(https?:\/\/)t(\d*)\.imhentai\.xxx\//i, '$1m$2.imhentai.xxx/')
+            .replace(/(\/\d+)t(\.(?:jpe?g|png|webp|gif|avif))(\?.*)?$/i, '$1$2');
+        }
+
         // 1) nhentai.xxx / clones con window.g_th + cover
         if (window.g_th && window.g_th.fl) {
           var coverEl = document.querySelector('.cover img, #cover img, img[src*="cover."], img[data-src*="cover."]');
@@ -8655,12 +8758,13 @@ private val GALLERY_ZIP_EXTRACTOR_JS = """
               var k = keys[i];
               var info = (window.g_th.fl[k] || '').toString().split(',')[0];
               var ext = extMap[info] || 'jpg';
-              pushUrl(base + k + '.' + ext);
+              pushEntry(base + k + '.' + ext, '');
             }
           }
         }
+
         // 2) nhentai.net oficial con window._gallery
-        if (urls.length === 0 && window._gallery && window._gallery.media_id && window._gallery.images && Array.isArray(window._gallery.images.pages)) {
+        if (items.length === 0 && window._gallery && window._gallery.media_id && window._gallery.images && Array.isArray(window._gallery.images.pages)) {
           var coverNode = document.querySelector('#cover img, .cover img, img[src*="/galleries/"], img[data-src*="/galleries/"]');
           var cUrl = coverNode ? (coverNode.getAttribute('data-src') || coverNode.getAttribute('src') || '') : '';
           if (cUrl && cUrl.startsWith('//')) cUrl = 'https:' + cUrl;
@@ -8670,63 +8774,177 @@ private val GALLERY_ZIP_EXTRACTOR_JS = """
           var pages = window._gallery.images.pages;
           for (var p = 0; p < pages.length; p++) {
             var ext2 = extMap2[(pages[p] && pages[p].t) || 'j'] || 'jpg';
-            pushUrl(imgHost + '/galleries/' + window._gallery.media_id + '/' + (p + 1) + '.' + ext2);
+            pushEntry(imgHost + '/galleries/' + window._gallery.media_id + '/' + (p + 1) + '.' + ext2, '');
           }
         }
-        // 3) nhentai.net / 3hentai.net / miniaturas de galería -> alta resolución
-        if (urls.length === 0) {
-          var thumbs = document.querySelectorAll('.thumb-container img, .gallerythumb img, #thumbnail-container img, a.gallerythumb img, .gallery_thumbs img, #image-container img');
+
+        // 3) Rejillas de miniaturas de galerías (cualquier web de galerías) -> alta resolución con respaldo
+        if (items.length === 0) {
+          var thumbs = document.querySelectorAll('.thumb-container img, .gallerythumb img, #thumbnail-container img, a.gallerythumb img, .gallery_thumbs img, #image-container img, .gdtm img, .gdtl img, .gdtl a, .gallery_thumb img, .thumbs_box img');
           for (var j = 0; j < thumbs.length; j++) {
-            var raw = thumbs[j].getAttribute('data-src') || thumbs[j].getAttribute('src') || '';
-            if (!raw || raw.startsWith('data:')) continue;
-            if (raw.startsWith('//')) raw = 'https:' + raw;
-            var full = raw
-              .replace(/^(https?:\/\/)t(\d*)\.nhentai\.net\//i, '$1i$2.nhentai.net/')
-              .replace(/^(https?:\/\/)t(\d*)\.nhentai\.xxx\//i, '$1i$2.nhentai.xxx/')
-              .replace(/^(https?:\/\/)t\.3hentai\.net\//i, '$1cdn.3hentai.net/')
-              .replace(/(\/\d+)t(\.(?:jpe?g|png|webp|gif|avif))(\?.*)?$/i, '$1$2');
-            pushUrl(full);
+            var node = thumbs[j];
+            if (node.tagName === 'A') {
+              var aHref = node.getAttribute('href') || '';
+              if (isImageFileUrl(aHref)) pushEntry(aHref, '');
+              continue;
+            }
+            var cand = imgBestCandidate(node);
+            var rawBest = absUrl(cand.best);
+            if (!rawBest || rawBest.indexOf('blob:') === 0) continue;
+            var upgraded = upgradeThumbUrl(rawBest);
+            pushEntry(upgraded, rawBest !== upgraded ? rawBest : cand.raw);
           }
         }
-        return JSON.stringify({ title: title, urls: urls });
+
+        // 4) Extractor universal para cualquier página web (lectores de manga, webtoons, blogs, galerías, artículos)
+        if (items.length < 2) {
+          function collectQualifiedImgs(nodeList) {
+            for (var kIdx = 0; kIdx < nodeList.length; kIdx++) {
+              var im = nodeList[kIdx];
+              var clsId = ((im.className || '') + ' ' + (im.id || '')).toLowerCase();
+              if (/(?:avatar|gravatar|emoji|favicon|logo|icon|badge|spinner|loader)/.test(clsId)) continue;
+              try {
+                var st = window.getComputedStyle(im);
+                if (st && (st.display === 'none' || st.visibility === 'hidden')) continue;
+              } catch (eSt) {}
+              var r = im.getBoundingClientRect ? im.getBoundingClientRect() : { width: 0, height: 0 };
+              var nw = im.naturalWidth || 0;
+              var nh = im.naturalHeight || 0;
+              var hasLazy = !!(im.getAttribute('data-full') || im.getAttribute('data-original') || im.getAttribute('data-src') || im.getAttribute('data-lazy-src') || im.getAttribute('data-srcset'));
+              if (im.complete && nw > 0) {
+                if (Math.max(nw, nh) < 140 || Math.min(nw, nh) < 60) continue;
+              } else if (!hasLazy && Math.max(r.width, r.height) < 120) {
+                continue;
+              }
+              var info = imgBestCandidate(im);
+              var uBest = absUrl(info.best);
+              if (!uBest || uBest.indexOf('blob:') === 0) continue;
+              var uUpgraded = upgradeThumbUrl(uBest);
+              pushEntry(uUpgraded, uUpgraded !== uBest ? uBest : info.raw);
+            }
+          }
+
+          var containers = document.querySelectorAll('#readerarea, .reading-content, .chapter-content, .manga-reader, .container-chapter-reader, .reader-area, .reader, .viewer, article, main, [role="main"]');
+          for (var cIdx = 0; cIdx < containers.length; cIdx++) {
+            var found = containers[cIdx].querySelectorAll('img');
+            if (found.length >= 2) collectQualifiedImgs(found);
+          }
+          if (items.length < 2) {
+            collectQualifiedImgs(document.querySelectorAll('img'));
+          }
+
+          // Enlaces directos a imágenes o fondos CSS si aún no hay suficientes <img>
+          if (items.length === 0) {
+            var anchors = document.querySelectorAll('a[href]');
+            for (var ai = 0; ai < anchors.length; ai++) {
+              var h = anchors[ai].getAttribute('href') || '';
+              if (isImageFileUrl(h)) pushEntry(h, '');
+            }
+          }
+          if (items.length === 0) {
+            var bgNodes = document.querySelectorAll('div, figure, a, span');
+            for (var bi = 0; bi < bgNodes.length && items.length < 200; bi++) {
+              var el = bgNodes[bi];
+              var br = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+              if (Math.max(br.width, br.height) < 100) continue;
+              try {
+                var bg = window.getComputedStyle(el).backgroundImage || '';
+                var bm = bg.match(/url\(["']?([^"')]+)["']?\)/i);
+                if (bm && bm[1]) pushEntry(bm[1], '');
+              } catch (eBg) {}
+            }
+          }
+        }
+
+        return JSON.stringify({ title: title, items: items });
       } catch(e) {
-        return JSON.stringify({ title: '', urls: [] });
+        return JSON.stringify({ title: '', items: [] });
       }
     })();
 """.trimIndent()
 
-private fun parseGalleryZipMetadata(rawEval: String?, sourceUrl: String): Pair<String, List<String>>? {
+private fun parseGalleryZipMetadata(rawEval: String?, sourceUrl: String): Pair<String, List<GalleryZipPageEntry>>? {
     if (rawEval.isNullOrBlank() || rawEval == "null") return null
     return runCatching {
         val clean = unwrapScannedJsonPayload(rawEval)
         val obj = JSONObject(clean)
         val title = obj.optString("title", "").ifBlank {
-            Uri.parse(sourceUrl).lastPathSegment?.takeIf { it.isNotBlank() } ?: "manga_kuro"
+            Uri.parse(sourceUrl).lastPathSegment?.takeIf { it.isNotBlank() } ?: "imagenes_kuro"
         }
-        val arr = obj.optJSONArray("urls") ?: return null
-        val list = ArrayList<String>(arr.length())
-        for (i in 0 until arr.length()) {
-            val u = arr.optString(i).trim()
-            if (u.startsWith("http", ignoreCase = true)) list.add(u)
+        val list = ArrayList<GalleryZipPageEntry>()
+        val itemsArr = obj.optJSONArray("items")
+        if (itemsArr != null) {
+            for (i in 0 until itemsArr.length()) {
+                val entry = itemsArr.optJSONObject(i) ?: continue
+                val u = entry.optString("u").trim()
+                val f = entry.optString("f").trim().takeIf { it.isNotBlank() && it != u }
+                if (u.startsWith("http", ignoreCase = true) || u.startsWith("data:image/", ignoreCase = true)) {
+                    list.add(GalleryZipPageEntry(url = u, fallbackUrl = f))
+                }
+            }
+        }
+        if (list.isEmpty()) {
+            val urlsArr = obj.optJSONArray("urls")
+            if (urlsArr != null) {
+                for (i in 0 until urlsArr.length()) {
+                    val u = urlsArr.optString(i).trim()
+                    if (u.startsWith("http", ignoreCase = true) || u.startsWith("data:image/", ignoreCase = true)) {
+                        list.add(GalleryZipPageEntry(url = u))
+                    }
+                }
+            }
         }
         if (list.isEmpty()) null else title to list
     }.getOrNull()
 }
 
+private fun detectImageExtFromBytesOrMime(bytes: ByteArray, contentType: String?, sourceUrl: String): String? {
+    val mime = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    if (mime.contains("text/html") || mime.contains("xhtml") || mime.contains("application/json")) return null
+    if (bytes.size >= 12) {
+        if (bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) return "png"
+        if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) return "jpg"
+        if (bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x38.toByte()) return "gif"
+        if (bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+        ) return "webp"
+        if (bytes[4] == 0x66.toByte() && bytes[5] == 0x74.toByte() && bytes[6] == 0x79.toByte() && bytes[7] == 0x70.toByte() &&
+            bytes[8] == 0x61.toByte() && bytes[9] == 0x76.toByte() && bytes[10] == 0x69.toByte()
+        ) return "avif"
+        if (bytes[0] == 0x42.toByte() && bytes[1] == 0x4D.toByte()) return "bmp"
+    }
+    return when {
+        mime.contains("png") -> "png"
+        mime.contains("webp") -> "webp"
+        mime.contains("gif") -> "gif"
+        mime.contains("avif") -> "avif"
+        mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+        mime.startsWith("image/") -> {
+            sourceUrl.substringBefore('?').substringAfterLast('.', "jpg")
+                .lowercase(Locale.ROOT).takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif", "avif", "bmp") } ?: "jpg"
+        }
+        else -> null
+    }
+}
+
 private suspend fun packGalleryPagesToZip(
-    urls: List<String>,
+    entries: List<GalleryZipPageEntry>,
     destZip: File,
     referer: String,
     cookies: String,
     userAgent: String,
     onProgress: suspend (done: Int, total: Int) -> Unit
 ) = withContext(Dispatchers.IO) {
-    if (urls.isEmpty()) throw IllegalStateException("No se encontraron páginas para empaquetar.")
-    val total = urls.size
+    if (entries.isEmpty()) throw IllegalStateException("No se encontraron imágenes para empaquetar.")
+    val total = entries.size
     val tempDir = File(destZip.parentFile, "pack_${System.currentTimeMillis()}").apply { mkdirs() }
     val ua = userAgent.ifBlank {
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
     }
+    val refererOrigin = runCatching {
+        val u = java.net.URI(referer)
+        if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else ""
+    }.getOrDefault("")
     val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -8737,50 +8955,76 @@ private suspend fun packGalleryPagesToZip(
     val doneCount = AtomicInteger(0)
     try {
         val downloadedFiles = coroutineScope {
-            urls.mapIndexed { idx, pageUrl ->
+            entries.mapIndexed { idx, entry ->
                 async {
                     sem.withPermit {
-                        val ext = pageUrl.substringBefore('?').substringAfterLast('.', "jpg")
-                            .lowercase(Locale.ROOT).takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif", "avif") }
-                            ?: "jpg"
-                        val outFile = File(tempDir, String.format(Locale.ROOT, "%04d.%s", idx + 1, ext))
-                        val reqBuilder = Request.Builder()
-                            .url(pageUrl)
-                            .header("User-Agent", ua)
-                            .get()
-                        if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
-                        val pageCookies = runCatching { CookieManager.getInstance().getCookie(pageUrl).orEmpty() }.getOrDefault("")
-                        val combinedCookies = listOf(cookies, pageCookies).filter { it.isNotBlank() }.joinToString("; ")
-                        if (combinedCookies.isNotBlank()) reqBuilder.header("Cookie", combinedCookies)
-
-                        var saved = false
-                        for (attempt in 0..1) {
-                            val ok = runCatching {
-                                client.newCall(reqBuilder.build()).execute().use { resp ->
-                                    if (!resp.isSuccessful) return@use false
-                                    val body = resp.body ?: return@use false
-                                    body.byteStream().use { inp ->
-                                        FileOutputStream(outFile).buffered(64 * 1024).use { out ->
-                                            inp.copyTo(out)
+                        var savedFile: File? = null
+                        val candidates = listOfNotNull(entry.url, entry.fallbackUrl).distinct()
+                        for (pageUrl in candidates) {
+                            if (pageUrl.startsWith("data:image/", ignoreCase = true)) {
+                                val header = pageUrl.substringBefore(",")
+                                val payload = pageUrl.substringAfter(",", "")
+                                if (payload.isNotBlank() && header.contains(";base64", ignoreCase = true)) {
+                                    val decoded = runCatching {
+                                        android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+                                    }.getOrNull()
+                                    if (decoded != null && decoded.size > 128) {
+                                        val mime = header.removePrefix("data:").substringBefore(';')
+                                        val ext = detectImageExtFromBytesOrMime(decoded, mime, pageUrl) ?: "jpg"
+                                        val outFile = File(tempDir, String.format(Locale.ROOT, "%04d.%s", idx + 1, ext))
+                                        runCatching { outFile.writeBytes(decoded) }
+                                        if (outFile.exists() && outFile.length() > 128L) {
+                                            savedFile = outFile
+                                            break
                                         }
                                     }
-                                    outFile.length() > 256L
                                 }
-                            }.getOrDefault(false)
-                            if (ok) {
-                                saved = true
-                                break
+                                continue
                             }
+
+                            val pageCookies = runCatching { CookieManager.getInstance().getCookie(pageUrl).orEmpty() }.getOrDefault("")
+                            val combinedCookies = listOf(cookies, pageCookies).filter { it.isNotBlank() }.joinToString("; ")
+                            val reqBuilder = Request.Builder()
+                                .url(pageUrl)
+                                .header("User-Agent", ua)
+                                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                                .get()
+                            if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
+                            if (refererOrigin.isNotBlank()) reqBuilder.header("Origin", refererOrigin)
+                            if (combinedCookies.isNotBlank()) reqBuilder.header("Cookie", combinedCookies)
+
+                            for (attempt in 0..1) {
+                                val resultFile = runCatching {
+                                    client.newCall(reqBuilder.build()).execute().use { resp ->
+                                        if (!resp.isSuccessful) return@use null
+                                        val bytes = resp.body?.bytes() ?: return@use null
+                                        if (bytes.size <= 256) return@use null
+                                        val ext = detectImageExtFromBytesOrMime(
+                                            bytes = bytes,
+                                            contentType = resp.header("Content-Type"),
+                                            sourceUrl = pageUrl
+                                        ) ?: return@use null
+                                        val outFile = File(tempDir, String.format(Locale.ROOT, "%04d.%s", idx + 1, ext))
+                                        outFile.writeBytes(bytes)
+                                        outFile
+                                    }
+                                }.getOrNull()
+                                if (resultFile != null && resultFile.length() > 256L) {
+                                    savedFile = resultFile
+                                    break
+                                }
+                            }
+                            if (savedFile != null) break
                         }
                         val cur = doneCount.incrementAndGet()
                         withContext(Dispatchers.Main) { onProgress(cur, total) }
-                        if (saved) outFile else null
+                        savedFile
                     }
                 }
             }.awaitAll().filterNotNull()
         }
         if (downloadedFiles.isEmpty()) {
-            throw IllegalStateException("No se pudieron descargar las imágenes del manga.")
+            throw IllegalStateException("No se pudieron descargar las imágenes de esta página.")
         }
         ZipOutputStream(BufferedOutputStream(FileOutputStream(destZip), 64 * 1024)).use { zos ->
             val buf = ByteArray(64 * 1024)
