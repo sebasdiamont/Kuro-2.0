@@ -797,6 +797,8 @@ fun KuroLibraryApp(
                                             onVideosCaptured = { pageUrl, pageTitle, detectedVideos ->
                                                 viewModel.openWebVideoDownloader(pageUrl, pageTitle, detectedVideos)
                                             },
+                                            onDownloadSelectedWebVideos = viewModel::startBatchWebVideoDownload,
+                                            onCancelSelectedWebVideos = viewModel::cancelBatchWebVideoDownload,
                                             onImportDownloadedFile = viewModel::importExternalDownloadedFile,
                                             onStartBackgroundWebDownload = viewModel::startExternalWebDownloadInBackground,
                                             autoPilotState = mangaAutoPilotState,

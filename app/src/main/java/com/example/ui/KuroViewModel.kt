@@ -460,6 +460,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var videoDownloadPaused = false
     private var currentVideoStageFile: File? = null
+    private var batchVideoDownloadJob: Job? = null
+    @Volatile
+    private var batchVideoDownloadCancelled = false
+    private var currentBatchVideoStageFile: File? = null
 
     private val _externalWebDownloadState = MutableStateFlow(ExternalWebBackgroundDownloadState())
     val externalWebDownloadState: StateFlow<ExternalWebBackgroundDownloadState> = _externalWebDownloadState.asStateFlow()
@@ -8531,6 +8535,303 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 downloadStatusText = "",
                 downloadError = "Descarga cancelada."
             )
+        }
+    }
+
+    fun cancelBatchWebVideoDownload() {
+        batchVideoDownloadCancelled = true
+        batchVideoDownloadJob?.cancel()
+        batchVideoDownloadJob = null
+        currentBatchVideoStageFile?.let { f ->
+            HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(f)
+            runCatching { f.delete() }
+        }
+        currentBatchVideoStageFile = null
+        VideoDownloadForegroundService.stop(getApplication())
+    }
+
+    fun startBatchWebVideoDownload(
+        items: List<DetectedWebVideoItem>,
+        destination: ExternalDownloadDestination,
+        onProgress: (index: Int, total: Int, title: String, status: String, doneBytes: Long, totalBytes: Long, speedBps: Long) -> Unit,
+        onFinished: (savedCount: Int, errorMsg: String?) -> Unit
+    ) {
+        if (items.isEmpty()) {
+            onFinished(0, "No hay vídeos seleccionados.")
+            return
+        }
+        batchVideoDownloadCancelled = false
+        batchVideoDownloadJob?.cancel()
+        val app = getApplication<Application>()
+        val totalCount = items.size
+
+        VideoDownloadForegroundService.onCancelRequested = {
+            if (_videoDownloaderState.value.isDownloading) cancelVideoDownloaderJob()
+            if (_externalWebDownloadState.value.isDownloading) cancelExternalWebBackgroundDownload()
+            if (batchVideoDownloadJob?.isActive == true) cancelBatchWebVideoDownload()
+        }
+
+        batchVideoDownloadJob = viewModelScope.launch {
+            val stageDir = File(app.filesDir, "kuro_videos/staging").apply { mkdirs() }
+            var savedCount = 0
+            var lastError: String? = null
+            var lastSavedTitle = ""
+
+            try {
+                for ((idx, video) in items.withIndex()) {
+                    if (batchVideoDownloadCancelled) break
+                    val option = video.options.firstOrNull() ?: continue
+                    val displayIndex = idx + 1
+                    val rawTitle = video.title.trim().ifBlank { "Vídeo $displayIndex" }
+                    val safeTitle = rawTitle
+                        .replace(Regex("""[\\/:*?"<>|]+"""), " ")
+                        .replace(Regex("""\s+"""), " ")
+                        .trim()
+                        .take(90)
+                        .ifBlank { "video_$displayIndex" }
+                    val ext = option.ext.trim().lowercase(Locale.ROOT)
+                        .takeIf { it in setOf("mp4", "mkv", "webm", "mov", "avi", "m4v") } ?: "mp4"
+                    val stamp = System.currentTimeMillis()
+                    val stageFile = File(stageDir, "vsel_${stamp}_$displayIndex.$ext")
+                    currentBatchVideoStageFile = stageFile
+
+                    val initStatus = if (TelegramWebVideoEngine.isTelegramSchemeUrl(option.downloadUrl)) {
+                        "Preparando descarga desde Telegram…"
+                    } else if (option.isHls) {
+                        "Conectando segmentos HLS…"
+                    } else {
+                        "Conectando descarga rápida…"
+                    }
+                    withContext(Dispatchers.Main) {
+                        onProgress(displayIndex, totalCount, safeTitle, initStatus, 0L, option.fileSizeBytes, 0L)
+                    }
+                    VideoDownloadForegroundService.startOrUpdate(
+                        context = app,
+                        title = if (totalCount > 1) "($displayIndex/$totalCount) $safeTitle" else safeTitle,
+                        status = initStatus,
+                        downloadedBytes = 0L,
+                        totalBytes = option.fileSizeBytes,
+                        speedBps = 0L,
+                        connections = if (option.isHls) 4 else 1
+                    )
+
+                    var lastUiEmitMs = 0L
+                    var lastNotifMs = System.currentTimeMillis()
+                    val dlAttempt = runCatching {
+                        withContext(Dispatchers.IO) {
+                            when {
+                                TelegramWebVideoEngine.isTelegramSchemeUrl(option.downloadUrl) -> {
+                                    TelegramWebVideoEngine.downloadFromLiveWebView(
+                                        context = app,
+                                        kuroTgUrl = option.downloadUrl,
+                                        destFile = stageFile,
+                                        isCancelled = { batchVideoDownloadCancelled },
+                                        onProgress = { tp ->
+                                            val now = System.currentTimeMillis()
+                                            val isTerminal = tp.totalBytes > 0L && tp.downloadedBytes >= tp.totalBytes
+                                            val status = tp.statusText.ifBlank { "Descargando desde Telegram Web…" }
+                                            if (isTerminal || now - lastUiEmitMs >= 140L) {
+                                                lastUiEmitMs = now
+                                                viewModelScope.launch(Dispatchers.Main) {
+                                                    onProgress(
+                                                        displayIndex,
+                                                        totalCount,
+                                                        safeTitle,
+                                                        status,
+                                                        tp.downloadedBytes,
+                                                        tp.totalBytes,
+                                                        tp.speedBytesPerSec
+                                                    )
+                                                }
+                                            }
+                                            if (now - lastNotifMs >= 450L) {
+                                                lastNotifMs = now
+                                                VideoDownloadForegroundService.startOrUpdate(
+                                                    context = app,
+                                                    title = if (totalCount > 1) "($displayIndex/$totalCount) $safeTitle" else safeTitle,
+                                                    status = status,
+                                                    downloadedBytes = tp.downloadedBytes,
+                                                    totalBytes = tp.totalBytes,
+                                                    speedBps = tp.speedBytesPerSec,
+                                                    connections = 1
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                                option.isHls -> {
+                                    HighSpeedDownloadEngine.downloadHlsToFileFast(
+                                        m3u8Url = option.downloadUrl,
+                                        destFile = stageFile,
+                                        initialCookies = option.cookies,
+                                        userAgent = option.userAgent,
+                                        referer = option.referer.ifBlank { video.sourcePageUrl },
+                                        extraHeaders = option.headers,
+                                        isCancelled = { batchVideoDownloadCancelled },
+                                        isPaused = { false },
+                                        allowResumeFromPart = true,
+                                        validateMediaPayload = true,
+                                        onProgress = { snap ->
+                                            val now = System.currentTimeMillis()
+                                            val isTerminal = snap.totalBytes > 0L && snap.downloadedBytes >= snap.totalBytes
+                                            val status = "Descargando vídeo HLS…"
+                                            if (isTerminal || now - lastUiEmitMs >= 140L) {
+                                                lastUiEmitMs = now
+                                                viewModelScope.launch(Dispatchers.Main) {
+                                                    onProgress(
+                                                        displayIndex,
+                                                        totalCount,
+                                                        safeTitle,
+                                                        status,
+                                                        snap.downloadedBytes,
+                                                        snap.totalBytes,
+                                                        snap.speedBytesPerSec
+                                                    )
+                                                }
+                                            }
+                                            if (now - lastNotifMs >= 450L) {
+                                                lastNotifMs = now
+                                                VideoDownloadForegroundService.startOrUpdate(
+                                                    context = app,
+                                                    title = if (totalCount > 1) "($displayIndex/$totalCount) $safeTitle" else safeTitle,
+                                                    status = status,
+                                                    downloadedBytes = snap.downloadedBytes,
+                                                    totalBytes = snap.totalBytes,
+                                                    speedBps = snap.speedBytesPerSec,
+                                                    connections = snap.activeConnections
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                                else -> {
+                                    HighSpeedDownloadEngine.downloadToFileFast(
+                                        urlStr = option.downloadUrl,
+                                        destFile = stageFile,
+                                        initialCookies = option.cookies,
+                                        userAgent = option.userAgent,
+                                        referer = option.referer.ifBlank { video.sourcePageUrl },
+                                        extraHeaders = option.headers,
+                                        maxParallelSegments = HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS,
+                                        isCancelled = { batchVideoDownloadCancelled },
+                                        isPaused = { false },
+                                        allowResumeFromPart = true,
+                                        validateMediaPayload = true,
+                                        onProgress = { snap ->
+                                            val now = System.currentTimeMillis()
+                                            val isTerminal = snap.totalBytes > 0L && snap.downloadedBytes >= snap.totalBytes
+                                            val status = "Descargando vídeo…"
+                                            if (isTerminal || now - lastUiEmitMs >= 140L) {
+                                                lastUiEmitMs = now
+                                                viewModelScope.launch(Dispatchers.Main) {
+                                                    onProgress(
+                                                        displayIndex,
+                                                        totalCount,
+                                                        safeTitle,
+                                                        status,
+                                                        snap.downloadedBytes,
+                                                        snap.totalBytes,
+                                                        snap.speedBytesPerSec
+                                                    )
+                                                }
+                                            }
+                                            if (now - lastNotifMs >= 450L) {
+                                                lastNotifMs = now
+                                                VideoDownloadForegroundService.startOrUpdate(
+                                                    context = app,
+                                                    title = if (totalCount > 1) "($displayIndex/$totalCount) $safeTitle" else safeTitle,
+                                                    status = status,
+                                                    downloadedBytes = snap.downloadedBytes,
+                                                    totalBytes = snap.totalBytes,
+                                                    speedBps = snap.speedBytesPerSec,
+                                                    connections = snap.activeConnections
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    dlAttempt.onSuccess { dlRes ->
+                        val resolvedExt = dlRes.filename.substringAfterLast('.', ext).ifBlank { ext }
+                        val finalDisplayName = if (safeTitle.contains('.') && safeTitle.substringAfterLast('.').length in 2..5) {
+                            safeTitle
+                        } else {
+                            "$safeTitle.$resolvedExt"
+                        }
+                        val exportMime = dlRes.mimeType ?: option.mimeType
+                        withContext(Dispatchers.Main) {
+                            onProgress(
+                                displayIndex,
+                                totalCount,
+                                safeTitle,
+                                "Guardando archivo de vídeo…",
+                                dlRes.byteCount,
+                                dlRes.byteCount,
+                                0L
+                            )
+                        }
+                        withContext(Dispatchers.IO) {
+                            if (destination != ExternalDownloadDestination.APP_ONLY) {
+                                DeviceDownloadExporter.saveFileToDeviceDownloads(
+                                    context = app,
+                                    sourceFile = dlRes.file,
+                                    desiredFilename = finalDisplayName,
+                                    mimeType = exportMime
+                                )
+                            }
+                            if (destination != ExternalDownloadDestination.DEVICE_ONLY) {
+                                videoLibraryManager.importVideoFile(
+                                    sourceFile = dlRes.file,
+                                    displayFilename = finalDisplayName,
+                                    folderId = null,
+                                    moveIfPossible = true
+                                ).getOrThrow()
+                            } else {
+                                runCatching { dlRes.file.delete() }
+                            }
+                        }
+                        savedCount++
+                        lastSavedTitle = safeTitle
+                    }.onFailure { err ->
+                        HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
+                        runCatching { stageFile.delete() }
+                        if (err is CancellationException || batchVideoDownloadCancelled) {
+                            throw CancellationException("Descarga cancelada")
+                        }
+                        lastError = err.message?.takeIf { it.isNotBlank() } ?: "Error al descargar \"$safeTitle\""
+                    }
+                    HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
+                    currentBatchVideoStageFile = null
+                }
+            } catch (_: CancellationException) {
+                lastError = "Descarga cancelada."
+            } finally {
+                currentBatchVideoStageFile = null
+                VideoDownloadForegroundService.stop(app)
+            }
+
+            if (savedCount > 0) {
+                refreshStorageStats()
+            }
+            withContext(Dispatchers.Main) {
+                if (savedCount > 0) {
+                    val destLabel = when (destination) {
+                        ExternalDownloadDestination.APP_ONLY -> "en Kuro"
+                        ExternalDownloadDestination.DEVICE_ONLY -> "en Descargas/Kuro"
+                        ExternalDownloadDestination.APP_AND_DEVICE -> "en Kuro y Descargas/Kuro"
+                    }
+                    val summary = if (savedCount == 1) {
+                        "Vídeo guardado $destLabel: \"$lastSavedTitle\""
+                    } else {
+                        "$savedCount vídeos guardados $destLabel"
+                    }
+                    showSnackbar(summary)
+                }
+                onFinished(savedCount, if (batchVideoDownloadCancelled) "Descarga cancelada." else lastError)
+            }
         }
     }
 

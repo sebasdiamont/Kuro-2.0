@@ -197,12 +197,15 @@ import com.example.data.web.DocumentWebTranslatorEngine
 import com.example.data.web.ExternalDownloadDestination
 import com.example.data.web.InPageWebTranslator
 import com.example.data.web.InteractiveImageSelectionState
+import com.example.data.web.InteractiveSelectedVideoItem
 import com.example.data.web.InteractiveSelectionChapter
+import com.example.data.web.InteractiveVideoSelectionState
 import com.example.data.web.KuroWebTranslatorBridge
 import com.example.data.web.SniffedVideoStream
 import com.example.data.web.TelegramWebVideoEngine
 import com.example.data.web.WebBlobChunkAssembler
 import com.example.data.web.WebInteractiveImageSelector
+import com.example.data.web.WebInteractiveVideoSelector
 import com.example.data.web.WebNovelExtractor
 import com.example.data.web.WebPageVideoScanner
 import com.example.data.web.WebSeriesCrawler
@@ -292,6 +295,10 @@ class PersistentKuroWebHolder(
     var onInteractiveDeselectAll: (() -> Unit)? = null
     var onInteractiveDetectedCount: ((Int) -> Unit)? = null
     var onInteractiveAssetsPrepared: ((String) -> Unit)? = null
+    var onInteractiveToggleVideo: ((String) -> Unit)? = null
+    var onInteractiveSelectAllVideos: ((String) -> Unit)? = null
+    var onInteractiveDeselectAllVideos: (() -> Unit)? = null
+    var onInteractiveVideoDetectedCount: ((Int) -> Unit)? = null
     var onLongPressLink: ((url: String, type: Int) -> Unit)? = null
     var onLongPressLinkDetails: ((url: String, text: String, imgUrl: String, type: Int) -> Unit)? = null
 
@@ -306,6 +313,7 @@ class PersistentKuroWebHolder(
             wv.removeJavascriptInterface("__kuroBrowserDl")
             wv.removeJavascriptInterface("__kuroManualBlobBridge")
             wv.removeJavascriptInterface(WebInteractiveImageSelector.JS_BRIDGE_NAME)
+            wv.removeJavascriptInterface(WebInteractiveVideoSelector.JS_BRIDGE_NAME)
             wv.removeJavascriptInterface(TelegramWebVideoEngine.JS_BRIDGE_NAME)
         }
         runCatching { wv.webViewClient = WebViewClient() }
@@ -730,6 +738,28 @@ class PersistentKuroWebHolder(
             TelegramWebVideoEngine.createJavascriptBridge(),
             TelegramWebVideoEngine.JS_BRIDGE_NAME
         )
+        val videoSelectBridge = object {
+            @JavascriptInterface
+            fun onToggleVideo(rawJson: String) {
+                wv.post { onInteractiveToggleVideo?.invoke(rawJson) }
+            }
+
+            @JavascriptInterface
+            fun onSelectAllVideos(rawJson: String) {
+                wv.post { onInteractiveSelectAllVideos?.invoke(rawJson) }
+            }
+
+            @JavascriptInterface
+            fun onDeselectAllVideos() {
+                wv.post { onInteractiveDeselectAllVideos?.invoke() }
+            }
+
+            @JavascriptInterface
+            fun onDetectedVideoCountChanged(count: Int) {
+                wv.post { onInteractiveVideoDetectedCount?.invoke(count) }
+            }
+        }
+        wv.addJavascriptInterface(videoSelectBridge, WebInteractiveVideoSelector.JS_BRIDGE_NAME)
         var lastTouchX = 0f
         var lastTouchY = 0f
         wv.setOnTouchListener { _, event ->
@@ -856,6 +886,13 @@ fun WebBrowserScreen(
     onOpenAutoMangaPipeline: (String) -> Unit = {},
     onOpenAutoNovelPipeline: (String) -> Unit = {},
     onVideosCaptured: (pageUrl: String, pageTitle: String, videos: List<DetectedWebVideoItem>) -> Unit = { _, _, _ -> },
+    onDownloadSelectedWebVideos: (
+        items: List<DetectedWebVideoItem>,
+        destination: ExternalDownloadDestination,
+        onProgress: (index: Int, total: Int, title: String, status: String, doneBytes: Long, totalBytes: Long, speedBps: Long) -> Unit,
+        onFinished: (savedCount: Int, errorMsg: String?) -> Unit
+    ) -> Unit = { _, _, _, cb -> cb(0, null) },
+    onCancelSelectedWebVideos: () -> Unit = {},
     onImportDownloadedFile: suspend (file: File, displayFilename: String, mimeType: String?) -> Result<String> = { _, _, _ ->
         Result.failure(UnsupportedOperationException("Import unavailable"))
     },
@@ -964,6 +1001,9 @@ fun WebBrowserScreen(
     val interactiveSelectionMinimizedLatest by rememberUpdatedState(interactiveSelectionMinimized)
     val isCreatingWebMangaLatest by rememberUpdatedState(isCreatingWebManga)
     val isInteractiveSelectionActive by rememberUpdatedState(interactiveSelection.isActive && !interactiveSelectionMinimized)
+    var videoSelection by remember { mutableStateOf(InteractiveVideoSelectionState()) }
+    val videoSelectionLatest by rememberUpdatedState(videoSelection)
+    val isVideoSelectionActive by rememberUpdatedState(videoSelection.isActive)
     var pilotChapterPlusOneText by remember { mutableStateOf<String?>(null) }
     var pilotPageStartedSeq by remember { mutableIntStateOf(0) }
     var pilotPageFinishedSeq by remember { mutableIntStateOf(0) }
@@ -1314,6 +1354,45 @@ fun WebBrowserScreen(
         }
     }
 
+    fun syncVideoSelectionToWebView(
+        state: InteractiveVideoSelectionState,
+        activateIfNeeded: Boolean = false
+    ) {
+        val jsonArg = JSONObject.quote(WebInteractiveVideoSelector.buildSyncStateJson(state))
+        val curUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl
+        val isTg = TelegramWebVideoEngine.isTelegramPageUrl(curUrl)
+        webView.post {
+            if (activateIfNeeded) {
+                if (isTg) {
+                    TelegramWebVideoEngine.registerWebView(activeWebTabId, webView)
+                    webView.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null)
+                }
+                webView.evaluateJavascript(WebInteractiveVideoSelector.VIDEO_SELECTOR_RUNTIME_JS, null)
+                webView.evaluateJavascript(
+                    "window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.activate($jsonArg);",
+                    null
+                )
+            } else {
+                webView.evaluateJavascript(
+                    "window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.syncState($jsonArg);",
+                    null
+                )
+            }
+        }
+    }
+
+    fun closeVideoSelection(cleanWebView: Boolean = true) {
+        videoSelection = InteractiveVideoSelectionState()
+        if (cleanWebView) {
+            webView.post {
+                webView.evaluateJavascript(
+                    "window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.destroy();",
+                    null
+                )
+            }
+        }
+    }
+
     val hudForegroundVisible = interactiveSelection.isActive && !interactiveSelectionMinimized
     LaunchedEffect(hudForegroundVisible) {
         onInteractiveHudVisibilityChanged(hudForegroundVisible)
@@ -1602,6 +1681,9 @@ fun WebBrowserScreen(
         if (currentUrl == null && interactiveSelectionLatest.isActive) {
             closeInteractiveSelection(cleanWebView = true)
         }
+        if (currentUrl == null && videoSelectionLatest.isActive) {
+            closeVideoSelection(cleanWebView = true)
+        }
     }
 
     LaunchedEffect(activeWebTabId) {
@@ -1610,6 +1692,12 @@ fun WebBrowserScreen(
             interactivePrepareJob = null
             interactiveSelectionMinimized = false
             interactiveSelection = InteractiveImageSelectionState()
+        }
+        if (videoSelectionLatest.isActive) {
+            if (videoSelectionLatest.isDownloading) {
+                onCancelSelectedWebVideos()
+            }
+            videoSelection = InteractiveVideoSelectionState()
         }
     }
 
@@ -1699,6 +1787,60 @@ fun WebBrowserScreen(
             val cur = interactiveSelectionLatest
             if (cur.isActive) {
                 interactiveSelection = cur.copy(detectedOnPageCount = count)
+            }
+        }
+        webHolder.onInteractiveToggleVideo = { rawJson ->
+            val cur = videoSelectionLatest
+            if (cur.isActive && !cur.isDownloading) {
+                val pageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrlState
+                val ua = webView.settings.userAgentString.orEmpty()
+                val cookies = runCatching { CookieManager.getInstance().getCookie(pageUrl).orEmpty() }.getOrDefault("")
+                if (TelegramWebVideoEngine.isTelegramPageUrl(pageUrl)) {
+                    TelegramWebVideoEngine.registerWebView(activeWebTabId, webView)
+                }
+                val item = WebInteractiveVideoSelector.parseSingleItem(rawJson, pageUrl, cookies, ua, activeWebTabId)
+                if (item != null) {
+                    val exists = cur.items.any { it.key == item.key }
+                    val nextItems = if (exists) {
+                        cur.items.filterNot { it.key == item.key }
+                    } else {
+                        cur.items + item
+                    }
+                    val nextState = cur.copy(items = nextItems)
+                    videoSelection = nextState
+                    syncVideoSelectionToWebView(nextState, activateIfNeeded = false)
+                }
+            }
+        }
+        webHolder.onInteractiveSelectAllVideos = { rawJson ->
+            val cur = videoSelectionLatest
+            if (cur.isActive && !cur.isDownloading) {
+                val pageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrlState
+                val ua = webView.settings.userAgentString.orEmpty()
+                val cookies = runCatching { CookieManager.getInstance().getCookie(pageUrl).orEmpty() }.getOrDefault("")
+                if (TelegramWebVideoEngine.isTelegramPageUrl(pageUrl)) {
+                    TelegramWebVideoEngine.registerWebView(activeWebTabId, webView)
+                }
+                val parsed = WebInteractiveVideoSelector.parseItemsArray(rawJson, pageUrl, cookies, ua, activeWebTabId)
+                val existingKeys = cur.items.map { it.key }.toHashSet()
+                val nextItems = cur.items + parsed.filter { it.key !in existingKeys }
+                val nextState = cur.copy(items = nextItems)
+                videoSelection = nextState
+                syncVideoSelectionToWebView(nextState, activateIfNeeded = false)
+            }
+        }
+        webHolder.onInteractiveDeselectAllVideos = {
+            val cur = videoSelectionLatest
+            if (cur.isActive && !cur.isDownloading) {
+                val nextState = cur.copy(items = emptyList())
+                videoSelection = nextState
+                syncVideoSelectionToWebView(nextState, activateIfNeeded = false)
+            }
+        }
+        webHolder.onInteractiveVideoDetectedCount = { count ->
+            val cur = videoSelectionLatest
+            if (cur.isActive) {
+                videoSelection = cur.copy(detectedOnPageCount = count)
             }
         }
 
@@ -1839,7 +1981,7 @@ fun WebBrowserScreen(
                     }
 
                     val shieldActive = adGuardEnabledState || braveShieldsEnabledState
-                    if (shieldActive && !allowedOnce && (
+                    if (shieldActive && !allowedOnce && !TelegramWebVideoEngine.isTelegramHost(host) && (
                             (adGuardEnabledState && AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) ||
                                 AdGuardDnsBlocker.isAdRequestUrl(reqUrl, currentGalleryUrl) ||
                                 BraveShieldsEngine.isBlockedRequest(
@@ -2385,7 +2527,12 @@ fun WebBrowserScreen(
             webHolder.onInteractiveDeselectAll = null
             webHolder.onInteractiveDetectedCount = null
             webHolder.onInteractiveAssetsPrepared = null
+            webHolder.onInteractiveToggleVideo = null
+            webHolder.onInteractiveSelectAllVideos = null
+            webHolder.onInteractiveDeselectAllVideos = null
+            webHolder.onInteractiveVideoDetectedCount = null
             webView.evaluateJavascript("window.__kuroSelectMode && window.__kuroSelectMode.destroy();", null)
+            webView.evaluateJavascript("window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.destroy();", null)
             (webView.parent as? ViewGroup)?.removeView(webView)
         }
     }
@@ -2773,7 +2920,14 @@ fun WebBrowserScreen(
         }
     }
 
-    BackHandler(enabled = currentUrl != null && !interactiveSelection.isActive) {
+    BackHandler(enabled = videoSelection.isActive) {
+        if (videoSelectionLatest.isDownloading) {
+            onCancelSelectedWebVideos()
+        }
+        closeVideoSelection(cleanWebView = true)
+    }
+
+    BackHandler(enabled = currentUrl != null && !interactiveSelection.isActive && !videoSelection.isActive) {
         if (webView.canGoBack()) {
             webView.goBack()
         } else {
@@ -4026,8 +4180,112 @@ fun WebBrowserScreen(
                     )
                 }
 
+                if (videoSelection.isActive) {
+                    WebVideoSelectionHud(
+                        state = videoSelection,
+                        onSelectAll = {
+                            if (!videoSelectionLatest.isDownloading) {
+                                webView.post {
+                                    webView.evaluateJavascript(
+                                        "window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.selectAll();",
+                                        null
+                                    )
+                                }
+                            }
+                        },
+                        onDeselectAll = {
+                            if (!videoSelectionLatest.isDownloading) {
+                                val nextState = videoSelectionLatest.copy(items = emptyList())
+                                videoSelection = nextState
+                                syncVideoSelectionToWebView(nextState, activateIfNeeded = false)
+                            }
+                        },
+                        onSelectDestination = { dest ->
+                            if (!videoSelectionLatest.isDownloading) {
+                                videoSelection = videoSelectionLatest.copy(destination = dest)
+                            }
+                        },
+                        onSaveSelected = {
+                            val cur = videoSelectionLatest
+                            if (cur.isActive && !cur.isDownloading && cur.items.isNotEmpty()) {
+                                val detected = WebInteractiveVideoSelector.toDetectedVideoItems(cur.items)
+                                if (detected.isEmpty()) {
+                                    showMessageState(s.t("No hay vídeos válidos seleccionados.", "No valid videos selected."))
+                                } else {
+                                    if (detected.any { item -> item.options.any { opt -> TelegramWebVideoEngine.isTelegramSchemeUrl(opt.downloadUrl) } }) {
+                                        TelegramWebVideoEngine.registerWebView(activeWebTabId, webView)
+                                    }
+                                    videoSelection = cur.copy(
+                                        isDownloading = true,
+                                        downloadCurrentIndex = 1,
+                                        downloadTotalCount = detected.size,
+                                        downloadCurrentTitle = detected.first().title,
+                                        downloadStatusText = s.t("Preparando descarga de vídeo…", "Preparing video download…"),
+                                        downloadedBytes = 0L,
+                                        totalBytes = detected.first().options.firstOrNull()?.fileSizeBytes ?: -1L,
+                                        speedBytesPerSec = 0L
+                                    )
+                                    onDownloadSelectedWebVideos(
+                                        detected,
+                                        cur.destination,
+                                        { idx, total, title, status, doneBytes, totalBytes, speedBps ->
+                                            val st = videoSelectionLatest
+                                            if (st.isActive) {
+                                                videoSelection = st.copy(
+                                                    isDownloading = true,
+                                                    downloadCurrentIndex = idx,
+                                                    downloadTotalCount = total,
+                                                    downloadCurrentTitle = title,
+                                                    downloadStatusText = status,
+                                                    downloadedBytes = doneBytes,
+                                                    totalBytes = totalBytes,
+                                                    speedBytesPerSec = speedBps
+                                                )
+                                            }
+                                        },
+                                        { savedCount, errorMsg ->
+                                            if (savedCount > 0 && errorMsg.isNullOrBlank()) {
+                                                closeVideoSelection(cleanWebView = true)
+                                            } else {
+                                                val st = videoSelectionLatest
+                                                if (st.isActive) {
+                                                    videoSelection = st.copy(
+                                                        isDownloading = false,
+                                                        downloadStatusText = "",
+                                                        speedBytesPerSec = 0L
+                                                    )
+                                                }
+                                                if (!errorMsg.isNullOrBlank()) {
+                                                    showMessageState(errorMsg)
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        },
+                        onCancelDownload = {
+                            onCancelSelectedWebVideos()
+                            val st = videoSelectionLatest
+                            if (st.isActive) {
+                                videoSelection = st.copy(
+                                    isDownloading = false,
+                                    downloadStatusText = "",
+                                    speedBytesPerSec = 0L
+                                )
+                            }
+                        },
+                        onClose = {
+                            if (videoSelectionLatest.isDownloading) {
+                                onCancelSelectedWebVideos()
+                            }
+                            closeVideoSelection(cleanWebView = true)
+                        }
+                    )
+                }
+
                 // Compact Draggable Floating Capture Action Pill (hidden during visible interactive selection HUD)
-                if (!interactiveSelection.isActive || interactiveSelectionMinimized) {
+                if ((!interactiveSelection.isActive || interactiveSelectionMinimized) && !videoSelection.isActive) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -4135,7 +4393,8 @@ fun WebBrowserScreen(
                                                 pageUrl = currentPageUrl,
                                                 pageTitle = currentPageTitle,
                                                 cookies = cookies,
-                                                userAgent = ua
+                                                userAgent = ua,
+                                                tabId = activeWebTabId
                                             )
                                         } else emptyList()
                                         val parsed = WebPageVideoScanner.parseScannedVideosJson(
@@ -4186,6 +4445,30 @@ fun WebBrowserScreen(
                                 syncInteractiveSelectionToWebView(initState, activateIfNeeded = true)
                             },
                             modifier = Modifier.testTag("capture_mode_images")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    s.t("Seleccionar vídeos", "Select videos"),
+                                    color = kuro.textPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Default.VideoLibrary, null, tint = kuro.accent) },
+                            onClick = {
+                                showCaptureMenu = false
+                                if (interactiveSelectionLatest.isActive) {
+                                    closeInteractiveSelection(cleanWebView = true)
+                                }
+                                val liveUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl
+                                if (TelegramWebVideoEngine.isTelegramPageUrl(liveUrl)) {
+                                    TelegramWebVideoEngine.registerWebView(activeWebTabId, webView)
+                                }
+                                val initState = WebInteractiveVideoSelector.createInitialState()
+                                videoSelection = initState
+                                syncVideoSelectionToWebView(initState, activateIfNeeded = true)
+                            },
+                            modifier = Modifier.testTag("capture_mode_videos")
                         )
                         DropdownMenuItem(
                             text = {

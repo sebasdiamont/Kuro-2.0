@@ -1,0 +1,773 @@
+package com.example.data.web
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+
+data class InteractiveSelectedVideoItem(
+    val key: String,
+    val title: String,
+    val kind: String, // "stream", "blob", "mse", "activate", "http"
+    val downloadUrl: String, // kurotg://... or direct http(s)://...
+    val mid: String = "",
+    val durationText: String = "",
+    val sizeBytes: Long = -1L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val mimeType: String = "video/mp4",
+    val ext: String = "mp4",
+    val isHls: Boolean = false,
+    val posterUrl: String = "",
+    val pageUrl: String = "",
+    val cookies: String = "",
+    val userAgent: String = "",
+    val tabId: String = ""
+)
+
+data class InteractiveVideoSelectionState(
+    val isActive: Boolean = false,
+    val items: List<InteractiveSelectedVideoItem> = emptyList(),
+    val detectedOnPageCount: Int = 0,
+    val destination: ExternalDownloadDestination = ExternalDownloadDestination.APP_ONLY,
+    val isDownloading: Boolean = false,
+    val downloadCurrentIndex: Int = 0,
+    val downloadTotalCount: Int = 0,
+    val downloadCurrentTitle: String = "",
+    val downloadStatusText: String = "",
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val speedBytesPerSec: Long = 0L
+) {
+    val selectedCount: Int
+        get() = items.size
+}
+
+/**
+ * Selector visual interactivo de vídeos dentro del WebView activo de Kuro.
+ * Dibuja recuadros y etiquetas (#1, #2, duración y peso) directamente sobre cada vídeo o
+ * burbuja de chat (Telegram Web K/A grupos y canales privados, t.me/, y cualquier página web
+ * con `<video>`), permitiendo elegir con precisión exactamente qué vídeo(s) guardar.
+ */
+object WebInteractiveVideoSelector {
+
+    const val JS_BRIDGE_NAME = "__kuroVideoSelectBridge"
+
+    fun createInitialState(
+        defaultDestination: ExternalDownloadDestination = ExternalDownloadDestination.APP_ONLY
+    ): InteractiveVideoSelectionState = InteractiveVideoSelectionState(
+        isActive = true,
+        destination = defaultDestination
+    )
+
+    fun buildSyncStateJson(state: InteractiveVideoSelectionState): String {
+        val root = JSONObject()
+        val keysArr = JSONArray()
+        state.items.forEach { keysArr.put(it.key) }
+        root.put("selectedKeys", keysArr)
+        return root.toString()
+    }
+
+    fun parseSingleItem(
+        rawJson: String,
+        pageUrl: String,
+        cookies: String,
+        userAgent: String,
+        tabId: String
+    ): InteractiveSelectedVideoItem? = runCatching {
+        parseItemObject(JSONObject(rawJson), pageUrl, cookies, userAgent, tabId)
+    }.getOrNull()
+
+    fun parseItemsArray(
+        rawJson: String,
+        pageUrl: String,
+        cookies: String,
+        userAgent: String,
+        tabId: String
+    ): List<InteractiveSelectedVideoItem> = runCatching {
+        val arr = JSONArray(rawJson)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                parseItemObject(obj, pageUrl, cookies, userAgent, tabId)?.let(::add)
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    private fun parseItemObject(
+        obj: JSONObject,
+        pageUrl: String,
+        cookies: String,
+        userAgent: String,
+        tabId: String
+    ): InteractiveSelectedVideoItem? {
+        val key = obj.optString("key").trim()
+        val kind = obj.optString("kind").trim().lowercase(Locale.ROOT)
+        val rawUrl = obj.optString("url").trim()
+        val mid = obj.optString("mid").trim()
+        val clientKind = obj.optString("clientKind", "any").trim()
+        if (key.isBlank()) return null
+
+        val title = obj.optString("title").trim().ifBlank { "Vídeo Web" }
+        val duration = obj.optString("duration").trim()
+        val sizeBytes = obj.optLong("sizeBytes", -1L)
+        val width = obj.optInt("width", 0).coerceAtLeast(0)
+        val height = obj.optInt("height", 0).coerceAtLeast(0)
+        val mimeType = obj.optString("mimeType", "video/mp4").trim().ifBlank { "video/mp4" }
+        val poster = obj.optString("poster").trim()
+        val isHls = rawUrl.contains(".m3u8", ignoreCase = true) || mimeType.contains("mpegurl", ignoreCase = true)
+        val ext = if (isHls) "mp4" else WebPageVideoScanner.inferExtAndMime(rawUrl.ifBlank { title }, mimeType).first
+
+        val downloadUrl = when (kind) {
+            "http" -> rawUrl
+            "stream" -> TelegramWebVideoEngine.buildKuroTgUri(
+                hostMode = "stream",
+                params = mapOf(
+                    "src" to rawUrl,
+                    "size" to sizeBytes.toString(),
+                    "mime" to mimeType,
+                    "tab" to tabId
+                )
+            )
+            "blob" -> TelegramWebVideoEngine.buildKuroTgUri(
+                hostMode = "blob",
+                params = mapOf(
+                    "blobUrl" to rawUrl,
+                    "size" to sizeBytes.toString(),
+                    "mime" to mimeType,
+                    "tab" to tabId
+                )
+            )
+            "mse" -> TelegramWebVideoEngine.buildKuroTgUri(
+                hostMode = "mse",
+                params = mapOf(
+                    "blobUrl" to rawUrl,
+                    "size" to sizeBytes.toString(),
+                    "mime" to mimeType,
+                    "tab" to tabId
+                )
+            )
+            "activate" -> TelegramWebVideoEngine.buildKuroTgUri(
+                hostMode = "activate",
+                params = mapOf(
+                    "mid" to mid,
+                    "kind" to clientKind,
+                    "size" to sizeBytes.toString(),
+                    "mime" to mimeType,
+                    "tab" to tabId
+                )
+            )
+            else -> ""
+        }
+        if (downloadUrl.isBlank()) return null
+
+        return InteractiveSelectedVideoItem(
+            key = key,
+            title = title,
+            kind = kind,
+            downloadUrl = downloadUrl,
+            mid = mid,
+            durationText = duration,
+            sizeBytes = sizeBytes,
+            width = width,
+            height = height,
+            mimeType = mimeType,
+            ext = ext,
+            isHls = isHls,
+            posterUrl = poster,
+            pageUrl = pageUrl,
+            cookies = cookies,
+            userAgent = userAgent,
+            tabId = tabId
+        )
+    }
+
+    fun toDetectedVideoItems(items: List<InteractiveSelectedVideoItem>): List<DetectedWebVideoItem> {
+        return items.mapIndexed { idx, item ->
+            val resText = if (item.width > 0 && item.height > 0) "${item.width}x${item.height}" else ""
+            val qLabel = when {
+                item.height > 0 -> "${item.height}p"
+                item.isHls -> "HLS"
+                item.kind == "stream" || item.kind == "activate" -> "Telegram"
+                item.kind == "mse" -> "MSE"
+                item.kind == "blob" -> "Buffer"
+                else -> "Original"
+            }
+            DetectedWebVideoItem(
+                id = "vsel_${idx}_${item.key.hashCode()}",
+                title = item.title,
+                sourcePageUrl = item.pageUrl,
+                thumbnailUrl = item.posterUrl,
+                durationText = item.durationText,
+                options = listOf(
+                    VideoQualityOption(
+                        id = "vsel_opt_$idx",
+                        label = "$qLabel · ${item.ext.uppercase(Locale.ROOT)}",
+                        qualityLabel = qLabel,
+                        resolutionText = resText,
+                        ext = item.ext,
+                        mimeType = item.mimeType,
+                        downloadUrl = item.downloadUrl,
+                        referer = item.pageUrl,
+                        userAgent = item.userAgent,
+                        cookies = item.cookies,
+                        fileSizeBytes = item.sizeBytes,
+                        isHls = item.isHls
+                    )
+                )
+            )
+        }
+    }
+
+    val VIDEO_SELECTOR_RUNTIME_JS: String = """
+        (function() {
+            if (window.__kuroVideoSelectMode) return;
+
+            var BRIDGE = window['$JS_BRIDGE_NAME'];
+            var ROOT_ID = '__kuro_vsel_root';
+            var STYLE_ID = '__kuro_vsel_style';
+
+            var active = false;
+            var selectedKeys = [];
+            var selectedOrderMap = Object.create(null);
+            var candidates = []; // [{ key, el, kind, url, mid, title, duration, sizeBytes, width, height, mimeType, poster, clientKind }]
+            var boxesByKey = Object.create(null);
+            var lastReportedCount = -1;
+            var listenersAttached = false;
+            var rafId = null;
+            var rescanTimer = null;
+            var observer = null;
+            var touchStartX = 0;
+            var touchStartY = 0;
+            var touchMoved = false;
+
+            function cleanText(t) {
+                return String(t || '').replace(/\s+/g, ' ').trim();
+            }
+
+            function absUrl(u) {
+                try {
+                    if (!u) return '';
+                    return new URL(u, location.href).href;
+                } catch (_) {
+                    return String(u || '');
+                }
+            }
+
+            function formatDur(sec) {
+                var s = Math.floor(Number(sec) || 0);
+                if (s <= 0) return '';
+                var h = Math.floor(s / 3600);
+                var m = Math.floor((s % 3600) / 60);
+                var r = s % 60;
+                if (h > 0) return h + ':' + (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r;
+                return (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r;
+            }
+
+            function formatShortBytes(b) {
+                if (!b || b <= 0) return '';
+                if (b >= 1073741824) return (b / 1073741824).toFixed(1) + ' GB';
+                if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+                if (b >= 1024) return Math.round(b / 1024) + ' KB';
+                return b + ' B';
+            }
+
+            function parseSizeText(txt) {
+                var m = String(txt || '').match(/(\d+(?:[.,]\d+)?)\s*(KB|MB|GB|KiB|MiB|GiB|B)\b/i);
+                if (!m) return -1;
+                var val = parseFloat(m[1].replace(',', '.'));
+                if (!isFinite(val) || val <= 0) return -1;
+                var unit = m[2].toUpperCase();
+                if (unit === 'B') return Math.round(val);
+                if (unit === 'KB' || unit === 'KIB') return Math.round(val * 1024);
+                if (unit === 'MB' || unit === 'MIB') return Math.round(val * 1024 * 1024);
+                if (unit === 'GB' || unit === 'GIB') return Math.round(val * 1024 * 1024 * 1024);
+                return -1;
+            }
+
+            function parseStreamJsonMeta(url) {
+                try {
+                    var idx = url.indexOf('/stream/');
+                    if (idx === -1) return null;
+                    var raw = decodeURIComponent(url.slice(idx + 8).split('?')[0].split('#')[0]);
+                    if (raw.charAt(0) !== '{') return null;
+                    return JSON.parse(raw);
+                } catch (_) {
+                    return null;
+                }
+            }
+
+            function parseProgressiveMeta(url) {
+                try {
+                    var u = new URL(url, location.href);
+                    return {
+                        fileSize: parseInt(u.searchParams.get('fileSize') || '0', 10) || -1,
+                        mimeType: u.searchParams.get('mimeType') || '',
+                        fileName: u.searchParams.get('fileName') || ''
+                    };
+                } catch (_) {
+                    return null;
+                }
+            }
+
+            function extractMeta(el) {
+                var container = el && el.closest
+                    ? el.closest('[data-mid], [data-message-id], .bubble, .Message, .tgme_widget_message, .media-viewer-whole, #MediaViewer, .MediaViewer, article, figure')
+                    : null;
+                var mid = '';
+                var caption = '';
+                var sender = '';
+                var durBadge = '';
+                var sizeBytes = -1;
+                var fileName = '';
+                var posterHttp = '';
+                if (container) {
+                    mid = container.getAttribute('data-mid') || container.getAttribute('data-message-id') || '';
+                    if (!mid && container.getAttribute && container.getAttribute('data-post')) {
+                        mid = 'post:' + container.getAttribute('data-post');
+                    }
+                    if (!mid && container.id && container.id.indexOf('message') === 0) {
+                        mid = container.id.replace(/^message-?/, '');
+                    }
+                    var capEl = container.querySelector('.translatable-message, .text-content, .tgme_widget_message_text, .media-viewer-caption, .caption, figcaption, h1, h2, h3');
+                    if (capEl) caption = cleanText(capEl.innerText || capEl.textContent);
+                    var fnEl = container.querySelector('.document-name, .file-title, .audio-title');
+                    if (fnEl) fileName = cleanText(fnEl.innerText || fnEl.textContent);
+                    var peerEl = container.querySelector('.peer-title, .message-title, .tgme_widget_message_author_name, .media-viewer-name');
+                    if (peerEl) sender = cleanText(peerEl.innerText || peerEl.textContent);
+                    var timeEl = container.querySelector('.video-time, .video-duration, .tgme_widget_message_video_duration, .duration');
+                    if (timeEl) durBadge = cleanText(timeEl.innerText || timeEl.textContent);
+                    var sizeEl = container.querySelector('.document-size, .file-subtitle, .video-size');
+                    if (sizeEl) sizeBytes = parseSizeText(sizeEl.innerText || sizeEl.textContent);
+                    if (sizeBytes <= 0 && durBadge) sizeBytes = parseSizeText(durBadge);
+                    var imgEl = container.querySelector('img.media-photo, img.thumbnail, img');
+                    if (imgEl && imgEl.src && imgEl.src.indexOf('http') === 0) {
+                        posterHttp = imgEl.src;
+                    }
+                }
+                return { mid: mid, caption: caption, sender: sender, durBadge: durBadge, sizeBytes: sizeBytes, fileName: fileName, posterHttp: posterHttp };
+            }
+
+            function ensureStylesAndRoot() {
+                if (!document.getElementById(STYLE_ID)) {
+                    var st = document.createElement('style');
+                    st.id = STYLE_ID;
+                    st.textContent =
+                        '#' + ROOT_ID + '{position:fixed;inset:0;pointer-events:none;z-index:2147483645;overflow:hidden;font-family:system-ui,-apple-system,sans-serif;}' +
+                        '.kuro-vsel-box{position:fixed;box-sizing:border-box;border-radius:10px;border:2.5px dashed rgba(167,139,250,0.88);background:rgba(15,12,28,0.16);pointer-events:auto;cursor:pointer;transition:border-color 120ms ease,background-color 120ms ease;touch-action:manipulation;-webkit-tap-highlight-color:transparent;}' +
+                        '.kuro-vsel-box.selected{border:3px solid #7C3AED;background:rgba(124,58,237,0.22);box-shadow:0 0 0 2px rgba(255,255,255,0.65) inset,0 4px 14px rgba(124,58,237,0.45);}' +
+                        '.kuro-vsel-badge{position:absolute;top:6px;left:6px;max-width:calc(100% - 12px);display:flex;align-items:center;gap:4px;padding:4px 9px;border-radius:999px;font-size:11px;font-weight:700;line-height:1.2;color:#fff;background:rgba(20,16,36,0.86);border:1px solid rgba(196,181,253,0.65);box-shadow:0 2px 6px rgba(0,0,0,0.38);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;}' +
+                        '.kuro-vsel-box.selected .kuro-vsel-badge{background:#7C3AED;border-color:#fff;}';
+                    (document.head || document.documentElement).appendChild(st);
+                }
+                var root = document.getElementById(ROOT_ID);
+                if (!root) {
+                    root = document.createElement('div');
+                    root.id = ROOT_ID;
+                    document.documentElement.appendChild(root);
+                }
+                return root;
+            }
+
+            function rebuildOrderMap() {
+                selectedOrderMap = Object.create(null);
+                for (var i = 0; i < selectedKeys.length; i++) {
+                    selectedOrderMap[selectedKeys[i]] = i + 1;
+                }
+            }
+
+            function isVisibleBox(el) {
+                if (!el || !el.getBoundingClientRect) return false;
+                var r = el.getBoundingClientRect();
+                if (r.width < 46 || r.height < 40) return false;
+                if (r.bottom < -60 || r.top > (window.innerHeight || 900) + 60) return false;
+                if (r.right < -20 || r.left > (window.innerWidth || 420) + 20) return false;
+                var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.05)) return false;
+                return true;
+            }
+
+            function scanCandidates() {
+                var found = [];
+                var seenKeys = Object.create(null);
+                var seenMids = Object.create(null);
+                var hooks = window.__kuroTgHooks || {};
+                var blobMap = hooks.blobMap || {};
+                var msByUrl = hooks.msByUrl || {};
+                var isTg = (location.hostname || '').indexOf('telegram') !== -1 || (location.hostname || '') === 't.me';
+                var clientKind = (location.pathname.indexOf('/a') === 0) ? 'a' : ((location.pathname.indexOf('/k') === 0) ? 'k' : 'any');
+
+                function addCandidate(c) {
+                    if (!c || !c.key || seenKeys[c.key]) return;
+                    if (c.mid && seenMids[c.mid]) return;
+                    seenKeys[c.key] = true;
+                    if (c.mid) seenMids[c.mid] = true;
+                    found.push(c);
+                }
+
+                // 1. All mounted <video> elements (including shadow DOM)
+                var vids = [];
+                var walkVideos = function(root) {
+                    try {
+                        var list = root.querySelectorAll('video');
+                        for (var i = 0; i < list.length; i++) vids.push(list[i]);
+                        var all = root.querySelectorAll('*');
+                        for (var j = 0; j < all.length; j++) {
+                            if (all[j].shadowRoot) walkVideos(all[j].shadowRoot);
+                        }
+                    } catch (_) {}
+                };
+                walkVideos(document);
+
+                for (var vi = 0; vi < vids.length; vi++) {
+                    var v = vids[vi];
+                    if (!isVisibleBox(v)) continue;
+                    var src = v.currentSrc || v.src || '';
+                    if (!src) {
+                        var sn = v.querySelector('source[src]');
+                        if (sn) src = sn.getAttribute('src') || '';
+                    }
+                    var abs = src ? absUrl(src) : '';
+                    var meta = extractMeta(v);
+                    var w = Number(v.videoWidth) || 0;
+                    var h = Number(v.videoHeight) || 0;
+                    var dur = (isFinite(v.duration) && v.duration > 0) ? formatDur(v.duration) : meta.durBadge;
+                    var poster = (v.poster && v.poster.indexOf('http') === 0) ? v.poster : meta.posterHttp;
+                    var size = meta.sizeBytes;
+                    var mime = 'video/mp4';
+                    var title = meta.fileName || meta.caption || '';
+                    var kind = 'http';
+
+                    if (abs.indexOf('/stream/') !== -1 || abs.indexOf('/progressive/') !== -1) {
+                        kind = 'stream';
+                        var sm = parseStreamJsonMeta(abs);
+                        var pm = (abs.indexOf('/progressive/') !== -1) ? parseProgressiveMeta(abs) : null;
+                        if (sm) {
+                            if (sm.size > 0) size = Number(sm.size);
+                            if (sm.mimeType) mime = String(sm.mimeType);
+                            if (!title && sm.fileName) title = String(sm.fileName);
+                            if (!w && sm.w) w = Number(sm.w) || 0;
+                            if (!h && sm.h) h = Number(sm.h) || 0;
+                            if (!dur && sm.duration) dur = formatDur(sm.duration);
+                        } else if (pm) {
+                            if (pm.fileSize > 0) size = pm.fileSize;
+                            if (pm.mimeType) mime = pm.mimeType;
+                            if (!title && pm.fileName) title = pm.fileName;
+                        }
+                    } else if (abs.indexOf('blob:') === 0) {
+                        if (blobMap[abs]) {
+                            kind = 'blob';
+                            size = blobMap[abs].size || size;
+                            mime = blobMap[abs].mime || mime;
+                        } else if (msByUrl[abs]) {
+                            kind = 'mse';
+                            size = msByUrl[abs].bytes || size;
+                            mime = msByUrl[abs].vMime || mime;
+                        } else if (meta.mid) {
+                            kind = 'activate';
+                        } else {
+                            kind = 'blob';
+                        }
+                    } else if (!abs && meta.mid) {
+                        kind = 'activate';
+                    } else if (!abs) {
+                        continue;
+                    }
+
+                    if (!title) {
+                        title = meta.sender ? ('Telegram · ' + meta.sender) : cleanText(document.title || 'Vídeo web');
+                    }
+                    var vKey = meta.mid ? ('mid:' + meta.mid) : ('url:' + abs);
+                    addCandidate({
+                        key: vKey,
+                        el: v,
+                        kind: kind,
+                        url: abs,
+                        mid: meta.mid,
+                        title: title.slice(0, 100),
+                        duration: dur,
+                        sizeBytes: size,
+                        width: w,
+                        height: h,
+                        mimeType: mime,
+                        poster: poster,
+                        clientKind: clientKind
+                    });
+                }
+
+                // 2. Telegram / t.me unplayed video bubbles & video documents
+                if (isTg || document.querySelector('.tgme_widget_message_video_player')) {
+                    var bubbles = document.querySelectorAll(
+                        '[data-mid] .media-video, [data-mid] .attachment, [data-mid] .document-container, ' +
+                        '.Message[data-message-id] .VideoPlayer, .Message[data-message-id] .media-inner, .Message[data-message-id] .Document, ' +
+                        '.tgme_widget_message_video_player'
+                    );
+                    for (var bi = 0; bi < bubbles.length; bi++) {
+                        var bNode = bubbles[bi];
+                        if (!isVisibleBox(bNode)) continue;
+                        var isVidBubble = false;
+                        if (bNode.classList.contains('media-video') || bNode.classList.contains('VideoPlayer') || bNode.classList.contains('tgme_widget_message_video_player')) {
+                            isVidBubble = true;
+                        } else if (bNode.querySelector && bNode.querySelector('.video-time, .video-duration, .video-play, .icon-play, .tgme_widget_message_video_duration, video')) {
+                            isVidBubble = true;
+                        } else if (bNode.classList.contains('document-container') || bNode.classList.contains('Document')) {
+                            var dt = cleanText(bNode.innerText || bNode.textContent).toLowerCase();
+                            if (/\.(mp4|mkv|webm|mov|m4v|avi)\b/.test(dt)) isVidBubble = true;
+                        }
+                        if (!isVidBubble) continue;
+
+                        var bMeta = extractMeta(bNode);
+                        var dataVid = bNode.getAttribute ? (bNode.getAttribute('data-video') || '') : '';
+                        var bKind = (dataVid && dataVid.indexOf('http') === 0) ? 'http' : 'activate';
+                        var bUrl = (bKind === 'http') ? dataVid : '';
+                        var bMid = bMeta.mid;
+                        if (!bMid && !bUrl) continue;
+                        if (bMid && seenMids[bMid]) continue;
+
+                        var bTitle = bMeta.fileName || bMeta.caption || '';
+                        if (!bTitle) {
+                            bTitle = bMeta.sender
+                                ? ('Vídeo · ' + bMeta.sender + (bMeta.durBadge ? ' (' + bMeta.durBadge + ')' : ''))
+                                : ('Vídeo #' + (found.length + 1));
+                        }
+                        addCandidate({
+                            key: bMid ? ('mid:' + bMid) : ('url:' + bUrl),
+                            el: bNode,
+                            kind: bKind,
+                            url: bUrl,
+                            mid: bMid,
+                            title: bTitle.slice(0, 100),
+                            duration: bMeta.durBadge,
+                            sizeBytes: bMeta.sizeBytes,
+                            width: 0,
+                            height: 0,
+                            mimeType: 'video/mp4',
+                            poster: bMeta.posterHttp,
+                            clientKind: clientKind
+                        });
+                    }
+                }
+
+                candidates = found;
+                if (candidates.length !== lastReportedCount) {
+                    lastReportedCount = candidates.length;
+                    if (BRIDGE && BRIDGE.onDetectedCountChanged) {
+                        try { BRIDGE.onDetectedCountChanged(candidates.length); } catch (_) {}
+                    }
+                }
+            }
+
+            function serializeCandidate(c) {
+                return {
+                    key: c.key,
+                    kind: c.kind,
+                    url: c.url || '',
+                    mid: c.mid || '',
+                    title: c.title || '',
+                    duration: c.duration || '',
+                    sizeBytes: c.sizeBytes || -1,
+                    width: c.width || 0,
+                    height: c.height || 0,
+                    mimeType: c.mimeType || 'video/mp4',
+                    poster: c.poster || '',
+                    clientKind: c.clientKind || 'any'
+                };
+            }
+
+            function syncPositionsAndBadges() {
+                if (!active) return;
+                var root = ensureStylesAndRoot();
+                var alive = Object.create(null);
+
+                for (var i = 0; i < candidates.length; i++) {
+                    var c = candidates[i];
+                    if (!c.el || !c.el.getBoundingClientRect) continue;
+                    var rect = c.el.getBoundingClientRect();
+                    if (rect.width < 46 || rect.height < 40 || rect.bottom < 0 || rect.top > (window.innerHeight || 900)) {
+                        continue;
+                    }
+                    alive[c.key] = true;
+                    var box = boxesByKey[c.key];
+                    if (!box) {
+                        box = document.createElement('div');
+                        box.className = 'kuro-vsel-box';
+                        box.setAttribute('data-kuro-vkey', c.key);
+                        var badge = document.createElement('div');
+                        badge.className = 'kuro-vsel-badge';
+                        box.appendChild(badge);
+                        (function(cand) {
+                            box.addEventListener('touchstart', function(ev) {
+                                if (ev.touches && ev.touches[0]) {
+                                    touchStartX = ev.touches[0].clientX;
+                                    touchStartY = ev.touches[0].clientY;
+                                    touchMoved = false;
+                                }
+                            }, { passive: true });
+                            box.addEventListener('touchmove', function(ev) {
+                                if (ev.touches && ev.touches[0]) {
+                                    if (Math.abs(ev.touches[0].clientX - touchStartX) > 10 ||
+                                        Math.abs(ev.touches[0].clientY - touchStartY) > 10) {
+                                        touchMoved = true;
+                                    }
+                                }
+                            }, { passive: true });
+                            box.addEventListener('click', function(ev) {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                if (touchMoved) return;
+                                if (BRIDGE && BRIDGE.onToggleVideo) {
+                                    try { BRIDGE.onToggleVideo(JSON.stringify(serializeCandidate(cand))); } catch (_) {}
+                                }
+                            }, true);
+                        })(c);
+                        root.appendChild(box);
+                        boxesByKey[c.key] = box;
+                    }
+
+                    box.style.left = Math.round(rect.left) + 'px';
+                    box.style.top = Math.round(rect.top) + 'px';
+                    box.style.width = Math.round(rect.width) + 'px';
+                    box.style.height = Math.round(rect.height) + 'px';
+
+                    var order = selectedOrderMap[c.key];
+                    var parts = [];
+                    if (order) {
+                        box.classList.add('selected');
+                        parts.push('✓ #' + order);
+                    } else {
+                        box.classList.remove('selected');
+                        parts.push('+ Vídeo');
+                    }
+                    if (c.duration) parts.push(c.duration);
+                    var szTxt = formatShortBytes(c.sizeBytes);
+                    if (szTxt) parts.push(szTxt);
+                    box.firstChild.textContent = parts.join(' · ');
+                }
+
+                var existingKeys = Object.keys(boxesByKey);
+                for (var ek = 0; ek < existingKeys.length; ek++) {
+                    var k = existingKeys[ek];
+                    if (!alive[k]) {
+                        var old = boxesByKey[k];
+                        if (old && old.parentNode) old.parentNode.removeChild(old);
+                        delete boxesByKey[k];
+                    }
+                }
+            }
+
+            function scheduleSync() {
+                if (!active || rafId !== null) return;
+                rafId = window.requestAnimationFrame(function() {
+                    rafId = null;
+                    scanCandidates();
+                    syncPositionsAndBadges();
+                });
+            }
+
+            function scheduleRescan() {
+                if (!active || rescanTimer !== null) return;
+                rescanTimer = setTimeout(function() {
+                    rescanTimer = null;
+                    if (!active) return;
+                    scanCandidates();
+                    syncPositionsAndBadges();
+                }, 180);
+            }
+
+            function attachListeners() {
+                if (listenersAttached) return;
+                listenersAttached = true;
+                window.addEventListener('scroll', scheduleSync, true);
+                window.addEventListener('resize', scheduleSync, true);
+                if (window.visualViewport && window.visualViewport.addEventListener) {
+                    window.visualViewport.addEventListener('resize', scheduleSync);
+                    window.visualViewport.addEventListener('scroll', scheduleSync);
+                }
+                if (typeof MutationObserver !== 'undefined') {
+                    observer = new MutationObserver(function() {
+                        scheduleRescan();
+                    });
+                    observer.observe(document.documentElement, {
+                        childList: true,
+                        subtree: true
+                    });
+                }
+            }
+
+            function detachListeners() {
+                if (!listenersAttached) return;
+                listenersAttached = false;
+                window.removeEventListener('scroll', scheduleSync, true);
+                window.removeEventListener('resize', scheduleSync, true);
+                if (window.visualViewport && window.visualViewport.removeEventListener) {
+                    window.visualViewport.removeEventListener('resize', scheduleSync);
+                    window.visualViewport.removeEventListener('scroll', scheduleSync);
+                }
+                if (observer) {
+                    try { observer.disconnect(); } catch (_) {}
+                    observer = null;
+                }
+                if (rafId !== null) { window.cancelAnimationFrame(rafId); rafId = null; }
+                if (rescanTimer !== null) { clearTimeout(rescanTimer); rescanTimer = null; }
+            }
+
+            window.__kuroVideoSelectMode = {
+                activate: function(stateJson) {
+                    active = true;
+                    try {
+                        var parsed = typeof stateJson === 'string' ? JSON.parse(stateJson) : stateJson;
+                        selectedKeys = (parsed && Array.isArray(parsed.selectedKeys)) ? parsed.selectedKeys : [];
+                    } catch (_) {}
+                    rebuildOrderMap();
+                    attachListeners();
+                    scanCandidates();
+                    syncPositionsAndBadges();
+                },
+                syncState: function(stateJson) {
+                    try {
+                        var parsed = typeof stateJson === 'string' ? JSON.parse(stateJson) : stateJson;
+                        selectedKeys = (parsed && Array.isArray(parsed.selectedKeys)) ? parsed.selectedKeys : [];
+                    } catch (_) {}
+                    rebuildOrderMap();
+                    if (active) {
+                        scanCandidates();
+                        syncPositionsAndBadges();
+                    }
+                },
+                selectAll: function() {
+                    scanCandidates();
+                    var list = [];
+                    for (var i = 0; i < candidates.length; i++) {
+                        list.push(serializeCandidate(candidates[i]));
+                    }
+                    if (BRIDGE && BRIDGE.onSelectAllVideos) {
+                        try { BRIDGE.onSelectAllVideos(JSON.stringify(list)); } catch (_) {}
+                    }
+                },
+                deselectAll: function() {
+                    selectedKeys = [];
+                    rebuildOrderMap();
+                    syncPositionsAndBadges();
+                    if (BRIDGE && BRIDGE.onDeselectAllVideos) {
+                        try { BRIDGE.onDeselectAllVideos(); } catch (_) {}
+                    }
+                },
+                setOverlayVisible: function(visible) {
+                    var root = document.getElementById(ROOT_ID);
+                    if (root) root.style.display = visible ? 'block' : 'none';
+                },
+                destroy: function() {
+                    active = false;
+                    detachListeners();
+                    var root = document.getElementById(ROOT_ID);
+                    if (root && root.parentNode) root.parentNode.removeChild(root);
+                    var st = document.getElementById(STYLE_ID);
+                    if (st && st.parentNode) st.parentNode.removeChild(st);
+                    candidates = [];
+                    boxesByKey = Object.create(null);
+                    lastReportedCount = -1;
+                    try { delete window.__kuroVideoSelectMode; } catch (_) { window.__kuroVideoSelectMode = null; }
+                }
+            };
+        })();
+    """.trimIndent()
+}
