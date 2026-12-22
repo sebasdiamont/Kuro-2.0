@@ -167,9 +167,9 @@ object MaxUrlResolver {
     private val manifestHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .callTimeout(7, TimeUnit.SECONDS)
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(3000, TimeUnit.MILLISECONDS)
+            .callTimeout(3500, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -844,9 +844,9 @@ object MaxUrlResolver {
         """.trimIndent()
         evalJsSuspend(webView, kickJs)
 
-        return withTimeoutOrNull(4500L) {
+        return withTimeoutOrNull(2500L) {
             while (true) {
-                delay(140L)
+                delay(100L)
                 val poll = unwrapJsonString(
                     evalJsSuspend(
                         webView,

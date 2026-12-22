@@ -1921,6 +1921,7 @@ fun WebBrowserScreen(
             errorMessage = null
         )
 
+        val dlStartMs = android.os.SystemClock.elapsedRealtime()
         autoCbzJob = ioScope.launch {
             try {
                 packGalleryPagesToZip(
@@ -1948,6 +1949,11 @@ fun WebBrowserScreen(
                             autoCbzState = autoCbzState.copy(lastResolutionText = resText)
                         }
                     },
+                    onEngineTag = { tag ->
+                        if (tag.isNotBlank()) {
+                            autoCbzState = autoCbzState.copy(engineTag = tag)
+                        }
+                    },
                     onProgress = { done, total, bytes, speedBps, label, pageNum ->
                         autoCbzState = autoCbzState.copy(
                             doneCount = done,
@@ -1961,10 +1967,22 @@ fun WebBrowserScreen(
                 )
 
                 val zipBytes = outZip.length()
+                val dlElapsedMs = (android.os.SystemClock.elapsedRealtime() - dlStartMs).coerceAtLeast(1L)
+                val dlSecsStr = String.format(Locale.ROOT, "%.1f", dlElapsedMs / 1000.0)
+                val avgBps = (zipBytes * 1000L) / dlElapsedMs
                 val msgs = mutableListOf<String>()
                 if (targetDest == ExternalDownloadDestination.APP_ONLY ||
                     targetDest == ExternalDownloadDestination.APP_AND_DEVICE
                 ) {
+                    autoCbzState = autoCbzState.copy(
+                        doneCount = initialTotal,
+                        downloadedBytes = zipBytes,
+                        speedBytesPerSec = 0L,
+                        currentLabel = s.t(
+                            "Descarga lista (${formatCbzBytes(zipBytes)} en ${dlSecsStr}s · ${formatCbzBytes(avgBps)}/s) · Guardando en Kuro…",
+                            "Downloaded (${formatCbzBytes(zipBytes)} in ${dlSecsStr}s · ${formatCbzBytes(avgBps)}/s) · Saving to Kuro…"
+                        )
+                    )
                     val impRes = onImportDownloadedFile(outZip, cbzName, finalMime)
                     if (impRes.isSuccess) {
                         msgs.add(impRes.getOrNull() ?: s.t("Guardado en Kuro", "Saved in Kuro"))
@@ -9054,6 +9072,7 @@ private data class AutoCbzRunnerState(
     val speedBytesPerSec: Long = 0L,
     val currentLabel: String = "",
     val lastResolutionText: String = "",
+    val engineTag: String = "",
     val currentPageNumber: Int = 0,
     val previewBitmap: Bitmap? = null,
     val fallbackWebView: WebView? = null,
@@ -9172,6 +9191,7 @@ private fun AutoCbzRunnerOverlay(
                             if (state.isRunning && state.speedBytesPerSec > 0L) {
                                 append(" · ${formatCbzBytes(state.speedBytesPerSec)}/s")
                             }
+                            if (state.engineTag.isNotBlank()) append(" · ${state.engineTag}")
                         },
                         fontFamily = KuroMonoFont,
                         style = MaterialTheme.typography.labelSmall,
@@ -9376,6 +9396,7 @@ private suspend fun packGalleryPagesToZip(
     onWebViewReady: (WebView?) -> Unit = {},
     onPreviewBitmap: (bitmap: Bitmap, pageNumber: Int, label: String) -> Unit = { _, _, _ -> },
     onResolution: (String) -> Unit = {},
+    onEngineTag: (String) -> Unit = {},
     onProgress: (done: Int, total: Int, bytes: Long, speedBps: Long, currentLabel: String, pageNumber: Int) -> Unit
 ) = withContext(Dispatchers.IO) {
     if (urls.isEmpty()) throw IllegalStateException("No se encontraron imágenes para empaquetar.")
@@ -9450,7 +9471,6 @@ private suspend fun packGalleryPagesToZip(
     val activeOriginNav = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Boolean>?>(null)
     val activeBatchDone = java.util.concurrent.atomic.AtomicReference<CompletableDeferred<Unit>?>(null)
     val lastActivityMs = java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime())
-    var mainClient: OkHttpClient? = null
 
     try {
         ZipOutputStream(BufferedOutputStream(FileOutputStream(destZip), 512 * 1024)).use { zos ->
@@ -9497,9 +9517,8 @@ private suspend fun packGalleryPagesToZip(
                 }
             }
 
-            // 2. Primary engine: balanced multi-mirror HTTP/2 OkHttp (sweet spot avoids Cloudflare 429/503 throttling!)
-            val failedForWebView = Collections.synchronizedList(mutableListOf<Pair<Int, List<String>>>())
-            val bestFallbackByIdx = ConcurrentHashMap<Int, Triple<Int, String, ByteArray>>() // pixelArea -> (ext, bytes)
+            // 2. Primary engine: FastGalleryCbzEngine (Android 14+ native HttpEngine QUIC/H2 + multi-socket HTTP/1.1 + hedged mirror racing + early 403 escalation)
+            val bestFallbackByIdx = ConcurrentHashMap<Int, Triple<Int, String, ByteArray>>()
             val lastResReported = java.util.concurrent.atomic.AtomicLong(0L)
 
             fun probeDimensions(bytes: ByteArray): Pair<Int, Int> {
@@ -9522,264 +9541,32 @@ private suspend fun packGalleryPagesToZip(
                 }
             }
 
-            fun secFetchSiteFor(targetUrl: String): String {
-                if (referer.isBlank()) return "none"
-                val refOrigin = originOfUrl(referer)
-                val tgtOrigin = originOfUrl(targetUrl)
-                if (refOrigin.isNotBlank() && refOrigin.equals(tgtOrigin, ignoreCase = true)) return "same-origin"
-                val refHost = runCatching { java.net.URI(referer).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
-                val tgtHost = runCatching { java.net.URI(targetUrl).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
-                val refRoot = refHost.split('.').takeLast(2).joinToString(".")
-                val tgtRoot = tgtHost.split('.').takeLast(2).joinToString(".")
-                return if (refRoot.isNotBlank() && refRoot == tgtRoot) "same-site" else "cross-site"
-            }
+            val batchResult = com.example.data.web.FastGalleryCbzEngine.downloadBatch(
+                context = context,
+                httpEntries = httpEntries,
+                candidateChains = candidateChains,
+                referer = referer,
+                cookies = cookies,
+                userAgent = ua,
+                totalPages = total,
+                totalBytesCounter = totalBytesCounter,
+                isThumbnailUrl = { WebPageImageScanner.isLikelyThumbnailUrl(it) },
+                extFromUrlOrMime = { u, m -> quickExtFromUrlOrMime(u, m) },
+                dirKeyOf = { dirKeyOfUrl(it) },
+                originOf = { originOfUrl(it) },
+                shortLabelOf = { shortLabelForUrl(it) },
+                onWriteEntry = { idx, ext, bytes, crcVal -> writeEntry(idx, ext, bytes, crcVal) },
+                onPreview = { idx, bytes, force -> emitPreview(idx, bytes, force) },
+                onResolution = { resText -> mainHandler.post { onResolution(resText) } },
+                onEngineTag = { tag -> mainHandler.post { onEngineTag(tag) } },
+                onPageDone = { idx, label -> reportDone(idx, label) }
+            )
+            bestFallbackByIdx.putAll(batchResult.bestFallbackByIdx)
 
-            if (httpEntries.isNotEmpty()) {
-                val dispatcher = okhttp3.Dispatcher().apply {
-                    maxRequests = 128
-                    maxRequestsPerHost = 16
-                }
-                val client = OkHttpClient.Builder()
-                    .dispatcher(dispatcher)
-                    .connectionPool(okhttp3.ConnectionPool(64, 5, TimeUnit.MINUTES))
-                    .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-                    .connectTimeout(4, TimeUnit.SECONDS)
-                    .readTimeout(8, TimeUnit.SECONDS)
-                    .callTimeout(12, TimeUnit.SECONDS)
-                    .retryOnConnectionFailure(true)
-                    .followRedirects(true)
-                    .followSslRedirects(true)
-                    .build()
-                mainClient = client
-
-                val hostCookieCache = ConcurrentHashMap<String, String>()
-                val hostCooldownUntilMs = ConcurrentHashMap<String, Long>()
-                val host403Streak = ConcurrentHashMap<String, AtomicInteger>()
-
-                fun hostOfFast(url: String): String =
-                    runCatching { java.net.URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
-
-                fun cookiesFor(url: String): String {
-                    val host = hostOfFast(url)
-                    val hostCk = if (host.isNotBlank()) {
-                        hostCookieCache.computeIfAbsent(host) {
-                            runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
-                        }
-                    } else {
-                        ""
-                    }
-                    return when {
-                        cookies.isBlank() -> hostCk
-                        hostCk.isBlank() || hostCk == cookies -> cookies
-                        else -> "$cookies; $hostCk"
-                    }
-                }
-
-                val pendingRemaining = AtomicInteger(httpEntries.size)
-                val allDone = CompletableDeferred<Unit>()
-                val readBufLocal = ThreadLocal.withInitial { ByteArray(64 * 1024) }
-                // Frequency map (NOT putIfAbsent!) so a .png cover on page 1 never forces 404s on a .jpg/.webp gallery
-                val learnedDirExtCounts = ConcurrentHashMap<String, ConcurrentHashMap<String, AtomicInteger>>()
-
-                fun recordExtWin(dir: String, ext: String) {
-                    if (dir.isBlank() || ext.isBlank()) return
-                    val extMap = learnedDirExtCounts.computeIfAbsent(dir) { ConcurrentHashMap() }
-                    extMap.computeIfAbsent(ext.lowercase(Locale.ROOT)) { AtomicInteger(0) }.incrementAndGet()
-                }
-
-                fun dominantExtFor(dir: String): String? {
-                    val extMap = learnedDirExtCounts[dir] ?: return null
-                    var bestExt: String? = null
-                    var bestCount = 0
-                    for ((e, cnt) in extMap) {
-                        val c = cnt.get()
-                        if (c > bestCount) {
-                            bestCount = c
-                            bestExt = e
-                        }
-                    }
-                    return if (bestCount >= 2) bestExt else null
-                }
-
-                fun markOneFinished() {
-                    if (pendingRemaining.decrementAndGet() <= 0) {
-                        allDone.complete(Unit)
-                    }
-                }
-
-                fun orderedChainFor(idx: Int, primaryUrl: String): List<String> {
-                    val base = candidateChains.getOrNull(idx)?.takeIf { it.isNotEmpty() } ?: listOf(primaryUrl)
-                    val dir = dirKeyOfUrl(primaryUrl)
-                    val prefExt = if (dir.isNotBlank()) dominantExtFor(dir) else null
-                    // NEVER force a single learned origin — keep round-robin mirror balancing intact!
-                    if (prefExt == null) return base
-                    return base.sortedByDescending { u ->
-                        val ext = quickExtFromUrlOrMime(u, null)
-                        var score = if (!WebPageImageScanner.isLikelyThumbnailUrl(u)) 100 else 0
-                        if (ext.equals(prefExt, ignoreCase = true)) score += 10
-                        score
-                    }
-                }
-
-                fun nextHealthyPos(chain: List<String>, startPos: Int): Int {
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    for (p in startPos until chain.size) {
-                        val until = hostCooldownUntilMs[hostOfFast(chain[p])] ?: 0L
-                        if (now >= until) return p
-                    }
-                    return startPos
-                }
-
-                fun enqueueCandidate(idx: Int, chain: List<String>, rawPos: Int, fullChainFallback: List<String>) {
-                    if (rawPos >= chain.size) {
-                        failedForWebView.add(idx to fullChainFallback)
-                        markOneFinished()
-                        return
-                    }
-                    val pos = nextHealthyPos(chain, rawPos)
-                    val pageUrl = chain[pos]
-                    val reqHost = hostOfFast(pageUrl)
-                    val maxUrlHeaders = com.example.data.web.MaxUrlResolver.getRequiredHeaders(pageUrl, referer)
-                    val req = Request.Builder()
-                        .url(pageUrl)
-                        .header("User-Agent", ua)
-                        .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
-                        .header("Accept-Language", "es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7")
-                        .header("Accept-Encoding", "identity")
-                        .header("Sec-Fetch-Dest", "image")
-                        .header("Sec-Fetch-Mode", "no-cors")
-                        .header("Sec-Fetch-Site", secFetchSiteFor(pageUrl))
-                        .apply {
-                            maxUrlHeaders.forEach { (k, v) -> header(k, v) }
-                            val ck = cookiesFor(pageUrl)
-                            if (ck.isNotBlank()) header("Cookie", ck)
-                        }
-                        .get()
-                        .build()
-
-                    // Advance sequentially relative to original start index when we picked a non-cooling mirror
-                    val nextAttemptPos = if (pos == rawPos) rawPos + 1 else pos + 1
-
-                    client.newCall(req).enqueue(object : Callback {
-                        override fun onFailure(call: Call, e: IOException) {
-                            if (call.isCanceled()) {
-                                markOneFinished()
-                                return
-                            }
-                            if (nextAttemptPos < chain.size) {
-                                enqueueCandidate(idx, chain, nextAttemptPos, fullChainFallback)
-                            } else {
-                                failedForWebView.add(idx to fullChainFallback)
-                                markOneFinished()
-                            }
-                        }
-
-                        override fun onResponse(call: Call, response: Response) {
-                            var ok = false
-                            var shouldTryNext = false
-                            var dimText = ""
-                            response.use { resp ->
-                                val code = resp.code
-                                if (!resp.isSuccessful) {
-                                    if (code == 429 || code == 503) {
-                                        val retrySec = resp.header("Retry-After")?.trim()?.toLongOrNull()
-                                        val coolMs = if (retrySec != null) (retrySec * 1000L).coerceIn(500L, 3000L) else 1500L
-                                        if (reqHost.isNotBlank()) {
-                                            hostCooldownUntilMs[reqHost] = android.os.SystemClock.elapsedRealtime() + coolMs
-                                        }
-                                    } else if (code == 403 && reqHost.isNotBlank()) {
-                                        val streak = host403Streak.computeIfAbsent(reqHost) { AtomicInteger(0) }.incrementAndGet()
-                                        if (streak >= 3) {
-                                            hostCooldownUntilMs[reqHost] = android.os.SystemClock.elapsedRealtime() + 2000L
-                                        }
-                                    }
-                                    shouldTryNext = true
-                                    return@use
-                                }
-                                if (reqHost.isNotBlank()) host403Streak.remove(reqHost)
-                                val body = resp.body ?: run {
-                                    shouldTryNext = true
-                                    return@use
-                                }
-                                val estLen = body.contentLength().coerceIn(0L, 16L * 1024L * 1024L).toInt()
-                                val baos = if (estLen > 0) ByteArrayOutputStream(estLen) else ByteArrayOutputStream(128 * 1024)
-                                val crc = java.util.zip.CRC32()
-                                val buf = readBufLocal.get() ?: ByteArray(64 * 1024)
-                                try {
-                                    body.byteStream().use { ins ->
-                                        while (true) {
-                                            val read = ins.read(buf)
-                                            if (read == -1) break
-                                            baos.write(buf, 0, read)
-                                            crc.update(buf, 0, read)
-                                            totalBytesCounter.addAndGet(read.toLong())
-                                        }
-                                    }
-                                    val bytes = baos.toByteArray()
-                                    val cType = resp.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
-                                    val looksLikeHtml = cType.contains("text/html") || cType.contains("application/json")
-                                    if (bytes.isEmpty() || looksLikeHtml) {
-                                        shouldTryNext = true
-                                        return@use
-                                    }
-                                    val ext = quickExtFromUrlOrMime(pageUrl, cType)
-                                    val (w, h) = probeDimensions(bytes)
-                                    val area = if (w > 0 && h > 0) w * h else bytes.size
-                                    val isTinyPlaceholder = bytes.size < 2048 || (w > 0 && h > 0 && maxOf(w, h) < 480)
-                                    if (isTinyPlaceholder && nextAttemptPos < chain.size) {
-                                        val prevBest = bestFallbackByIdx[idx]
-                                        if (prevBest == null || area > prevBest.first) {
-                                            bestFallbackByIdx[idx] = Triple(area, ext, bytes)
-                                        }
-                                        shouldTryNext = true
-                                    } else {
-                                        writeEntry(idx, ext, bytes, crc.value)
-                                        emitPreview(idx, bytes, force = (idx == total - 1))
-                                        if (w > 0 && h > 0) {
-                                            dimText = "${w}×${h}"
-                                            reportResolutionIfFresh(w, h)
-                                        }
-                                        if (!WebPageImageScanner.isLikelyThumbnailUrl(pageUrl)) {
-                                            recordExtWin(dirKeyOfUrl(chain.first()), ext)
-                                            com.example.data.web.MaxUrlResolver.recordSuccessfulCdnHost(pageUrl)
-                                        }
-                                        ok = true
-                                    }
-                                } catch (_: Throwable) {
-                                    shouldTryNext = true
-                                }
-                            }
-                            if (ok) {
-                                val lbl = if (dimText.isNotBlank()) "${shortLabelForUrl(pageUrl)} ($dimText)" else shortLabelForUrl(pageUrl)
-                                reportDone(idx, lbl)
-                                markOneFinished()
-                            } else if (shouldTryNext && nextAttemptPos < chain.size && !call.isCanceled()) {
-                                enqueueCandidate(idx, chain, nextAttemptPos, fullChainFallback)
-                            } else {
-                                if (!call.isCanceled()) failedForWebView.add(idx to fullChainFallback)
-                                markOneFinished()
-                            }
-                        }
-                    })
-                }
-
-                for ((idx, pageUrl) in httpEntries) {
-                    val ordered = orderedChainFor(idx, pageUrl)
-                    val fullResOnly = ordered.filter { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
-                    val activeChain = if (fullResOnly.isNotEmpty()) fullResOnly else ordered
-                    enqueueCandidate(idx, activeChain, 0, ordered)
-                }
-
-                try {
-                    allDone.await()
-                } finally {
-                    runCatching { client.dispatcher.cancelAll() }
-                }
-            }
-
-            // 3. Resilient full-chain WebView fallback for URLs blocked by Cloudflare/403/429 in OkHttp
-            val blockedEntries = failedForWebView.filter { !writtenFlags[it.first].get() }
+            // 3. Resilient full-chain WebView fallback for URLs blocked by Cloudflare/403/429 in direct engines
+            val blockedEntries = batchResult.blockedForWebView.filter { !writtenFlags[it.first].get() }
             if (blockedEntries.isNotEmpty()) {
+                mainHandler.post { onEngineTag("WV") }
                 val originGroups = LinkedHashMap<String, MutableList<Pair<Int, List<String>>>>()
                 blockedEntries.forEach { pair ->
                     val origin = originOfUrl(pair.second.firstOrNull().orEmpty())
@@ -10044,11 +9831,6 @@ private suspend fun packGalleryPagesToZip(
     } finally {
         tickerActive.set(false)
         speedTickerJob.cancel()
-        mainClient?.let {
-            runCatching { it.dispatcher.cancelAll() }
-            runCatching { it.dispatcher.executorService.shutdown() }
-            runCatching { it.connectionPool.evictAll() }
-        }
         activeOriginNav.get()?.cancel()
         activeBatchDone.get()?.cancel()
         chunkBuffers.clear()
