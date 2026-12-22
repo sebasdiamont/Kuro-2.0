@@ -26,9 +26,11 @@ import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URI
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
@@ -36,18 +38,23 @@ import java.util.zip.ZipOutputStream
 import kotlin.coroutines.resume
 
 /**
- * Prueba 1 auto — direct, fast, persistent image downloader into a single `.cbz`.
+ * Sequential 1-by-1 persistent image downloader into a single `.cbz`.
  *
- * Key behavior:
- *  - Does NOT wait for full `<img>` rendering (`im.complete` / `naturalWidth`) inside the WebView.
- *  - Processes images strictly ONE BY ONE in exact selection order (0, 1, 2, ..., N-1).
- *  - Downloads each image directly to disk (`filesDir/kuro_auto1_session/pages/0001.ext`)
- *    with live cookies, `Referer`, and `User-Agent`, moving immediately to the next image.
- *  - If a viewer URL hides the real image filename, fetches only the tiny HTML (or reads the `<img src>`
- *    attribute from the live WebView DOM the instant it appears) and downloads the image directly.
- *  - Only uses the live WebView `fetch()` fallback when direct HTTP is blocked (e.g. Cloudflare 403).
- *  - Persists `session.json` immediately after every saved image so closing the app or losing network
- *    never loses progress; clears session only once the `.cbz` is saved cleanly in Kuro.
+ * Speed optimizations (strictly 1 image at a time, zero parallel image downloads):
+ *  1. Uses `FastGalleryCbzEngine.fetchOriginalImage` (Android 14+ native Chromium `HttpEngine`
+ *     HTTP/3 QUIC + dynamic `Sec-CH-UA*` + `Sec-Fetch-*` + persistent `Alt-Svc` cache) so
+ *     Cloudflare-protected CDNs don't reject requests with 403 and force slow WebView fallbacks.
+ *  2. Tracks `statusCode`: only retries with gallery `Referer` on 401/403 (never wastes a second
+ *     round-trip on 404).
+ *  3. Learns winning `(dir -> ext)` and dead `(dir|ext)` 404 patterns after the first image so
+ *     subsequent images hit the exact right URL on the very first attempt.
+ *  4. Caches cookies per host instead of calling `CookieManager` Binder IPC on every candidate.
+ *  5. Fast-skips doomed direct HTTP on hosts that return `cf-mitigated: challenge` / 3× 403, and
+ *     fast-skips CORS-blocked CDN hosts in JS `fetch()` so no wasted timeouts occur.
+ *  6. Uses 1 MB Base64 IPC chunks (most images transfer in 1 single `evaluateJavascript` call)
+ *     and 40 ms DOM-src polling (never waits for `im.complete`).
+ *  7. Persists `session.json` immediately after every saved image so closing the app or losing
+ *     network never loses progress; clears session only once the `.cbz` is saved cleanly in Kuro.
  */
 object AutoWebPageCbzPilot {
 
@@ -55,11 +62,13 @@ object AutoWebPageCbzPilot {
     private const val SESSION_FILE_NAME = "session.json"
     private const val PAGES_DIR_NAME = "pages"
     private const val MIN_VALID_IMAGE_BYTES = 512
-    private const val DOM_SRC_WAIT_MS = 5_000L
-    private const val POLL_INTERVAL_MS = 80L
-    private const val B64_CHUNK_SIZE = 262_144
+    private const val DIRECT_TIMEOUT_MS = 14_000L
+    private const val DOM_SRC_WAIT_MS = 4_500L
+    private const val POLL_INTERVAL_MS = 40L
+    private const val B64_CHUNK_SIZE = 1_048_576
+    private const val CLOUDFLARE_HOST_SKIP_THRESHOLD = 3
 
-    private val directClient: OkHttpClient by lazy {
+    private val htmlClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
             maxRequests = 8
             maxRequestsPerHost = 4
@@ -67,9 +76,9 @@ object AutoWebPageCbzPilot {
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .callTimeout(28, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(14, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -120,6 +129,13 @@ object AutoWebPageCbzPilot {
     data class PackResult(
         val savedCount: Int,
         val zipBytes: Long
+    )
+
+    private data class DirectAttempt(
+        val bytes: ByteArray?,
+        val mime: String,
+        val statusCode: Int,
+        val cfChallenged: Boolean
     )
 
     private fun sessionRootDir(context: Context): File =
@@ -299,7 +315,15 @@ object AutoWebPageCbzPilot {
         val stateLock = Any()
         val mutableItems = initialSession.items.toMutableList()
         var curSession = initialSession.copy(lastError = null)
+
+        // Speed caches (scoped strictly to this run so nothing goes stale)
         val learnedDirExt = ConcurrentHashMap<String, String>()
+        val learnedWinHost = ConcurrentHashMap<String, Int>()
+        val deadDirExtCounts = ConcurrentHashMap<String, AtomicInteger>()
+        val hostCookieCache = ConcurrentHashMap<String, String>()
+        val host403Streaks = ConcurrentHashMap<String, AtomicInteger>()
+        val directBlockedHosts = ConcurrentHashMap.newKeySet<String>()
+        val corsBlockedHosts = ConcurrentHashMap.newKeySet<String>()
         val lastPreviewMs = AtomicLong(0L)
         persistSession(context, curSession)
 
@@ -311,11 +335,25 @@ object AutoWebPageCbzPilot {
             "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
         }
 
+        val chromeMajor = Regex("""Chrome/(\d+)\.""").find(effectiveUa)?.groupValues?.getOrNull(1)
+        val isMobileUa = effectiveUa.contains("Mobile", ignoreCase = true) || effectiveUa.contains("Android", ignoreCase = true)
+        val isWebViewUa = effectiveUa.contains("; wv", ignoreCase = true)
+        val secChUa = chromeMajor?.let {
+            val brand = if (isWebViewUa) "Android WebView" else "Google Chrome"
+            "\"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"$it\", \"$brand\";v=\"$it\""
+        }
+
+        fun cachedCookieForHost(url: String): String {
+            val host = hostOf(url)
+            if (host.isBlank()) return ""
+            return hostCookieCache.computeIfAbsent(host) {
+                runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+            }
+        }
+
         fun mergedCookies(url: String, referer: String): String {
-            val ck1 = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
-            val ck2 = if (referer.startsWith("http", true)) {
-                runCatching { CookieManager.getInstance().getCookie(referer).orEmpty() }.getOrDefault("")
-            } else ""
+            val ck1 = cachedCookieForHost(url)
+            val ck2 = if (referer.startsWith("http", true)) cachedCookieForHost(referer) else ""
             return when {
                 ck1.isBlank() -> ck2
                 ck2.isBlank() || ck1 == ck2 -> ck1
@@ -323,25 +361,43 @@ object AutoWebPageCbzPilot {
             }
         }
 
-        fun downloadDirectBytes(imgUrl: String, referer: String): Pair<ByteArray, String>? {
-            if (!imgUrl.startsWith("http", true)) return null
-            return runCatching {
-                val cookie = mergedCookies(imgUrl, referer)
-                val reqBuilder = Request.Builder()
-                    .url(imgUrl)
-                    .get()
-                    .header("User-Agent", effectiveUa)
-                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
-                if (referer.startsWith("http", true)) reqBuilder.header("Referer", referer)
-                if (cookie.isNotBlank()) reqBuilder.header("Cookie", cookie)
-
-                directClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val mime = resp.header("Content-Type").orEmpty()
-                    val body = resp.body?.bytes() ?: return@use null
-                    if (isValidImage(body, mime)) body to mime else null
+        suspend fun fetchImageDirect(imgUrl: String, referer: String): DirectAttempt {
+            if (!imgUrl.startsWith("http", true)) return DirectAttempt(null, "", 0, false)
+            val host = hostOf(imgUrl)
+            if (host.isNotBlank() && host in directBlockedHosts) {
+                return DirectAttempt(null, "", 403, true)
+            }
+            val cookie = mergedCookies(imgUrl, referer)
+            val res = FastGalleryCbzEngine.fetchOriginalImage(
+                context = context,
+                url = imgUrl,
+                referer = referer,
+                cookies = cookie,
+                userAgent = effectiveUa,
+                originOf = { originOf(it) },
+                timeoutMs = DIRECT_TIMEOUT_MS
+            )
+            if (res.bytes.isNotEmpty() && isValidImage(res.bytes, res.contentType)) {
+                if (host.isNotBlank()) {
+                    host403Streaks.remove(host)
+                    learnedWinHost[host] = (learnedWinHost[host] ?: 0) + 1
                 }
-            }.getOrNull()
+                return DirectAttempt(res.bytes, res.contentType.orEmpty(), res.statusCode, false)
+            }
+            if (host.isNotBlank()) {
+                if (res.cfChallenged) {
+                    val streak = host403Streaks.computeIfAbsent(host) { AtomicInteger(0) }.incrementAndGet()
+                    if (streak >= CLOUDFLARE_HOST_SKIP_THRESHOLD) {
+                        directBlockedHosts.add(host)
+                    }
+                } else if (res.statusCode == 404) {
+                    val key = dirExtKeyOf(imgUrl)
+                    if (key != null) {
+                        deadDirExtCounts.computeIfAbsent(key) { AtomicInteger(0) }.incrementAndGet()
+                    }
+                }
+            }
+            return DirectAttempt(null, res.contentType.orEmpty(), res.statusCode, res.cfChallenged)
         }
 
         /**
@@ -350,6 +406,8 @@ object AutoWebPageCbzPilot {
          */
         fun fetchImageUrlFromViewerHtml(viewerUrl: String, referer: String): String? {
             if (!viewerUrl.startsWith("http", true)) return null
+            val host = hostOf(viewerUrl)
+            if (host.isNotBlank() && host in directBlockedHosts) return null
             return runCatching {
                 val cookie = mergedCookies(viewerUrl, referer)
                 val reqBuilder = Request.Builder()
@@ -357,10 +415,18 @@ object AutoWebPageCbzPilot {
                     .get()
                     .header("User-Agent", effectiveUa)
                     .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+                    .header("Accept-Language", "es-ES,es;q=0.9,en-US;q=0.8,en;q=0.7")
+                if (secChUa != null) {
+                    reqBuilder.header("Sec-CH-UA", secChUa)
+                    reqBuilder.header("Sec-CH-UA-Mobile", if (isMobileUa) "?1" else "?0")
+                    if (effectiveUa.contains("Android", ignoreCase = true)) {
+                        reqBuilder.header("Sec-CH-UA-Platform", "\"Android\"")
+                    }
+                }
                 if (referer.startsWith("http", true)) reqBuilder.header("Referer", referer)
                 if (cookie.isNotBlank()) reqBuilder.header("Cookie", cookie)
 
-                directClient.newCall(reqBuilder.build()).execute().use { resp ->
+                htmlClient.newCall(reqBuilder.build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
                     val html = resp.body?.string().orEmpty()
                     if (html.length < 64) return@use null
@@ -394,7 +460,7 @@ object AutoWebPageCbzPilot {
         fun emitPreviewThrottled(pageNum: Int, bytes: ByteArray) {
             val now = SystemClock.elapsedRealtime()
             val prev = lastPreviewMs.get()
-            if (prev != 0L && now - prev < 180L) return
+            if (prev != 0L && now - prev < 160L) return
             lastPreviewMs.set(now)
             runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -437,7 +503,7 @@ object AutoWebPageCbzPilot {
                 ProgressUpdate(
                     session = snapshot,
                     currentIndex = idx + 1,
-                    phaseText = "Descargando directo (${snapshot.savedCount}/$total)…",
+                    phaseText = "Descargando ${snapshot.savedCount}/$total…",
                     resolutionText = resTxt
                 )
             )
@@ -454,13 +520,22 @@ object AutoWebPageCbzPilot {
             val base = (listOfNotNull(item.highResUrl.takeIf { it.startsWith("http", true) }) +
                 resolved +
                 listOfNotNull(item.url.takeIf { it.startsWith("http", true) })).distinct()
-            return prioritizeByLearnedExt(base, learnedDirExt)
+
+            // Filter out (dir|ext) patterns that already 404'd ≥ 2 times (unless it's the only candidate)
+            val alive = base.filter { u ->
+                val key = dirExtKeyOf(u) ?: return@filter true
+                val misses = deadDirExtCounts[key]?.get() ?: 0
+                misses < 2
+            }.ifEmpty { base }
+
+            return prioritizeCandidates(alive, learnedDirExt, learnedWinHost)
         }
 
         /**
-         * Fast direct download attempt for a single item (NO WebView rendering wait!).
+         * Fast 1-by-1 direct download (HTTP/3 QUIC via HttpEngine when API 34+, zero WebView wait,
+         * zero wasted 404 double-Referer retries, skips learned dead extensions immediately).
          */
-        fun tryDirectDownloadItem(idx: Int): Boolean {
+        suspend fun tryDirectDownloadItem(idx: Int): Boolean {
             val item = synchronized(stateLock) { mutableItems[idx] }
             if (item.done) return true
 
@@ -474,26 +549,37 @@ object AutoWebPageCbzPilot {
 
             val ref = item.viewerPageUrl.ifBlank { curSession.originalGalleryUrl }
             val cands = buildCandidates(item)
-
-            // 1. Try resolved direct full-res candidates immediately (zero HTML load!)
             val nonThumbFirst = cands.sortedBy { if (WebPageImageScanner.isLikelyThumbnailUrl(it)) 1 else 0 }
-            for (cand in nonThumbFirst.take(6)) {
+
+            for (cand in nonThumbFirst.take(5)) {
+                if (!isActive) throw CancellationException()
                 val isThumb = WebPageImageScanner.isLikelyThumbnailUrl(cand)
                 if (isThumb && item.viewerPageUrl.isNotBlank()) continue
-                val got = downloadDirectBytes(cand, ref)
-                    ?: (if (ref != curSession.originalGalleryUrl) downloadDirectBytes(cand, curSession.originalGalleryUrl) else null)
-                if (got != null) {
-                    if (commitSavedImage(idx, got.first, cand, got.second)) return true
+                val attempt = fetchImageDirect(cand, ref)
+                if (attempt.bytes != null) {
+                    if (commitSavedImage(idx, attempt.bytes, cand, attempt.mime)) return true
                 }
+                // Only retry alternate Referer on 401/403 (hotlink check), NEVER waste an RTT on 404!
+                if ((attempt.statusCode == 401 || attempt.statusCode == 403) &&
+                    !attempt.cfChallenged &&
+                    ref != curSession.originalGalleryUrl
+                ) {
+                    val alt = fetchImageDirect(cand, curSession.originalGalleryUrl)
+                    if (alt.bytes != null) {
+                        if (commitSavedImage(idx, alt.bytes, cand, alt.mime)) return true
+                    }
+                }
+                // If this host actively challenged Cloudflare, stop burning time on other candidates on same host
+                if (attempt.cfChallenged && hostOf(cand) in directBlockedHosts) break
             }
 
-            // 2. If viewerPageUrl exists, fetch ONLY the tiny HTML text to grab the exact <img src> URL
+            // If viewerPageUrl exists, fetch ONLY the tiny HTML text to grab the exact <img src> URL
             if (item.viewerPageUrl.startsWith("http", true)) {
                 val htmlImgUrl = fetchImageUrlFromViewerHtml(item.viewerPageUrl, curSession.originalGalleryUrl)
                 if (!htmlImgUrl.isNullOrBlank()) {
-                    val got = downloadDirectBytes(htmlImgUrl, item.viewerPageUrl)
-                    if (got != null) {
-                        if (commitSavedImage(idx, got.first, htmlImgUrl, got.second)) return true
+                    val attempt = fetchImageDirect(htmlImgUrl, item.viewerPageUrl)
+                    if (attempt.bytes != null) {
+                        if (commitSavedImage(idx, attempt.bytes, htmlImgUrl, attempt.mime)) return true
                     }
                 }
             }
@@ -501,8 +587,8 @@ object AutoWebPageCbzPilot {
             return false
         }
 
-        // --- WebView helpers ONLY for items where direct HTTP was blocked (e.g. Cloudflare) ---
-        suspend fun evalJs(script: String, timeoutMs: Long = 3_500L): String? {
+        // --- WebView helpers ONLY when direct HTTP was blocked/missed ---
+        suspend fun evalJs(script: String, timeoutMs: Long = 3_000L): String? {
             return withTimeoutOrNull(timeoutMs) {
                 suspendCancellableCoroutine { cont ->
                     mainHandler.post {
@@ -531,10 +617,6 @@ object AutoWebPageCbzPilot {
             runCatching { webView.url.orEmpty() }.getOrDefault("")
         }
 
-        /**
-         * Reads the `<img src>` URL the INSTANT it appears in the DOM — does NOT wait for
-         * the image to finish downloading or decoding (`im.complete` NOT required!).
-         */
         suspend fun grabDomImageSrcFast(targetUrl: String, referer: String, prevUrl: String): String? {
             loadInWebView(targetUrl, referer)
             val deadline = SystemClock.elapsedRealtime() + DOM_SRC_WAIT_MS
@@ -568,7 +650,7 @@ object AutoWebPageCbzPilot {
 
             while (SystemClock.elapsedRealtime() < deadline) {
                 if (!isActive) throw CancellationException()
-                val raw = decodeJsString(evalJs(probeJs, 2_000L))
+                val raw = decodeJsString(evalJs(probeJs, 1_800L))
                 if (raw.startsWith("{")) {
                     val obj = runCatching { JSONObject(raw) }.getOrNull()
                     if (obj != null) {
@@ -585,13 +667,15 @@ object AutoWebPageCbzPilot {
             return null
         }
 
-        suspend fun fetchViaWebView(imgUrl: String): Pair<ByteArray, String>? {
+        suspend fun fetchViaWebView(imgUrl: String, forceSameOrigin: Boolean = false): Pair<ByteArray, String>? {
+            val host = hostOf(imgUrl)
+            if (!forceSameOrigin && host.isNotBlank() && host in corsBlockedHosts) return null
             val startJs = """
                 (function() {
                   window.__kuroA1State = 'loading';
                   window.__kuroA1B64 = '';
                   window.__kuroA1Mime = '';
-                  fetch(${JSONObject.quote(imgUrl)}, { credentials: 'include' })
+                  fetch(${JSONObject.quote(imgUrl)}, { credentials: 'include', cache: 'force-cache' })
                     .then(function(r) {
                       if (!r.ok) { window.__kuroA1State = 'err:' + r.status; return null; }
                       window.__kuroA1Mime = r.headers.get('content-type') || '';
@@ -610,32 +694,35 @@ object AutoWebPageCbzPilot {
                       fr.onerror = function() { window.__kuroA1State = 'err:fr'; };
                       fr.readAsDataURL(b);
                     })
-                    .catch(function() { window.__kuroA1State = 'err:fetch'; });
+                    .catch(function() { window.__kuroA1State = 'err:cors'; });
                   return 'ok';
                 })();
             """.trimIndent()
-            if (evalJs(startJs, 2_500L) == null) return null
+            if (evalJs(startJs, 2_000L) == null) return null
 
-            val waitEnd = SystemClock.elapsedRealtime() + 12_000L
+            val waitEnd = SystemClock.elapsedRealtime() + 10_000L
             var state = "loading"
             while (SystemClock.elapsedRealtime() < waitEnd) {
                 if (!isActive) throw CancellationException()
-                state = decodeJsString(evalJs("window.__kuroA1State || ''", 2_000L))
+                state = decodeJsString(evalJs("window.__kuroA1State || ''", 1_500L))
                 if (state == "done" || state.startsWith("err:")) break
-                delay(80L)
+                delay(50L)
             }
             if (state != "done") {
-                evalJs("window.__kuroA1B64='';window.__kuroA1State='';", 1_000L)
+                if (state == "err:cors" && !forceSameOrigin && host.isNotBlank() && originOf(imgUrl) != originOf(getWebViewUrl())) {
+                    corsBlockedHosts.add(host)
+                }
+                evalJs("window.__kuroA1B64='';window.__kuroA1State='';", 800L)
                 return null
             }
             val metaRaw = decodeJsString(
-                evalJs("JSON.stringify({len:(window.__kuroA1B64||'').length,mime:window.__kuroA1Mime||''})", 2_000L)
+                evalJs("JSON.stringify({len:(window.__kuroA1B64||'').length,mime:window.__kuroA1Mime||''})", 1_500L)
             )
             val meta = runCatching { JSONObject(metaRaw) }.getOrNull() ?: return null
             val totalLen = meta.optInt("len", 0)
             val mime = meta.optString("mime", "")
             if (totalLen <= 0 || totalLen > 45_000_000) {
-                evalJs("window.__kuroA1B64='';window.__kuroA1State='';", 1_000L)
+                evalJs("window.__kuroA1B64='';window.__kuroA1State='';", 800L)
                 return null
             }
             val sb = StringBuilder(totalLen)
@@ -648,7 +735,7 @@ object AutoWebPageCbzPilot {
                 sb.append(chunk)
                 offset = end
             }
-            evalJs("window.__kuroA1B64='';window.__kuroA1State='';", 1_000L)
+            evalJs("window.__kuroA1B64='';window.__kuroA1State='';", 800L)
             val bytes = runCatching { Base64.decode(sb.toString(), Base64.DEFAULT) }.getOrNull() ?: return null
             return if (isValidImage(bytes, mime)) bytes to mime else null
         }
@@ -663,44 +750,71 @@ object AutoWebPageCbzPilot {
                 ProgressUpdate(
                     session = synchronized(stateLock) { curSession },
                     currentIndex = idx + 1,
-                    phaseText = "Rescatando ${idx + 1}/$total…"
+                    phaseText = "Descargando ${idx + 1}/$total…"
                 )
             )
+
+            // If we already know the direct host is Cloudflare-blocked & we have a direct non-thumb URL,
+            // jump straight to loading that image origin so fetch() is 100% same-origin (no wasted viewer hop!)
+            val directNonThumb = buildCandidates(item).firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
+            if (directNonThumb != null && hostOf(directNonThumb) in directBlockedHosts) {
+                loadInWebView(directNonThumb, item.viewerPageUrl.ifBlank { curSession.originalGalleryUrl })
+                val sameOrig = fetchViaWebView(directNonThumb, forceSameOrigin = true)
+                if (sameOrig != null) {
+                    return commitSavedImage(idx, sameOrig.first, directNonThumb, sameOrig.second)
+                }
+            }
 
             val openUrl = item.viewerPageUrl.ifBlank { item.highResUrl.ifBlank { item.url } }
             if (!openUrl.startsWith("http", true)) return false
 
             val prevUrl = getWebViewUrl()
             val domSrc = grabDomImageSrcFast(openUrl, curSession.originalGalleryUrl, prevUrl)
+                ?: directNonThumb
                 ?: item.highResUrl.ifBlank { item.url }
 
-            // Try direct HTTP immediately with the newly discovered src (NO waiting for im.complete!)
-            var got: Pair<ByteArray, String>? = if (domSrc.startsWith("data:image/", true)) {
-                decodeDataUri(domSrc)
-            } else {
-                downloadDirectBytes(domSrc, openUrl)
-                    ?: downloadDirectBytes(domSrc, curSession.originalGalleryUrl)
+            // Refresh cookie cache for newly visited host (Cloudflare may have refreshed cf_clearance)
+            val domHost = hostOf(domSrc)
+            if (domHost.isNotBlank()) hostCookieCache.remove(domHost)
+
+            if (domSrc.startsWith("data:image/", true)) {
+                val decoded = decodeDataUri(domSrc)
+                if (decoded != null && isValidImage(decoded.first, decoded.second)) {
+                    return commitSavedImage(idx, decoded.first, "", decoded.second)
+                }
             }
 
-            // If Cloudflare/CORS blocked direct HTTP, use the live WebView's own fetch
-            if (got == null && (domSrc.startsWith("http", true) || domSrc.startsWith("blob:", true))) {
-                got = fetchViaWebView(domSrc)
+            // Try fast direct HTTP immediately if host isn't known Cloudflare-blocked
+            if (domSrc.startsWith("http", true) && domHost !in directBlockedHosts) {
+                val attempt = fetchImageDirect(domSrc, openUrl)
+                if (attempt.bytes != null) {
+                    return commitSavedImage(idx, attempt.bytes, domSrc, attempt.mime)
+                }
             }
-            if (got == null && domSrc.startsWith("http", true) && domSrc != openUrl) {
+
+            // Try WebView fetch (skips automatically if host was marked CORS-blocked)
+            if (domSrc.startsWith("http", true) || domSrc.startsWith("blob:", true)) {
+                val wvGot = fetchViaWebView(domSrc, forceSameOrigin = false)
+                if (wvGot != null) {
+                    return commitSavedImage(idx, wvGot.first, domSrc, wvGot.second)
+                }
+            }
+
+            // Last resort: navigate straight to image URL for guaranteed same-origin cache read
+            if (domSrc.startsWith("http", true) && domSrc != openUrl) {
                 loadInWebView(domSrc, openUrl)
-                delay(250L)
-                got = fetchViaWebView(domSrc)
-            }
-
-            if (got != null) {
-                return commitSavedImage(idx, got.first, domSrc, got.second)
+                delay(150L)
+                val wvSame = fetchViaWebView(domSrc, forceSameOrigin = true)
+                if (wvSame != null) {
+                    return commitSavedImage(idx, wvSame.first, domSrc, wvSame.second)
+                }
             }
             return false
         }
 
         var navigatedWebView = false
         try {
-            // Pass 1: strictly ONE BY ONE in exact selection order, zero parallel downloads, zero im.complete wait!
+            // Pass 1: strictly ONE BY ONE in exact selection order, zero parallel downloads
             val total = mutableItems.size
             val missed = mutableListOf<Int>()
             for (idx in mutableItems.indices) {
@@ -788,6 +902,26 @@ object AutoWebPageCbzPilot {
         )
     }
 
+    private fun hostOf(url: String): String =
+        runCatching { URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+
+    private fun originOf(url: String): String {
+        return runCatching {
+            val u = URI(url)
+            val scheme = u.scheme?.lowercase(Locale.ROOT) ?: return ""
+            val host = u.host?.lowercase(Locale.ROOT) ?: return ""
+            val port = if (u.port > 0 && u.port != 80 && u.port != 443) ":${u.port}" else ""
+            "$scheme://$host$port"
+        }.getOrDefault("")
+    }
+
+    private fun dirExtKeyOf(url: String): String? {
+        val clean = url.substringBefore('?').substringBefore('#')
+        val dir = clean.substringBeforeLast('/', "")
+        val ext = clean.substringAfterLast('.', "").lowercase(Locale.ROOT).let { if (it == "jpeg") "jpg" else it }
+        return if (dir.isNotBlank() && ext in setOf("jpg", "png", "webp", "avif", "gif")) "$dir|$ext" else null
+    }
+
     private fun extractMainImageUrlFromHtml(html: String, baseUrl: String): String? {
         val patterns = listOf(
             Regex("""<img[^>]+(?:data-original|data-full|data-lazy-src|src)\s*=\s*["']([^"']+\.(?:jpg|jpeg|png|webp|avif|gif)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE),
@@ -817,16 +951,19 @@ object AutoWebPageCbzPilot {
         }
     }
 
-    private fun prioritizeByLearnedExt(
+    private fun prioritizeCandidates(
         candidates: List<String>,
-        learned: ConcurrentHashMap<String, String>
+        learnedDirExt: ConcurrentHashMap<String, String>,
+        learnedWinHost: ConcurrentHashMap<String, Int>
     ): List<String> {
-        if (learned.isEmpty() || candidates.size <= 1) return candidates
+        if (candidates.size <= 1) return candidates
         return candidates.sortedByDescending { u ->
             val clean = u.substringBefore('?').substringBefore('#')
             val dir = clean.substringBeforeLast('/', "")
             val ext = clean.substringAfterLast('.', "").lowercase(Locale.ROOT).let { if (it == "jpeg") "jpg" else it }
-            if (learned[dir] == ext) 1 else 0
+            val extScore = if (learnedDirExt[dir] == ext) 1000 else 0
+            val hostScore = (learnedWinHost[hostOf(u)] ?: 0).coerceAtMost(50)
+            extScore + hostScore
         }
     }
 

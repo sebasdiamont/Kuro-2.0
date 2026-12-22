@@ -1,10 +1,12 @@
-COPIA DE SEGURIDAD — Seleccionar imágenes + AutoWebPageCbzPilot
+COPIA DE SEGURIDAD — Seleccionar imágenes + AutoWebPageCbzPilot (última versión funcional)
 Fecha: 2026-12-22
-Estado: Versión funcional intacta (NO MODIFICAR)
+Estado: Versión actualizada funcional con FastGalleryCbzEngine HTTP/3 QUIC (NO MODIFICAR)
 
 Archivos guardados y rutas originales para restaurar:
 - AutoWebPageCbzPilot.kt
     -> app/src/main/java/com/example/data/web/AutoWebPageCbzPilot.kt
+- FastGalleryCbzEngine.kt
+    -> app/src/main/java/com/example/data/web/FastGalleryCbzEngine.kt
 - WebImageSelectionHud.kt
     -> app/src/main/java/com/example/ui/screens/WebImageSelectionHud.kt
 - WebInteractiveImageSelector.kt

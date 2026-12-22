@@ -213,7 +213,8 @@ object FastGalleryCbzEngine {
             headers: Map<String, String>,
             onHeaders200: () -> Unit,
             onChunk: (ByteArray, Int) -> Unit,
-            onComplete: (statusCode: Int, contentType: String?, retryAfter: String?, cfMitigated: String?, negotiatedProtocol: String, bodyBytes: ByteArray?, failed: Boolean) -> Unit
+            onComplete: (statusCode: Int, contentType: String?, retryAfter: String?, cfMitigated: String?, negotiatedProtocol: String, bodyBytes: ByteArray?, failed: Boolean) -> Unit,
+            onContentRange: (statusCode: Int, contentRange: String?) -> Unit = { _, _ -> }
         ): CancellableHandle {
             val cancelled = AtomicBoolean(false)
             val finished = AtomicBoolean(false)
@@ -256,9 +257,11 @@ object FastGalleryCbzEngine {
                     contentType = findHeaderIgnoreCase(hdrMap, "content-type")
                     retryAfter = findHeaderIgnoreCase(hdrMap, "retry-after")
                     cfMitigated = findHeaderIgnoreCase(hdrMap, "cf-mitigated")
+                    val contentRange = findHeaderIgnoreCase(hdrMap, "content-range")
                     if (statusCode in 200..299) {
                         if (!headersNotified) {
                             headersNotified = true
+                            onContentRange(statusCode, contentRange)
                             onHeaders200()
                         }
                         val buf = ByteBuffer.allocateDirect(QUIC_DIRECT_BUF_BYTES)
@@ -357,13 +360,15 @@ object FastGalleryCbzEngine {
         val contentType: String?,
         val protocol: String,
         val statusCode: Int,
-        val cfChallenged: Boolean = false
+        val cfChallenged: Boolean = false,
+        val contentRange: String? = null
     )
 
     /**
      * Fetches a single original full-res image using the process-wide singleton HTTP/3 QUIC
      * `HttpEngine` (Android 14+) or multi-socket HTTP/1.1 OkHttp client, inheriting live cookies,
-     * dynamic Chromium `Sec-CH-UA*` headers, exact `Referer`, and Cloudflare `cf-mitigated` detection.
+     * dynamic Chromium `Sec-CH-UA*` headers, exact `Referer`, optional HTTP `Range`, and
+     * Cloudflare `cf-mitigated` detection.
      */
     suspend fun fetchOriginalImage(
         context: Context,
@@ -373,6 +378,8 @@ object FastGalleryCbzEngine {
         userAgent: String,
         originOf: (String) -> String,
         timeoutMs: Long = 16_000L,
+        rangeHeader: String? = null,
+        onResponseMeta: (statusCode: Int, contentRange: String?) -> Unit = { _, _ -> },
         onChunkBytes: (Int) -> Unit = {}
     ): SingleFetchResult = withContext(Dispatchers.IO) {
         val host = runCatching { URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
@@ -415,10 +422,12 @@ object FastGalleryCbzEngine {
             MaxUrlResolver.getRequiredHeaders(url, referer).forEach { (k, v) ->
                 if (k.isNotBlank() && v.isNotBlank()) put(k, v)
             }
+            if (!rangeHeader.isNullOrBlank()) put("Range", rangeHeader)
             if (mergedCookies.isNotBlank()) put("Cookie", mergedCookies)
         }
 
         val resultDef = CompletableDeferred<SingleFetchResult>()
+        val contentRangeRef = AtomicReference<String?>(null)
         val useHttpEngine = !httpEngineDisabled &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             runCatching { Api34HttpEngineHolder.getOrCreate(context) != null }.getOrDefault(false)
@@ -426,7 +435,7 @@ object FastGalleryCbzEngine {
         var handle: CancellableHandle? = null
         val timeoutTask = hedgeScheduler.schedule({
             handle?.cancel()
-            resultDef.complete(SingleFetchResult(ByteArray(0), null, "timeout", 0, false))
+            resultDef.complete(SingleFetchResult(ByteArray(0), null, "timeout", 0, false, null))
         }, timeoutMs.coerceIn(4_000L, 45_000L), TimeUnit.MILLISECONDS)
 
         val onDone: (Int, String?, String?, String?, String, ByteArray?, Boolean) -> Unit =
@@ -434,11 +443,16 @@ object FastGalleryCbzEngine {
                 timeoutTask.cancel(false)
                 val challenged = cfMit.equals("challenge", ignoreCase = true) || code == 403
                 if (!failed && code in 200..299 && bytes != null && bytes.isNotEmpty()) {
-                    resultDef.complete(SingleFetchResult(bytes, cType, proto.ifBlank { "ok" }, code, false))
+                    resultDef.complete(SingleFetchResult(bytes, cType, proto.ifBlank { "ok" }, code, false, contentRangeRef.get()))
                 } else {
-                    resultDef.complete(SingleFetchResult(ByteArray(0), cType, proto, code, challenged))
+                    resultDef.complete(SingleFetchResult(ByteArray(0), cType, proto, code, challenged, contentRangeRef.get()))
                 }
             }
+
+        val metaCb: (Int, String?) -> Unit = { code, cr ->
+            contentRangeRef.set(cr)
+            onResponseMeta(code, cr)
+        }
 
         try {
             handle = if (useHttpEngine && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -450,7 +464,8 @@ object FastGalleryCbzEngine {
                         headers = headers,
                         onHeaders200 = {},
                         onChunk = { _, n -> if (n > 0) onChunkBytes(n) },
-                        onComplete = onDone
+                        onComplete = onDone,
+                        onContentRange = metaCb
                     )
                 } else {
                     startOkHttp1Get(
@@ -458,7 +473,8 @@ object FastGalleryCbzEngine {
                         headers = headers,
                         onHeaders200 = {},
                         onChunkBytes = { n -> if (n > 0) onChunkBytes(n) },
-                        onComplete = onDone
+                        onComplete = onDone,
+                        onContentRange = metaCb
                     )
                 }
             } else {
@@ -467,7 +483,8 @@ object FastGalleryCbzEngine {
                     headers = headers,
                     onHeaders200 = {},
                     onChunkBytes = { n -> if (n > 0) onChunkBytes(n) },
-                    onComplete = onDone
+                    onComplete = onDone,
+                    onContentRange = metaCb
                 )
             }
             resultDef.await()
@@ -1067,7 +1084,8 @@ object FastGalleryCbzEngine {
         headers: Map<String, String>,
         onHeaders200: () -> Unit,
         onChunkBytes: (Int) -> Unit,
-        onComplete: (statusCode: Int, contentType: String?, retryAfter: String?, cfMitigated: String?, negotiatedProtocol: String, bodyBytes: ByteArray?, failed: Boolean) -> Unit
+        onComplete: (statusCode: Int, contentType: String?, retryAfter: String?, cfMitigated: String?, negotiatedProtocol: String, bodyBytes: ByteArray?, failed: Boolean) -> Unit,
+        onContentRange: (statusCode: Int, contentRange: String?) -> Unit = { _, _ -> }
     ): CancellableHandle {
         val reqBuilder = Request.Builder().url(url).get()
         headers.forEach { (k, v) ->
@@ -1093,11 +1111,13 @@ object FastGalleryCbzEngine {
                     val cType = resp.header("Content-Type")
                     val rAfter = resp.header("Retry-After")
                     val cfMit = resp.header("cf-mitigated")
+                    val contentRange = resp.header("Content-Range")
                     val proto = resp.protocol.toString()
                     if (!resp.isSuccessful) {
                         finishOnce(code, cType, rAfter, cfMit, proto, null, false)
                         return@use
                     }
+                    onContentRange(code, contentRange)
                     onHeaders200()
                     val body = resp.body ?: run {
                         finishOnce(code, cType, rAfter, cfMit, proto, null, true)
