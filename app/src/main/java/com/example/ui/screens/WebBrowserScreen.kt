@@ -1778,39 +1778,125 @@ fun WebBrowserScreen(
         }
         val liveUa = runCatching { webView.settings.userAgentString.orEmpty() }.getOrDefault("")
         val liveCookies = runCatching { CookieManager.getInstance().getCookie(liveUrl).orEmpty() }.getOrDefault("")
-        val seenUrls = LinkedHashSet<String>()
-        val entries = mutableListOf<GalleryZipPageEntry>()
-        snapshot.chapters.filter { it.items.isNotEmpty() }.forEach { ch ->
-            ch.items.forEach { item ->
-                val rawCand = item.highResUrl?.takeIf { it.isNotBlank() } ?: item.url
-                val upgraded = upgradeGalleryThumbUrlForZip(rawCand.trim())
-                val rawClean = item.url.trim()
-                val validPrimary = upgraded.startsWith("http", ignoreCase = true) || upgraded.startsWith("data:image/", ignoreCase = true)
-                val validFallback = rawClean.startsWith("http", ignoreCase = true) || rawClean.startsWith("data:image/", ignoreCase = true)
-                val primaryUrl = if (validPrimary) upgraded else if (validFallback) rawClean else ""
-                if (primaryUrl.isNotBlank() && seenUrls.add(primaryUrl)) {
-                    val fb = if (validFallback && rawClean != primaryUrl) rawClean else null
-                    entries.add(GalleryZipPageEntry(url = primaryUrl, fallbackUrl = fb))
-                }
-            }
-        }
-        if (entries.isEmpty()) {
-            resolveGalleryZipFallbackOrPrompt(webView, liveUrl, liveUrl)
-            return
-        }
         val safeTitle = DeviceDownloadExporter.sanitizeFilename(
             snapshot.mangaTitle.ifBlank { pageTitle.ifBlank { "imagenes_kuro" } },
             fallback = "imagenes_kuro"
         ).removeSuffix(".zip").removeSuffix(".cbz")
-        pendingExternalDownload = ExternalWebDownloadRequest(
-            url = null,
-            referer = liveUrl,
-            cookies = liveCookies,
-            userAgent = liveUa,
-            initialFilename = "$safeTitle.zip",
-            mimeType = "application/zip",
-            galleryPageUrls = entries
-        )
+
+        fun buildEntriesFromSelection(galleryEntries: List<GalleryZipPageEntry>): List<GalleryZipPageEntry> {
+            val pageNumRe = Regex("""(?:^|/)(\d+)t?\.(?:jpe?g|png|webp|gif|avif)(?:\.(?:jpe?g|png|webp|gif|avif))?(?:[?#]|$)""", RegexOption.IGNORE_CASE)
+            val byExactUrl = HashMap<String, GalleryZipPageEntry>(galleryEntries.size * 2)
+            val byPageNum = HashMap<String, GalleryZipPageEntry>(galleryEntries.size)
+            galleryEntries.forEach { ge ->
+                byExactUrl[ge.url] = ge
+                ge.fallbackUrls.forEach { fb -> byExactUrl.putIfAbsent(fb, ge) }
+                pageNumRe.find(ge.url)?.groupValues?.getOrNull(1)?.let { num ->
+                    byPageNum.putIfAbsent(num, ge)
+                }
+            }
+            val seenUrls = LinkedHashSet<String>()
+            val out = mutableListOf<GalleryZipPageEntry>()
+            snapshot.chapters.filter { it.items.isNotEmpty() }.forEach { ch ->
+                ch.items.forEach { item ->
+                    val rawClean = item.url.trim()
+                    val highClean = item.highResUrl?.trim().orEmpty()
+                    val matchedGallery = byExactUrl[highClean]
+                        ?: byExactUrl[rawClean]
+                        ?: pageNumRe.find(rawClean)?.groupValues?.getOrNull(1)?.let { byPageNum[it] }
+                    if (matchedGallery != null) {
+                        if (seenUrls.add(matchedGallery.url)) {
+                            val extraFb = listOfNotNull(
+                                rawClean.takeIf { it.startsWith("http", true) && it != matchedGallery.url }
+                            )
+                            out.add(
+                                matchedGallery.copy(
+                                    fallbackUrls = (matchedGallery.fallbackUrls + extraFb).distinct()
+                                )
+                            )
+                        }
+                    } else {
+                        val cands = LinkedHashSet<String>()
+                        val rawCand = highClean.ifBlank { rawClean }
+                        val upgraded = upgradeGalleryThumbUrlForZip(rawCand)
+                        if (upgraded.startsWith("http", true) || upgraded.startsWith("data:image/", true)) {
+                            cands.add(upgraded)
+                        }
+                        item.candidateUrls
+                            .asSequence()
+                            .map { it.trim() }
+                            .filter { it.startsWith("http", true) || it.startsWith("data:image/", true) }
+                            .filter { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
+                            .take(4)
+                            .forEach { cands.add(it) }
+                        if (rawClean.startsWith("http", true) || rawClean.startsWith("data:image/", true)) {
+                            cands.add(rawClean)
+                        }
+                        val first = cands.firstOrNull()
+                        if (first != null && seenUrls.add(first)) {
+                            out.add(
+                                GalleryZipPageEntry(
+                                    url = first,
+                                    fallbackUrls = cands.drop(1)
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            return out
+        }
+
+        if (webHolder.isWebViewDead(webView)) {
+            val entries = buildEntriesFromSelection(emptyList())
+            if (entries.isEmpty()) {
+                showMessageState(s.t("No se detectaron imágenes descargables.", "No downloadable images detected."))
+            } else {
+                pendingExternalDownload = ExternalWebDownloadRequest(
+                    url = null,
+                    referer = liveUrl,
+                    cookies = liveCookies,
+                    userAgent = liveUa,
+                    initialFilename = "$safeTitle.zip",
+                    mimeType = "application/zip",
+                    galleryPageUrls = entries
+                )
+            }
+            return
+        }
+
+        webView.post {
+            if (webHolder.isWebViewDead(webView)) return@post
+            webView.evaluateJavascript(GALLERY_ZIP_EXTRACTOR_JS) { raw ->
+                val parsed = parseGalleryZipMetadata(raw, liveUrl)
+                val galleryEntries = parsed?.second.orEmpty()
+                val selectedAllVisible = snapshot.detectedOnPageCount > 0 &&
+                    snapshot.totalSelectedCount >= snapshot.detectedOnPageCount &&
+                    galleryEntries.size >= snapshot.totalSelectedCount
+                val entries = if (selectedAllVisible) {
+                    galleryEntries
+                } else {
+                    buildEntriesFromSelection(galleryEntries).ifEmpty { galleryEntries }
+                }
+                if (entries.isEmpty()) {
+                    showMessageState(
+                        s.t(
+                            "No se detectaron imágenes descargables en esta página.",
+                            "No downloadable images detected on this page."
+                        )
+                    )
+                } else {
+                    pendingExternalDownload = ExternalWebDownloadRequest(
+                        url = null,
+                        referer = liveUrl,
+                        cookies = liveCookies,
+                        userAgent = liveUa,
+                        initialFilename = "$safeTitle.zip",
+                        mimeType = "application/zip",
+                        galleryPageUrls = entries
+                    )
+                }
+            }
+        }
     }
 
     LaunchedEffect(currentUrl) {
@@ -8039,7 +8125,7 @@ private fun BookmarkFolderPickerDialog(
 
 private data class GalleryZipPageEntry(
     val url: String,
-    val fallbackUrl: String? = null
+    val fallbackUrls: List<String> = emptyList()
 )
 
 private data class ExternalWebDownloadRequest(
@@ -8776,7 +8862,7 @@ private val GALLERY_ZIP_EXTRACTOR_JS = """
             .replace(/^(https?:\/\/)t\.3hentai\.net\//i, '$1cdn.3hentai.net/')
             .replace(/^(https?:\/\/)t(\d*)\.hentaifox\.com\//i, '$1i$2.hentaifox.com/')
             .replace(/^(https?:\/\/)t(\d*)\.imhentai\.xxx\//i, '$1m$2.imhentai.xxx/')
-            .replace(/(\/\d+)t(\.(?:jpe?g|png|webp|gif|avif))(\?.*)?$/i, '$1$2');
+            .replace(/(\/\d+)t(\.(?:jpe?g|png|webp|gif|avif)(?:\.(?:jpe?g|png|webp|gif|avif))?)(\?.*)?$/i, '$1$2');
         }
 
         // 1) nhentai.xxx / clones con window.g_th + cover
@@ -8877,7 +8963,8 @@ private val GALLERY_ZIP_EXTRACTOR_JS = """
           }
           if (items.length === 0) {
             var bgNodes = document.querySelectorAll('div, figure, a, span');
-            for (var bi = 0; bi < bgNodes.length && items.length < 200; bi++) {
+            var bgLimit = Math.min(bgNodes.length, 300);
+            for (var bi = 0; bi < bgLimit && items.length < 200; bi++) {
               var el = bgNodes[bi];
               if (el.className && ('' + el.className).indexOf('kuro-sel-') !== -1) continue;
               var br = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
@@ -8904,7 +8991,24 @@ private fun upgradeGalleryThumbUrlForZip(url: String): String = url
     .replace(Regex("""^(https?://)t\.3hentai\.net/""", RegexOption.IGNORE_CASE), "$1cdn.3hentai.net/")
     .replace(Regex("""^(https?://)t(\d*)\.hentaifox\.com/""", RegexOption.IGNORE_CASE), "$1i$2.hentaifox.com/")
     .replace(Regex("""^(https?://)t(\d*)\.imhentai\.xxx/""", RegexOption.IGNORE_CASE), "$1m$2.imhentai.xxx/")
-    .replace(Regex("""(/\d+)t(\.(?:jpe?g|png|webp|gif|avif))(\?.*)?$""", RegexOption.IGNORE_CASE), "$1$2")
+    .replace(Regex("""(/\d+)t(\.(?:jpe?g|png|webp|gif|avif)(?:\.(?:jpe?g|png|webp|gif|avif))?)(\?.*)?$""", RegexOption.IGNORE_CASE), "$1$2")
+
+private fun expandGalleryZipFallbacks(primary: String, rawFallback: String?): List<String> {
+    val out = LinkedHashSet<String>()
+    val doubleExtRe = Regex("""^(https?://[^?#]+/\d+)\.(jpe?g|png|gif|avif)\.webp([?#].*)?$""", RegexOption.IGNORE_CASE)
+    val m = doubleExtRe.find(primary)
+    if (m != null) {
+        val base = m.groupValues[1]
+        val origExt = m.groupValues[2]
+        val tail = m.groupValues[3]
+        out.add("$base.$origExt$tail")
+        out.add("$base.webp$tail")
+    }
+    if (!rawFallback.isNullOrBlank() && rawFallback != primary) {
+        out.add(rawFallback)
+    }
+    return out.toList()
+}
 
 private fun parseGalleryZipMetadata(rawEval: String?, sourceUrl: String): Pair<String, List<GalleryZipPageEntry>>? {
     if (rawEval.isNullOrBlank() || rawEval == "null") return null
@@ -8922,7 +9026,7 @@ private fun parseGalleryZipMetadata(rawEval: String?, sourceUrl: String): Pair<S
                 val u = entry.optString("u").trim()
                 val f = entry.optString("f").trim().takeIf { it.isNotBlank() && it != u }
                 if (u.startsWith("http", ignoreCase = true) || u.startsWith("data:image/", ignoreCase = true)) {
-                    list.add(GalleryZipPageEntry(url = u, fallbackUrl = f))
+                    list.add(GalleryZipPageEntry(url = u, fallbackUrls = expandGalleryZipFallbacks(u, f)))
                 }
             }
         }
@@ -8932,7 +9036,7 @@ private fun parseGalleryZipMetadata(rawEval: String?, sourceUrl: String): Pair<S
                 for (i in 0 until urlsArr.length()) {
                     val u = urlsArr.optString(i).trim()
                     if (u.startsWith("http", ignoreCase = true) || u.startsWith("data:image/", ignoreCase = true)) {
-                        list.add(GalleryZipPageEntry(url = u))
+                        list.add(GalleryZipPageEntry(url = u, fallbackUrls = expandGalleryZipFallbacks(u, null)))
                     }
                 }
             }
@@ -8984,17 +9088,35 @@ private suspend fun packGalleryPagesToZip(
     val ua = userAgent.ifBlank {
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
     }
-    val refererOrigin = runCatching {
-        val u = java.net.URI(referer)
-        if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}" else ""
-    }.getOrDefault("")
+    val dispatcher = okhttp3.Dispatcher().apply {
+        maxRequests = 64
+        maxRequestsPerHost = 20
+    }
     val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS)
+        .dispatcher(dispatcher)
+        .connectionPool(okhttp3.ConnectionPool(20, 30, TimeUnit.SECONDS))
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
-    val sem = Semaphore(6)
+    val hostCookieCache = ConcurrentHashMap<String, String>()
+    fun cookiesForUrl(url: String): String {
+        val host = runCatching { java.net.URI(url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        val hostCk = if (host.isNotBlank()) {
+            hostCookieCache.getOrPut(host) {
+                runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+            }
+        } else {
+            ""
+        }
+        return when {
+            cookies.isBlank() -> hostCk
+            hostCk.isBlank() || hostCk == cookies -> cookies
+            else -> "$cookies; $hostCk"
+        }
+    }
+    val sem = Semaphore(16)
     val doneCount = AtomicInteger(0)
     try {
         val downloadedFiles = coroutineScope {
@@ -9002,7 +9124,7 @@ private suspend fun packGalleryPagesToZip(
                 async {
                     sem.withPermit {
                         var savedFile: File? = null
-                        val candidates = listOfNotNull(entry.url, entry.fallbackUrl).distinct()
+                        val candidates = (listOf(entry.url) + entry.fallbackUrls).distinct()
                         for (pageUrl in candidates) {
                             if (pageUrl.startsWith("data:image/", ignoreCase = true)) {
                                 val header = pageUrl.substringBefore(",")
@@ -9025,42 +9147,86 @@ private suspend fun packGalleryPagesToZip(
                                 continue
                             }
 
-                            val pageCookies = runCatching { CookieManager.getInstance().getCookie(pageUrl).orEmpty() }.getOrDefault("")
-                            val combinedCookies = listOf(cookies, pageCookies).filter { it.isNotBlank() }.joinToString("; ")
+                            val combinedCookies = cookiesForUrl(pageUrl)
                             val reqBuilder = Request.Builder()
                                 .url(pageUrl)
                                 .header("User-Agent", ua)
-                                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
                                 .get()
                             if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
-                            if (refererOrigin.isNotBlank()) reqBuilder.header("Origin", refererOrigin)
                             if (combinedCookies.isNotBlank()) reqBuilder.header("Cookie", combinedCookies)
 
                             for (attempt in 0..1) {
+                                var permanentHttpFailure = false
                                 val resultFile = runCatching {
                                     client.newCall(reqBuilder.build()).execute().use { resp ->
+                                        val code = resp.code
+                                        if (code in listOf(400, 401, 403, 404, 410)) {
+                                            permanentHttpFailure = true
+                                            return@use null
+                                        }
                                         if (!resp.isSuccessful) return@use null
-                                        val bytes = resp.body?.bytes() ?: return@use null
-                                        if (bytes.size <= 256) return@use null
+                                        val cType = resp.header("Content-Type")
+                                        val mimeLow = cType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                                        if (mimeLow.contains("text/html") || mimeLow.contains("xhtml") || mimeLow.contains("application/json")) {
+                                            permanentHttpFailure = true
+                                            return@use null
+                                        }
+                                        val body = resp.body ?: return@use null
+                                        val tmpFile = File(tempDir, String.format(Locale.ROOT, "%04d.tmp", idx + 1))
+                                        val head = ByteArray(16)
+                                        var headLen = 0
+                                        var totalWritten = 0L
+                                        body.byteStream().use { inp ->
+                                            val buf = ByteArray(32 * 1024)
+                                            BufferedOutputStream(FileOutputStream(tmpFile), 64 * 1024).use { out ->
+                                                while (true) {
+                                                    val n = inp.read(buf)
+                                                    if (n <= 0) break
+                                                    if (headLen < head.size) {
+                                                        val copyHead = minOf(n, head.size - headLen)
+                                                        System.arraycopy(buf, 0, head, headLen, copyHead)
+                                                        headLen += copyHead
+                                                    }
+                                                    out.write(buf, 0, n)
+                                                    totalWritten += n
+                                                }
+                                            }
+                                        }
+                                        if (totalWritten <= 256L) {
+                                            runCatching { tmpFile.delete() }
+                                            return@use null
+                                        }
+                                        val headSlice = if (headLen == head.size) head else head.copyOf(headLen)
                                         val ext = detectImageExtFromBytesOrMime(
-                                            bytes = bytes,
-                                            contentType = resp.header("Content-Type"),
+                                            bytes = headSlice,
+                                            contentType = cType,
                                             sourceUrl = pageUrl
-                                        ) ?: return@use null
-                                        val outFile = File(tempDir, String.format(Locale.ROOT, "%04d.%s", idx + 1, ext))
-                                        outFile.writeBytes(bytes)
-                                        outFile
+                                        )
+                                        if (ext == null) {
+                                            runCatching { tmpFile.delete() }
+                                            permanentHttpFailure = true
+                                            return@use null
+                                        }
+                                        val finalFile = File(tempDir, String.format(Locale.ROOT, "%04d.%s", idx + 1, ext))
+                                        if (!tmpFile.renameTo(finalFile)) {
+                                            tmpFile.copyTo(finalFile, overwrite = true)
+                                            runCatching { tmpFile.delete() }
+                                        }
+                                        finalFile
                                     }
                                 }.getOrNull()
                                 if (resultFile != null && resultFile.length() > 256L) {
                                     savedFile = resultFile
                                     break
                                 }
+                                if (permanentHttpFailure) break
                             }
                             if (savedFile != null) break
                         }
                         val cur = doneCount.incrementAndGet()
-                        withContext(Dispatchers.Main) { onProgress(cur, total) }
+                        if (cur == 1 || cur == total || cur % 2 == 0) {
+                            withContext(Dispatchers.Main.immediate) { onProgress(cur, total) }
+                        }
                         savedFile
                     }
                 }
@@ -9070,6 +9236,7 @@ private suspend fun packGalleryPagesToZip(
             throw IllegalStateException("No se pudieron descargar las imágenes de esta página.")
         }
         ZipOutputStream(BufferedOutputStream(FileOutputStream(destZip), 64 * 1024)).use { zos ->
+            zos.setLevel(java.util.zip.Deflater.NO_COMPRESSION)
             val buf = ByteArray(64 * 1024)
             downloadedFiles.sortedBy { it.name }.forEach { imgFile ->
                 zos.putNextEntry(ZipEntry(imgFile.name))
@@ -9084,6 +9251,8 @@ private suspend fun packGalleryPagesToZip(
             }
         }
     } finally {
+        runCatching { client.dispatcher.executorService.shutdown() }
+        runCatching { client.connectionPool.evictAll() }
         runCatching { tempDir.deleteRecursively() }
     }
 }
