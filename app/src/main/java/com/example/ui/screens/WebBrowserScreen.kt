@@ -202,6 +202,7 @@ import com.example.data.web.DocumentWebTranslatorEngine
 import com.example.data.web.ExternalDownloadDestination
 import com.example.data.web.InPageWebTranslator
 import com.example.data.web.InteractiveImageSelectionState
+import com.example.data.web.InteractiveSelectedImageItem
 import com.example.data.web.InteractiveSelectedVideoItem
 import com.example.data.web.InteractiveSelectionChapter
 import com.example.data.web.InteractiveVideoSelectionState
@@ -210,6 +211,7 @@ import com.example.data.web.SniffedVideoStream
 import com.example.data.web.TelegramWebPhotoEngine
 import com.example.data.web.TelegramWebVideoEngine
 import com.example.data.web.UniversalPageVideoEngine
+import com.example.data.web.VideoQualityOption
 import com.example.data.web.WebBlobChunkAssembler
 import com.example.data.web.WebInteractiveImageSelector
 import com.example.data.web.WebInteractiveVideoSelector
@@ -3098,6 +3100,7 @@ fun WebBrowserScreen(
 
         autoWebImgPilotJob = ioScope.launch {
             var latestSession = session
+            var handedOffToFinalize = false
             try {
                 val res = com.example.data.web.AutoWebPageCbzPilot.runSession(
                     context = context,
@@ -3124,6 +3127,7 @@ fun WebBrowserScreen(
                 )
                 latestSession = res.session
                 if (res.session.isComplete) {
+                    handedOffToFinalize = true
                     autoWebImgPilotJob = null
                     finalizeAutoWebImgSession(res.session)
                 } else {
@@ -3171,7 +3175,9 @@ fun WebBrowserScreen(
                     errorMessage = e.message ?: s.t("Error al descargar imágenes.", "Error downloading images.")
                 )
             } finally {
-                autoWebImgPilotJob = null
+                if (!handedOffToFinalize) {
+                    autoWebImgPilotJob = null
+                }
             }
         }
     }

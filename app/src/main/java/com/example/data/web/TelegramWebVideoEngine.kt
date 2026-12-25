@@ -1466,65 +1466,6 @@ object TelegramWebVideoEngine {
         }
 
         @JavascriptInterface
-        fun onChunkAtOffset(transferId: String, offsetBytes: Long, base64Data: String, totalHintBytes: Long) {
-            val t = activeTransfers[transferId] ?: return
-            if (t.finished.get() || t.isCancelled()) return
-            if (offsetBytes < 0L || offsetBytes > 8L * 1024L * 1024L * 1024L) return
-            t.lastActivityMs.set(System.currentTimeMillis())
-            if (totalHintBytes > 0L) {
-                t.totalBytes.set(totalHintBytes)
-            }
-            val decoded = runCatching { Base64.decode(base64Data, Base64.NO_WRAP) }.getOrNull() ?: return
-            if (decoded.isEmpty()) return
-
-            var doneNow = 0L
-            synchronized(t.writeLock) {
-                if (t.finished.get() || t.isCancelled()) return
-                if (t.videoRaf == null) {
-                    t.videoFile.parentFile?.mkdirs()
-                    t.useRandomAccess.set(true)
-                    val raf = RandomAccessFile(t.videoFile, "rw")
-                    if (totalHintBytes > 0L && totalHintBytes <= 4L * 1024L * 1024L * 1024L && raf.length() < totalHintBytes) {
-                        runCatching { raf.setLength(totalHintBytes) }
-                    }
-                    t.videoRaf = raf
-                }
-                val raf = t.videoRaf ?: return
-                raf.seek(offsetBytes)
-                raf.write(decoded)
-                val endPos = offsetBytes + decoded.size.toLong()
-                var prevMax = t.maxWrittenEnd.get()
-                while (endPos > prevMax && !t.maxWrittenEnd.compareAndSet(prevMax, endPos)) {
-                    prevMax = t.maxWrittenEnd.get()
-                }
-                val totalCap = t.totalBytes.get()
-                val nextBytes = t.videoBytes.addAndGet(decoded.size.toLong())
-                doneNow = if (totalCap > 0L) nextBytes.coerceAtMost(totalCap) else nextBytes
-            }
-
-            val now = System.currentTimeMillis()
-            val dt = now - t.lastSpeedSampleMs
-            if (dt >= 300L) {
-                val deltaBytes = (doneNow - t.lastSpeedSampleBytes).coerceAtLeast(0L)
-                val instSpeed = (deltaBytes * 1000L) / dt.coerceAtLeast(1L)
-                t.smoothedSpeedBps = if (t.smoothedSpeedBps <= 0L) instSpeed else (t.smoothedSpeedBps * 5 + instSpeed * 5) / 10
-                t.lastSpeedSampleMs = now
-                t.lastSpeedSampleBytes = doneNow
-            }
-            if (now - t.lastEmitMs >= 120L || (t.totalBytes.get() in 1L..doneNow)) {
-                t.lastEmitMs = now
-                t.onProgress(
-                    TransferProgress(
-                        downloadedBytes = doneNow,
-                        totalBytes = t.totalBytes.get(),
-                        speedBytesPerSec = t.smoothedSpeedBps,
-                        statusText = t.currentStatus
-                    )
-                )
-            }
-        }
-
-        @JavascriptInterface
         fun onComplete(transferId: String) {
             val t = activeTransfers[transferId] ?: return
             if (!t.finished.compareAndSet(false, true)) return
@@ -2043,8 +1984,12 @@ object TelegramWebVideoEngine {
                                         continue;
                                     }
                                     emptyTries = 0;
+                                    if (res.status === 200 && cursor > 0) {
+                                        throw new Error('Telegram ignoró el rango paralelo (HTTP 200). Reintenta la descarga.');
+                                    }
                                     if (canUseOffset) {
-                                        if (!(await sendUint8AtOffset(cursor, res.bytes, knownTotal))) return null;
+                                        var writeOffset = (res.status === 200) ? 0 : cursor;
+                                        if (!(await sendUint8AtOffset(writeOffset, res.bytes, knownTotal))) return null;
                                     } else {
                                         pieces.push(res.bytes);
                                     }
