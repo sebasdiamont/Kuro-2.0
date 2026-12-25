@@ -51,6 +51,7 @@ object TelegramWebPhotoEngine {
     private class ActiveBatch(
         val cacheDir: File,
         val onProgress: (done: Int, total: Int) -> Unit,
+        val onPhotoReady: ((key: String, photo: ResolvedTelegramPhoto) -> Unit)? = null,
         val deferred: CompletableDeferred<Map<String, ResolvedTelegramPhoto>> = CompletableDeferred()
     ) {
         val writers = ConcurrentHashMap<String, PhotoWriter>()
@@ -162,12 +163,14 @@ object TelegramWebPhotoEngine {
                 val outW = if (decW > 0) decW else jsWidth.coerceAtLeast(0)
                 val outH = if (decH > 0) decH else jsHeight.coerceAtLeast(0)
                 val uriStr = Uri.fromFile(finalFile).toString()
-                batch.results[photoKey] = ResolvedTelegramPhoto(
+                val resolved = ResolvedTelegramPhoto(
                     fileUri = uriStr,
                     width = outW,
                     height = outH,
                     byteSize = finalFile.length()
                 )
+                batch.results[photoKey] = resolved
+                runCatching { batch.onPhotoReady?.invoke(photoKey, resolved) }
                 uriStr
             }.getOrElse {
                 runCatching { writer.stream.close() }
@@ -218,13 +221,15 @@ object TelegramWebPhotoEngine {
         context: Context,
         webView: WebView,
         targets: List<PhotoTarget>,
-        onProgress: (done: Int, total: Int) -> Unit
+        onProgress: (done: Int, total: Int) -> Unit,
+        onPhotoReady: ((key: String, photo: ResolvedTelegramPhoto) -> Unit)? = null
     ): Map<String, ResolvedTelegramPhoto> {
         if (targets.isEmpty()) return emptyMap()
         val batchId = UUID.randomUUID().toString().replace("-", "").take(16)
         val batch = ActiveBatch(
             cacheDir = photosCacheDir(context.applicationContext),
-            onProgress = onProgress
+            onProgress = onProgress,
+            onPhotoReady = onPhotoReady
         )
         activeBatches[batchId] = batch
 
@@ -258,6 +263,14 @@ object TelegramWebPhotoEngine {
                 batch.deferred.await()
             } ?: batch.results.toMap()
         } finally {
+            webView.post {
+                runCatching {
+                    webView.evaluateJavascript(
+                        "window.__kuroTgPhotoAbort && (window.__kuroTgPhotoAbort[$batchIdArg] = true);",
+                        null
+                    )
+                }
+            }
             activeBatches.remove(batchId)?.let { leftover ->
                 leftover.writers.values.forEach { w ->
                     runCatching { w.stream.close() }
@@ -937,7 +950,12 @@ object TelegramWebPhotoEngine {
                         try { window.__kuroSelectMode.setSuspended(true); } catch (_) {}
                     }
 
+                    window.__kuroTgPhotoAbort = window.__kuroTgPhotoAbort || Object.create(null);
+                    function isAborted() {
+                        return !!(window.__kuroTgPhotoAbort && window.__kuroTgPhotoAbort[BATCH_ID]);
+                    }
                     for (var i = 0; i < total; i++) {
+                        if (isAborted()) break;
                         var target = targets[i];
                         var key = String(target.key || '');
                         if (!key) {
@@ -1077,6 +1095,9 @@ object TelegramWebPhotoEngine {
                     if (openedViewerByUs && !hadViewerInitially) {
                         await closeViewerIfOpen();
                     }
+                    try {
+                        if (window.__kuroTgPhotoAbort) delete window.__kuroTgPhotoAbort[BATCH_ID];
+                    } catch (_) {}
                     try { BRIDGE.onBatchDone(BATCH_ID); } catch (_) {}
                 }
             })();

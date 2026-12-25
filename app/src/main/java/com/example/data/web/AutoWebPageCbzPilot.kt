@@ -3,6 +3,7 @@ package com.example.data.web
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -142,7 +143,13 @@ object AutoWebPageCbzPilot {
         val ext: String = "jpg",
         val savedBytes: Long = 0L,
         val width: Int = 0,
-        val height: Int = 0
+        val height: Int = 0,
+        val tgKey: String = "",
+        val tgMid: String = "",
+        val tgSubIdx: Int = 0,
+        val tgScrollTop: Int = -1,
+        val tgDistFromBottom: Int = -1,
+        val tgShared: Boolean = false
     )
 
     data class SavedSession(
@@ -151,12 +158,17 @@ object AutoWebPageCbzPilot {
         val cbzName: String,
         val originalGalleryUrl: String,
         val items: List<SessionItem>,
-        val lastError: String? = null
+        val lastError: String? = null,
+        val destinationId: String = ExternalDownloadDestination.APP_ONLY.id,
+        val saveSeparate: Boolean = false
     ) {
         val totalCount: Int get() = items.size
         val savedCount: Int get() = items.count { it.done }
         val totalSavedBytes: Long get() = items.sumOf { if (it.done) it.savedBytes else 0L }
         val isComplete: Boolean get() = totalCount > 0 && savedCount >= totalCount
+        val destination: ExternalDownloadDestination
+            get() = ExternalDownloadDestination.entries.firstOrNull { it.id == destinationId }
+                ?: ExternalDownloadDestination.APP_ONLY
     }
 
     data class ProgressUpdate(
@@ -200,7 +212,9 @@ object AutoWebPageCbzPilot {
         selectedItems: List<InteractiveSelectedImageItem>,
         title: String,
         cbzName: String,
-        originalGalleryUrl: String
+        originalGalleryUrl: String,
+        destination: ExternalDownloadDestination = ExternalDownloadDestination.APP_ONLY,
+        saveSeparate: Boolean = false
     ): SavedSession {
         discardSession(context)
         pagesDir(context).mkdirs()
@@ -211,7 +225,13 @@ object AutoWebPageCbzPilot {
                 highResUrl = item.highResUrl?.trim().orEmpty(),
                 viewerPageUrl = item.viewerPageUrl?.trim().orEmpty(),
                 width = item.width,
-                height = item.height
+                height = item.height,
+                tgKey = item.key.trim(),
+                tgMid = item.tgMid.trim(),
+                tgSubIdx = item.tgSubIdx,
+                tgScrollTop = item.tgScrollTop,
+                tgDistFromBottom = item.tgDistFromBottom,
+                tgShared = item.tgShared
             )
         }
         val session = SavedSession(
@@ -219,7 +239,9 @@ object AutoWebPageCbzPilot {
             title = title.ifBlank { "Manga Web" },
             cbzName = cbzName,
             originalGalleryUrl = originalGalleryUrl,
-            items = mapped
+            items = mapped,
+            destinationId = destination.id,
+            saveSeparate = saveSeparate
         )
         persistSession(context, session)
         return session
@@ -250,7 +272,13 @@ object AutoWebPageCbzPilot {
                         ext = it.optString("ext", "jpg").ifBlank { "jpg" },
                         savedBytes = if (flaggedDone) diskFile?.length() ?: 0L else 0L,
                         width = it.optInt("width", 0),
-                        height = it.optInt("height", 0)
+                        height = it.optInt("height", 0),
+                        tgKey = it.optString("tgKey", ""),
+                        tgMid = it.optString("tgMid", ""),
+                        tgSubIdx = it.optInt("tgSubIdx", 0),
+                        tgScrollTop = it.optInt("tgScrollTop", -1),
+                        tgDistFromBottom = it.optInt("tgDistFromBottom", -1),
+                        tgShared = it.optBoolean("tgShared", false)
                     )
                 )
             }
@@ -264,7 +292,10 @@ object AutoWebPageCbzPilot {
                 cbzName = obj.optString("cbzName", "imagenes_kuro.cbz"),
                 originalGalleryUrl = obj.optString("originalGalleryUrl", ""),
                 items = items,
-                lastError = obj.optString("lastError", "").takeIf { it.isNotBlank() }
+                lastError = obj.optString("lastError", "").takeIf { it.isNotBlank() },
+                destinationId = obj.optString("destinationId", ExternalDownloadDestination.APP_ONLY.id)
+                    .ifBlank { ExternalDownloadDestination.APP_ONLY.id },
+                saveSeparate = obj.optBoolean("saveSeparate", false)
             )
         }.getOrNull()
     }
@@ -286,6 +317,12 @@ object AutoWebPageCbzPilot {
                     put("savedBytes", item.savedBytes)
                     put("width", item.width)
                     put("height", item.height)
+                    if (item.tgKey.isNotBlank()) put("tgKey", item.tgKey)
+                    if (item.tgMid.isNotBlank()) put("tgMid", item.tgMid)
+                    if (item.tgSubIdx != 0) put("tgSubIdx", item.tgSubIdx)
+                    if (item.tgScrollTop != -1) put("tgScrollTop", item.tgScrollTop)
+                    if (item.tgDistFromBottom != -1) put("tgDistFromBottom", item.tgDistFromBottom)
+                    if (item.tgShared) put("tgShared", true)
                 })
             }
             val rootObj = JSONObject().apply {
@@ -294,6 +331,8 @@ object AutoWebPageCbzPilot {
                 put("cbzName", session.cbzName)
                 put("originalGalleryUrl", session.originalGalleryUrl)
                 put("lastError", session.lastError.orEmpty())
+                put("destinationId", session.destinationId)
+                put("saveSeparate", session.saveSeparate)
                 put("items", arr)
             }
             val target = sessionJsonFile(context)
@@ -347,6 +386,19 @@ object AutoWebPageCbzPilot {
             savedCount = writtenCount,
             zipBytes = if (destZip.exists()) destZip.length() else 0L
         )
+    }
+
+    fun listSavedSessionFiles(context: Context, session: SavedSession): List<Pair<SessionItem, File>> {
+        val pDir = pagesDir(context)
+        val out = ArrayList<Pair<SessionItem, File>>(session.items.size)
+        session.items.forEach { item ->
+            if (!item.done || item.savedFileName.isBlank()) return@forEach
+            val f = File(pDir, item.savedFileName)
+            if (f.exists() && f.length() >= MIN_VALID_IMAGE_BYTES) {
+                out.add(item to f)
+            }
+        }
+        return out
     }
 
     suspend fun runSession(
@@ -1014,6 +1066,16 @@ object AutoWebPageCbzPilot {
                 }
             }
 
+            if (item.url.startsWith("file://", true)) {
+                val localFile = runCatching { Uri.parse(item.url).path?.let { File(it) } }.getOrNull()
+                if (localFile != null && localFile.exists() && localFile.length() >= MIN_VALID_IMAGE_BYTES) {
+                    val bytes = runCatching { localFile.readBytes() }.getOrNull()
+                    if (bytes != null && isValidImage(bytes, "")) {
+                        return commitSavedImage(idx, bytes, localFile.name, "")
+                    }
+                }
+            }
+
             val ref = item.viewerPageUrl.ifBlank { curSession.originalGalleryUrl }
             val cands = buildCandidates(item)
             val nonThumbFirst = cands.sortedBy { if (WebPageImageScanner.isLikelyThumbnailUrl(it)) 1 else 0 }
@@ -1407,8 +1469,102 @@ object AutoWebPageCbzPilot {
         var navigatedWebView = false
         try {
             val total = mutableItems.size
+            val isTelegramSession = TelegramWebVideoEngine.isTelegramWebAppUrl(curSession.originalGalleryUrl) ||
+                synchronized(stateLock) {
+                    mutableItems.any { !it.done && (it.tgMid.isNotBlank() || it.url.startsWith("blob:", true) && TelegramWebVideoEngine.isTelegramPageUrl(curSession.originalGalleryUrl)) }
+                }
+
+            // Phase 0 (Telegram Web only): resolve selected chat / Shared Media photos via live MediaViewer
+            // so original full-resolution blobs are captured directly instead of failing with OkHttp on blob: URLs.
+            if (isTelegramSession && isActive) {
+                suspend fun runTelegramPass(indices: List<Int>) {
+                    if (indices.isEmpty()) return
+                    val targets = ArrayList<TelegramWebPhotoEngine.PhotoTarget>(indices.size)
+                    val keyToIndices = HashMap<String, MutableList<Int>>()
+                    synchronized(stateLock) {
+                        for (idx in indices) {
+                            val it = mutableItems[idx]
+                            if (it.done) continue
+                            val tKey = it.tgKey.ifBlank { "${it.url}||$idx" }
+                            targets.add(
+                                TelegramWebPhotoEngine.PhotoTarget(
+                                    key = tKey,
+                                    url = it.highResUrl.ifBlank { it.url },
+                                    mid = it.tgMid,
+                                    subIdx = it.tgSubIdx,
+                                    scrollTop = it.tgScrollTop,
+                                    distFromBottom = it.tgDistFromBottom,
+                                    shared = it.tgShared
+                                )
+                            )
+                            keyToIndices.getOrPut(tKey) { mutableListOf() }.add(idx)
+                        }
+                    }
+                    if (targets.isEmpty()) return
+
+                    val commitResolvedPhoto: (String, TelegramWebPhotoEngine.ResolvedTelegramPhoto) -> Unit = { key, photo ->
+                        val matchIndices = synchronized(stateLock) { keyToIndices[key]?.toList().orEmpty() }
+                        val localFile = runCatching { Uri.parse(photo.fileUri).path?.let { File(it) } }.getOrNull()
+                        if (matchIndices.isNotEmpty() && localFile != null && localFile.exists() && localFile.length() >= MIN_VALID_IMAGE_BYTES) {
+                            val bytes = runCatching { localFile.readBytes() }.getOrNull()
+                            if (bytes != null && bytes.size >= MIN_VALID_IMAGE_BYTES) {
+                                for (mIdx in matchIndices) {
+                                    val alreadyDone = synchronized(stateLock) { mutableItems[mIdx].done }
+                                    if (!alreadyDone) {
+                                        commitSavedImage(mIdx, bytes, localFile.name, "")
+                                    }
+                                }
+                            }
+                            runCatching { localFile.delete() }
+                        }
+                    }
+
+                    onProgress(
+                        ProgressUpdate(
+                            session = synchronized(stateLock) { curSession },
+                            currentIndex = indices.first() + 1,
+                            phaseText = "Descargando de Telegram ${synchronized(stateLock) { curSession.savedCount }}/$total…"
+                        )
+                    )
+                    TelegramWebPhotoEngine.resolveSelectedPhotosToLocalFiles(
+                        context = context,
+                        webView = webView,
+                        targets = targets,
+                        onProgress = { done, tgtTotal ->
+                            val snap = synchronized(stateLock) { curSession }
+                            onProgress(
+                                ProgressUpdate(
+                                    session = snap,
+                                    currentIndex = done.coerceAtLeast(1),
+                                    phaseText = "Resolviendo fotos de Telegram (${snap.savedCount}/$total · $done/$tgtTotal)…"
+                                )
+                            )
+                        },
+                        onPhotoReady = commitResolvedPhoto
+                    )
+                }
+
+                val pendingTg = synchronized(stateLock) {
+                    mutableItems.indices.filter { !mutableItems[it].done && !mutableItems[it].url.startsWith("http", true) }
+                }
+                if (pendingTg.isNotEmpty()) {
+                    runTelegramPass(pendingTg)
+                    // One quick retry pass for any virtualized photo that missed while scrolling
+                    val missedTg = synchronized(stateLock) {
+                        mutableItems.indices.filter { !mutableItems[it].done && !mutableItems[it].url.startsWith("http", true) }
+                    }
+                    if (missedTg.isNotEmpty() && isActive) {
+                        delay(250L)
+                        runTelegramPass(missedTg)
+                    }
+                }
+            }
+
             val pendingDirect = synchronized(stateLock) {
-                mutableItems.indices.filter { !mutableItems[it].done }
+                mutableItems.indices.filter {
+                    val item = mutableItems[it]
+                    !item.done && (!isTelegramSession || item.url.startsWith("http", true) || item.url.startsWith("file://", true) || item.url.startsWith("data:image/", true))
+                }
             }
 
             // Phase 1: Experimental 6-worker sliding-window pipeline over isolated QUIC lanes,
@@ -1438,53 +1594,55 @@ object AutoWebPageCbzPilot {
                 }
             }
 
-            // Phase 2A: Batched 4-way concurrent WebView fetch() rescue for missed items
-            val afterPhase1 = synchronized(stateLock) {
-                mutableItems.indices.filter { !mutableItems[it].done }
-            }
-            if (afterPhase1.isNotEmpty() && isActive) {
-                rescueBatchViaWebViewFetch(afterPhase1)
-            }
-
-            // Phase 2B: Live WebView navigation rescue ONLY for items still missing
-            val afterPhase2A = synchronized(stateLock) {
-                mutableItems.indices.filter { !mutableItems[it].done }
-            }
-            if (afterPhase2A.isNotEmpty() && isActive) {
-                for (idx in afterPhase2A) {
-                    if (!isActive) throw CancellationException()
-                    val already = synchronized(stateLock) { mutableItems[idx].done }
-                    if (already) continue
-                    onProgress(
-                        ProgressUpdate(
-                            session = synchronized(stateLock) { curSession },
-                            currentIndex = idx + 1,
-                            phaseText = "Descargando ${synchronized(stateLock) { curSession.savedCount }}/$total…"
-                        )
-                    )
-                    navigatedWebView = true
-                    rescueViaWebView(idx)
+            // Phase 2A: Batched 4-way concurrent WebView fetch() rescue for missed HTTP items (never navigate away from Telegram)
+            if (!isTelegramSession) {
+                val afterPhase1 = synchronized(stateLock) {
+                    mutableItems.indices.filter { !mutableItems[it].done }
                 }
-            }
+                if (afterPhase1.isNotEmpty() && isActive) {
+                    rescueBatchViaWebViewFetch(afterPhase1)
+                }
 
-            // Final quick retry pass (parallel direct) for any transient drop
-            val stillMissing = synchronized(stateLock) {
-                mutableItems.indices.filter { !mutableItems[it].done }
-            }
-            if (stillMissing.isNotEmpty() && isActive) {
-                val cursor = AtomicInteger(0)
-                val retryWorkers = minOf(3, stillMissing.size)
-                coroutineScope {
-                    val jobs = (0 until retryWorkers).map {
-                        launch(Dispatchers.IO) {
-                            while (isActive) {
-                                val pos = cursor.getAndIncrement()
-                                if (pos >= stillMissing.size) break
-                                tryDirectDownloadItem(stillMissing[pos])
+                // Phase 2B: Live WebView navigation rescue ONLY for items still missing
+                val afterPhase2A = synchronized(stateLock) {
+                    mutableItems.indices.filter { !mutableItems[it].done }
+                }
+                if (afterPhase2A.isNotEmpty() && isActive) {
+                    for (idx in afterPhase2A) {
+                        if (!isActive) throw CancellationException()
+                        val already = synchronized(stateLock) { mutableItems[idx].done }
+                        if (already) continue
+                        onProgress(
+                            ProgressUpdate(
+                                session = synchronized(stateLock) { curSession },
+                                currentIndex = idx + 1,
+                                phaseText = "Descargando ${synchronized(stateLock) { curSession.savedCount }}/$total…"
+                            )
+                        )
+                        navigatedWebView = true
+                        rescueViaWebView(idx)
+                    }
+                }
+
+                // Final quick retry pass (parallel direct) for any transient drop
+                val stillMissing = synchronized(stateLock) {
+                    mutableItems.indices.filter { !mutableItems[it].done }
+                }
+                if (stillMissing.isNotEmpty() && isActive) {
+                    val cursor = AtomicInteger(0)
+                    val retryWorkers = minOf(3, stillMissing.size)
+                    coroutineScope {
+                        val jobs = (0 until retryWorkers).map {
+                            launch(Dispatchers.IO) {
+                                while (isActive) {
+                                    val pos = cursor.getAndIncrement()
+                                    if (pos >= stillMissing.size) break
+                                    tryDirectDownloadItem(stillMissing[pos])
+                                }
                             }
                         }
+                        jobs.forEach { it.join() }
                     }
-                    jobs.forEach { it.join() }
                 }
             }
 

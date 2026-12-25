@@ -117,6 +117,8 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -129,6 +131,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -1769,6 +1773,7 @@ fun WebBrowserScreen(
     var autoCbzState by remember { mutableStateOf(AutoCbzRunnerState()) }
     var autoCbzJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var autoWebImgPilotState by remember { mutableStateOf(AutoWebImgPilotState()) }
+    var pendingAutoImgLaunch by remember { mutableStateOf<PendingAutoImgLaunch?>(null) }
     var autoWebImgPilotJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     LaunchedEffect(Unit) {
         if (!autoWebImgPilotState.isRunning) {
@@ -2923,47 +2928,134 @@ fun WebBrowserScreen(
             )
             return
         }
+        val dest = session.destination
+        val saveSeparate = session.saveSeparate
+        val needsCbzInKuro = dest != ExternalDownloadDestination.DEVICE_ONLY
+        val needsCbzOnDevice = !saveSeparate && dest != ExternalDownloadDestination.APP_ONLY
+        val needsSeparateOnDevice = saveSeparate && dest != ExternalDownloadDestination.APP_ONLY
+        val folderTitle = session.title.ifBlank {
+            session.cbzName.removeSuffix(".cbz").removeSuffix(".zip").ifBlank { "Imagenes_Kuro" }
+        }
         autoWebImgPilotJob?.cancel()
         autoWebImgPilotState = autoWebImgPilotState.copy(
             isActive = true,
             isRunning = true,
-            phaseText = s.t("Creando CBZ (${session.savedCount})…", "Building CBZ (${session.savedCount})…"),
+            phaseText = if (needsSeparateOnDevice) {
+                s.t("Guardando imágenes (${session.savedCount})…", "Saving images (${session.savedCount})…")
+            } else {
+                s.t("Creando CBZ (${session.savedCount})…", "Building CBZ (${session.savedCount})…")
+            },
             errorMessage = null
         )
         autoWebImgPilotJob = ioScope.launch {
             val dlDir = File(context.cacheDir, "kuro_web_downloads").apply { mkdirs() }
             val outZip = File(dlDir, "auto1_${System.currentTimeMillis()}.cbz")
             try {
-                val packed = withContext(Dispatchers.IO) {
-                    com.example.data.web.AutoWebPageCbzPilot.packSessionToCbz(context, session, outZip)
+                var exportedSeparateCount = 0
+                var exportedSeparateLoc = ""
+                if (needsSeparateOnDevice) {
+                    val savedPairs = withContext(Dispatchers.IO) {
+                        com.example.data.web.AutoWebPageCbzPilot.listSavedSessionFiles(context, session)
+                    }
+                    if (savedPairs.isEmpty()) {
+                        autoWebImgPilotState = autoWebImgPilotState.copy(
+                            isRunning = false,
+                            errorMessage = s.t("No se pudieron leer las imágenes guardadas.", "Could not read saved images.")
+                        )
+                        return@launch
+                    }
+                    for ((pos, pair) in savedPairs.withIndex()) {
+                        currentCoroutineContext().ensureActive()
+                        val (item, file) = pair
+                        val cleanExt = item.ext.lowercase(Locale.ROOT)
+                            .takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif", "avif", "bmp") }
+                            ?.let { if (it == "jpeg") "jpg" else it }
+                            ?: "jpg"
+                        val desiredName = String.format(Locale.ROOT, "%04d.%s", item.index + 1, cleanExt)
+                        val exp = DeviceDownloadExporter.saveImageToDevicePictures(
+                            context = context,
+                            sourceFile = file,
+                            folderName = folderTitle,
+                            desiredFilename = desiredName
+                        )
+                        exportedSeparateCount++
+                        exportedSeparateLoc = exp.displayLocation.substringBeforeLast('/')
+                        if (pos == 0 || (pos + 1) % 3 == 0 || pos + 1 == savedPairs.size) {
+                            autoWebImgPilotState = autoWebImgPilotState.copy(
+                                phaseText = s.t(
+                                    "Exportando ${pos + 1}/${savedPairs.size} a Galería…",
+                                    "Exporting ${pos + 1}/${savedPairs.size} to Gallery…"
+                                )
+                            )
+                        }
+                    }
                 }
-                if (packed.savedCount <= 0) {
-                    runCatching { outZip.delete() }
+
+                var cbzSavedCount = 0
+                var kuroOk = !needsCbzInKuro
+                var kuroErr: String? = null
+                var deviceCbzLoc = ""
+                if (needsCbzInKuro || needsCbzOnDevice) {
                     autoWebImgPilotState = autoWebImgPilotState.copy(
-                        isRunning = false,
-                        errorMessage = s.t("No se pudieron leer las imágenes guardadas.", "Could not read saved images.")
+                        phaseText = s.t("Creando CBZ (${session.savedCount})…", "Building CBZ (${session.savedCount})…")
                     )
-                    return@launch
+                    val packed = withContext(Dispatchers.IO) {
+                        com.example.data.web.AutoWebPageCbzPilot.packSessionToCbz(context, session, outZip)
+                    }
+                    cbzSavedCount = packed.savedCount
+                    if (packed.savedCount <= 0) {
+                        runCatching { outZip.delete() }
+                        if (!needsSeparateOnDevice || exportedSeparateCount <= 0) {
+                            autoWebImgPilotState = autoWebImgPilotState.copy(
+                                isRunning = false,
+                                errorMessage = s.t("No se pudieron leer las imágenes guardadas.", "Could not read saved images.")
+                            )
+                            return@launch
+                        }
+                    } else {
+                        if (needsCbzOnDevice) {
+                            val expZip = DeviceDownloadExporter.saveFileToDeviceDownloads(
+                                context = context,
+                                sourceFile = outZip,
+                                desiredFilename = session.cbzName,
+                                mimeType = "application/vnd.comicbook+zip"
+                            )
+                            deviceCbzLoc = expZip.displayLocation
+                        }
+                        if (needsCbzInKuro) {
+                            val impRes = onImportDownloadedFile(outZip, session.cbzName, "application/vnd.comicbook+zip")
+                            kuroOk = impRes.isSuccess
+                            kuroErr = impRes.exceptionOrNull()?.message
+                        }
+                    }
                 }
-                val impRes = onImportDownloadedFile(outZip, session.cbzName, "application/vnd.comicbook+zip")
-                if (impRes.isSuccess) {
-                    runCatching { outZip.delete() }
+                runCatching { outZip.delete() }
+
+                val totalDone = maxOf(exportedSeparateCount, cbzSavedCount)
+                if (kuroOk && totalDone > 0) {
                     withContext(Dispatchers.IO) {
                         com.example.data.web.AutoWebPageCbzPilot.discardSession(context)
                     }
                     autoWebImgPilotState = AutoWebImgPilotState()
-                    showMessageState(
-                        s.t(
-                            "CBZ guardado: ${session.cbzName} (${packed.savedCount}/${session.totalCount})",
-                            "CBZ saved: ${session.cbzName} (${packed.savedCount}/${session.totalCount})"
-                        )
-                    )
+                    val msg = when {
+                        saveSeparate && dest == ExternalDownloadDestination.DEVICE_ONLY ->
+                            s.t("$exportedSeparateCount imágenes guardadas en $exportedSeparateLoc", "$exportedSeparateCount images saved to $exportedSeparateLoc")
+                        saveSeparate && dest == ExternalDownloadDestination.APP_AND_DEVICE ->
+                            s.t("$exportedSeparateCount imágenes en $exportedSeparateLoc y CBZ en Kuro", "$exportedSeparateCount images in $exportedSeparateLoc and CBZ in Kuro")
+                        !saveSeparate && dest == ExternalDownloadDestination.DEVICE_ONLY ->
+                            s.t("CBZ guardado en $deviceCbzLoc ($cbzSavedCount/${session.totalCount})", "CBZ saved to $deviceCbzLoc ($cbzSavedCount/${session.totalCount})")
+                        !saveSeparate && dest == ExternalDownloadDestination.APP_AND_DEVICE ->
+                            s.t("CBZ guardado en Kuro y $deviceCbzLoc ($cbzSavedCount/${session.totalCount})", "CBZ saved in Kuro & $deviceCbzLoc ($cbzSavedCount/${session.totalCount})")
+                        else ->
+                            s.t("CBZ guardado: ${session.cbzName} ($cbzSavedCount/${session.totalCount})", "CBZ saved: ${session.cbzName} ($cbzSavedCount/${session.totalCount})")
+                    }
+                    showMessageState(msg)
                 } else {
                     autoWebImgPilotState = autoWebImgPilotState.copy(
                         isRunning = false,
                         session = session,
                         phaseText = s.t("Sin guardar en Kuro", "Not saved in Kuro"),
-                        errorMessage = impRes.exceptionOrNull()?.message ?: s.t("No se pudo guardar el CBZ en Kuro.", "Could not save CBZ in Kuro.")
+                        errorMessage = kuroErr ?: s.t("No se pudo guardar el CBZ en Kuro.", "Could not save CBZ in Kuro.")
                     )
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -2977,7 +3069,7 @@ fun WebBrowserScreen(
                 runCatching { outZip.delete() }
                 autoWebImgPilotState = autoWebImgPilotState.copy(
                     isRunning = false,
-                    errorMessage = e.message ?: s.t("Error al crear el CBZ.", "Error creating CBZ.")
+                    errorMessage = e.message ?: s.t("Error al guardar las imágenes.", "Error saving images.")
                 )
             } finally {
                 autoWebImgPilotJob = null
@@ -2985,13 +3077,16 @@ fun WebBrowserScreen(
         }
     }
 
-    fun runAutoWebImgSession(session: com.example.data.web.AutoWebPageCbzPilot.SavedSession) {
+    fun runAutoWebImgSession(
+        session: com.example.data.web.AutoWebPageCbzPilot.SavedSession,
+        startMinimized: Boolean = false
+    ) {
         val liveUa = runCatching { webView.settings.userAgentString.orEmpty() }.getOrDefault("")
         autoWebImgPilotJob?.cancel()
         autoWebImgPilotState = AutoWebImgPilotState(
             isActive = true,
             isRunning = true,
-            isMinimized = false,
+            isMinimized = startMinimized,
             filename = session.cbzName,
             title = session.title,
             doneCount = session.savedCount,
@@ -3097,17 +3192,12 @@ fun WebBrowserScreen(
         ).removeSuffix(".zip").removeSuffix(".cbz")
         val cbzName = "$safeTitle.cbz"
 
-        // Close selection badges so the live WebView stays fully visible while moving through each image
-        closeInteractiveSelection(cleanWebView = true)
-
-        val session = com.example.data.web.AutoWebPageCbzPilot.createSession(
-            context = context,
+        pendingAutoImgLaunch = PendingAutoImgLaunch(
             selectedItems = orderedItems,
             title = cleanTitle,
             cbzName = cbzName,
             originalGalleryUrl = originalGalleryUrl
         )
-        runAutoWebImgSession(session)
     }
 
     fun startAutoCbzRunner(
@@ -5484,6 +5574,28 @@ fun WebBrowserScreen(
                 },
                 onCancel = {
                     autoWebImgPilotJob?.cancel()
+                }
+            )
+        }
+
+        pendingAutoImgLaunch?.let { launchCfg ->
+            AutoWebImgDownloadOptionsDialog(
+                title = launchCfg.title,
+                count = launchCfg.selectedItems.size,
+                onDismiss = { pendingAutoImgLaunch = null },
+                onStart = { destination, saveSeparate, startInBackground ->
+                    pendingAutoImgLaunch = null
+                    closeInteractiveSelection(cleanWebView = true)
+                    val session = com.example.data.web.AutoWebPageCbzPilot.createSession(
+                        context = context,
+                        selectedItems = launchCfg.selectedItems,
+                        title = launchCfg.title,
+                        cbzName = launchCfg.cbzName,
+                        originalGalleryUrl = launchCfg.originalGalleryUrl,
+                        destination = destination,
+                        saveSeparate = saveSeparate
+                    )
+                    runAutoWebImgSession(session, startMinimized = startInBackground)
                 }
             )
         }
@@ -10484,6 +10596,200 @@ private data class AutoWebImgPilotState(
     val errorMessage: String? = null
 )
 
+private data class PendingAutoImgLaunch(
+    val selectedItems: List<InteractiveSelectedImageItem>,
+    val title: String,
+    val cbzName: String,
+    val originalGalleryUrl: String
+)
+
+@Composable
+private fun AutoWebImgDownloadOptionsDialog(
+    title: String,
+    count: Int,
+    onDismiss: () -> Unit,
+    onStart: (destination: ExternalDownloadDestination, saveSeparate: Boolean, startInBackground: Boolean) -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
+    var destination by remember { mutableStateOf(ExternalDownloadDestination.APP_ONLY) }
+    var saveSeparate by remember { mutableStateOf(false) }
+    var startInBackground by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = kuro.bgCard,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = s.t("Descargar imágenes ($count)", "Download images ($count)"),
+                    color = kuro.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                if (title.isNotBlank()) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = s.t("¿Dónde guardar?", "Where to save?"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = kuro.textSecondary
+                    )
+                    listOf(
+                        ExternalDownloadDestination.APP_ONLY to s.t("Solo en Kuro", "Kuro only"),
+                        ExternalDownloadDestination.DEVICE_ONLY to s.t("Solo en dispositivo", "Device only"),
+                        ExternalDownloadDestination.APP_AND_DEVICE to s.t("Ambas (Kuro y dispositivo)", "Both (Kuro & device)")
+                    ).forEach { (opt, label) ->
+                        val selected = destination == opt
+                        Surface(
+                            color = if (selected) kuro.accent.copy(alpha = 0.16f) else kuro.bgElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = if (selected) 1.3.dp else 0.8.dp,
+                                    color = if (selected) kuro.accent else kuro.border,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { destination = opt }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = null,
+                                    colors = RadioButtonDefaults.colors(selectedColor = kuro.accent)
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = kuro.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = s.t("¿Cómo guardar?", "How to save?"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = kuro.textSecondary
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(
+                            false to s.t("Juntas (.cbz)", "Combined (.cbz)"),
+                            true to s.t("Por separado", "Separate")
+                        ).forEach { (sep, label) ->
+                            val selected = saveSeparate == sep
+                            Surface(
+                                color = if (selected) kuro.accent.copy(alpha = 0.16f) else kuro.bgElevated,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .border(
+                                        width = if (selected) 1.3.dp else 0.8.dp,
+                                        color = if (selected) kuro.accent else kuro.border,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable {
+                                        saveSeparate = sep
+                                        if (sep && destination == ExternalDownloadDestination.APP_ONLY) {
+                                            destination = ExternalDownloadDestination.DEVICE_ONLY
+                                        }
+                                    }
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) kuro.accent else kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (saveSeparate) {
+                        Text(
+                            text = if (destination == ExternalDownloadDestination.APP_ONLY) {
+                                s.t("En Kuro se agrupa como CBZ. Elige Dispositivo o Ambas para guardar cada imagen suelta en Pictures/Kuro.", "Kuro stores them as CBZ. Pick Device or Both to save each loose image to Pictures/Kuro.")
+                            } else {
+                                s.t("Cada imagen se guardará por separado en Pictures/Kuro/.", "Each image will be saved separately in Pictures/Kuro/.")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textMuted
+                        )
+                    }
+                }
+
+                Surface(
+                    color = kuro.bgElevated,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.8.dp, kuro.border, RoundedCornerShape(10.dp))
+                        .clickable { startInBackground = !startInBackground }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Checkbox(
+                            checked = startInBackground,
+                            onCheckedChange = null,
+                            colors = CheckboxDefaults.colors(checkedColor = kuro.accent)
+                        )
+                        Text(
+                            text = s.t("Iniciar en segundo plano", "Start in background"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = kuro.textPrimary
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onStart(destination, saveSeparate, startInBackground) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = kuro.accent,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            ) {
+                Text(s.t("Descargar ($count)", "Download ($count)"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(s.t("Cancelar", "Cancel"), color = kuro.textMuted)
+            }
+        }
+    )
+}
+
 @Composable
 private fun AutoWebImgPilotCenterDialog(
     state: AutoWebImgPilotState,
@@ -10849,7 +11155,11 @@ private fun AutoWebImgPilotBar(
                             modifier = Modifier.height(30.dp)
                         ) {
                             Text(
-                                text = s.t("Crear CBZ (${state.doneCount})", "Build CBZ (${state.doneCount})"),
+                                text = if (state.session?.saveSeparate == true) {
+                                    s.t("Guardar (${state.doneCount})", "Save (${state.doneCount})")
+                                } else {
+                                    s.t("Crear CBZ (${state.doneCount})", "Build CBZ (${state.doneCount})")
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.textPrimary,
                                 fontWeight = FontWeight.SemiBold
@@ -10867,7 +11177,11 @@ private fun AutoWebImgPilotBar(
                     ) {
                         Text(
                             text = if (state.doneCount >= state.totalCount) {
-                                s.t("Crear CBZ", "Build CBZ")
+                                if (state.session?.saveSeparate == true) {
+                                    s.t("Guardar", "Save")
+                                } else {
+                                    s.t("Crear CBZ", "Build CBZ")
+                                }
                             } else {
                                 s.t("Continuar", "Continue")
                             },

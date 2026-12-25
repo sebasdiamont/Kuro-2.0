@@ -317,6 +317,81 @@ object DeviceDownloadExporter {
     }
 
     /**
+     * Saves an individual image file to public `Pictures/Kuro/<folderName>/` on Android 10+
+     * (zero permissions required via MediaStore) so it appears directly in the device Gallery.
+     */
+    suspend fun saveImageToDevicePictures(
+        context: Context,
+        sourceFile: File,
+        folderName: String,
+        desiredFilename: String,
+        mimeType: String? = null
+    ): DeviceExportResult = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+            throw IOException("No hay imagen válida para guardar en el dispositivo.")
+        }
+        val safeFolder = sanitizeFilename(folderName, fallback = "Imagenes_Kuro")
+            .removeSuffix(".cbz")
+            .removeSuffix(".zip")
+            .take(60)
+            .ifBlank { "Imagenes_Kuro" }
+        val finalName = resolveFilenameWithExtension(desiredFilename, mimeType, sourceFile)
+        val resolvedMime = guessMimeType(finalName, mimeType).let {
+            if (it.startsWith("image/", ignoreCase = true)) it else "image/jpeg"
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val relPath = "${Environment.DIRECTORY_PICTURES}/Kuro/$safeFolder"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, finalName)
+                put(MediaStore.Images.Media.MIME_TYPE, resolvedMime)
+                put(MediaStore.Images.Media.RELATIVE_PATH, relPath)
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = resolver.insert(collection, values)
+                ?: throw IOException("Android no permitió guardar la imagen en Pictures/Kuro/$safeFolder.")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(sourceFile).use { inp ->
+                        inp.copyTo(out, bufferSize = HighSpeedDownloadEngine.COPY_BUFFER_BYTES)
+                    }
+                    out.flush()
+                } ?: throw IOException("No se pudo escribir la imagen en la galería.")
+                val doneValues = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                resolver.update(uri, doneValues, null, null)
+                DeviceExportResult(
+                    uri = uri,
+                    displayLocation = "Pictures/Kuro/$safeFolder/$finalName",
+                    finalFilename = finalName
+                )
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
+        } else {
+            val dir = File(
+                context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.filesDir,
+                "Kuro/$safeFolder"
+            ).apply { mkdirs() }
+            var dest = File(dir, finalName)
+            if (dest.exists()) {
+                val base = finalName.substringBeforeLast('.')
+                val ext = finalName.substringAfterLast('.', "")
+                dest = if (ext.isNotEmpty()) File(dir, "${base}_${System.currentTimeMillis()}.$ext")
+                else File(dir, "${finalName}_${System.currentTimeMillis()}")
+            }
+            sourceFile.copyTo(dest, overwrite = true)
+            DeviceExportResult(
+                uri = Uri.fromFile(dest),
+                displayLocation = "Pictures/Kuro/$safeFolder/${dest.name}",
+                finalFilename = dest.name
+            )
+        }
+    }
+
+    /**
      * Saves an audio file directly into the public `Music/Kuro[/<subfolder>]/` library
      * via MediaStore on Android 10+ (zero storage permissions required), so external tracks
      * and playlists are accessible to every music player on the device.
