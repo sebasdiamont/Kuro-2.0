@@ -248,7 +248,7 @@ object TelegramWebPhotoEngine {
         }
         val targetsJsonArg = JSONObject.quote(payloadArr.toString())
         val batchIdArg = JSONObject.quote(batchId)
-        val timeoutMs = (14_000L + targets.size.coerceAtMost(80) * 9_000L).coerceAtMost(240_000L)
+        val timeoutMs = (24_000L + targets.size.coerceAtMost(250) * 10_000L).coerceAtMost(600_000L)
 
         return try {
             withContext(Dispatchers.Main) {
@@ -318,7 +318,10 @@ object TelegramWebPhotoEngine {
                 if (r.width < 12 || r.height < 12) return false;
                 try {
                     var cs = getComputedStyle(el);
-                    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.02) return false;
+                    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+                    var quietOn = document.documentElement && document.documentElement.getAttribute('data-kuro-tg-quiet') === '1';
+                    var inViewer = quietOn && el.closest && el.closest('.media-viewer-whole, #MediaViewer, .MediaViewer');
+                    if (!inViewer && parseFloat(cs.opacity || '1') <= 0.02) return false;
                 } catch (_) {}
                 return true;
             }
@@ -369,10 +372,36 @@ object TelegramWebPhotoEngine {
                         }
                     }
                     if (!clicked) dispatchEscape();
-                    await sleep(75);
+                    await sleep(40);
                     if (!getViewerRoot()) return true;
                 }
                 return !getViewerRoot();
+            }
+
+            function enableQuietViewer() {
+                try {
+                    document.documentElement.setAttribute('data-kuro-tg-quiet', '1');
+                    if (!document.getElementById('__kuro_tg_quiet_style')) {
+                        var st = document.createElement('style');
+                        st.id = '__kuro_tg_quiet_style';
+                        st.textContent =
+                            'html[data-kuro-tg-quiet="1"] .media-viewer-whole, html[data-kuro-tg-quiet="1"] .media-viewer-whole *, ' +
+                            'html[data-kuro-tg-quiet="1"] #MediaViewer, html[data-kuro-tg-quiet="1"] #MediaViewer *, ' +
+                            'html[data-kuro-tg-quiet="1"] .MediaViewer, html[data-kuro-tg-quiet="1"] .MediaViewer * ' +
+                            '{ transition: none !important; animation: none !important; } ' +
+                            'html[data-kuro-tg-quiet="1"] .media-viewer-whole, html[data-kuro-tg-quiet="1"] #MediaViewer, html[data-kuro-tg-quiet="1"] .MediaViewer ' +
+                            '{ opacity: 0.01 !important; pointer-events: none !important; }';
+                        (document.head || document.documentElement).appendChild(st);
+                    }
+                } catch (_) {}
+            }
+
+            function disableQuietViewer() {
+                try {
+                    document.documentElement.removeAttribute('data-kuro-tg-quiet');
+                    var st = document.getElementById('__kuro_tg_quiet_style');
+                    if (st && st.parentNode) st.parentNode.removeChild(st);
+                } catch (_) {}
             }
 
             function isBlurredOrThumbClass(img) {
@@ -513,7 +542,10 @@ object TelegramWebPhotoEngine {
 
             function isElementVideoTile(el) {
                 if (!el) return false;
-                var box = el.closest('.grid-item, .media-container, .attachment, .album-item, .Media, .media-inner, .message') || el.parentElement;
+                // Check narrowest album/grid slot FIRST so a sibling video in an album never poisons a photo!
+                var box = el.closest('.album-item, .grouped-item, .grid-item') ||
+                    el.closest('.media-container, .attachment, .Media, .media-inner, .message') ||
+                    el.parentElement;
                 if (!box) return false;
                 if (box.querySelector('.video-time, .video-play, .icon-play, .tgico-play, .media-video, .message-media-duration, .video-duration')) return true;
                 var vid = box.querySelector('video');
@@ -526,6 +558,11 @@ object TelegramWebPhotoEngine {
                 return String(u).split('#')[0];
             }
 
+            function isIgnoredContainerNode(el) {
+                if (!el || !el.closest) return false;
+                return !!el.closest('.media-viewer-whole, #MediaViewer, .MediaViewer, .pinned-message, .PinnedMessage, .reply, .Reply, .embedded-message, .chatlist, .dialog-list');
+            }
+
             function findMessageNodeByMid(mid) {
                 if (!mid) return null;
                 var matches = document.querySelectorAll(
@@ -533,7 +570,7 @@ object TelegramWebPhotoEngine {
                     '[data-message-id="' + CSS.escape(mid) + '"]'
                 );
                 for (var i = 0; i < matches.length; i++) {
-                    if (!matches[i].closest('.media-viewer-whole, #MediaViewer, .MediaViewer')) {
+                    if (!isIgnoredContainerNode(matches[i])) {
                         return matches[i];
                     }
                 }
@@ -710,7 +747,8 @@ object TelegramWebPhotoEngine {
                 var list = [];
                 for (var i = 0; i < els.length; i++) {
                     var el = els[i];
-                    if (el.closest && el.closest('.media-viewer-whole, #MediaViewer, .MediaViewer')) continue;
+                    if (isIgnoredContainerNode(el)) continue;
+                    if (sc && sc.contains && !sc.contains(el)) continue;
                     var rawMid = el.getAttribute('data-mid') || el.getAttribute('data-message-id') || '';
                     var num = parseFloat(rawMid);
                     if (!isFinite(num)) continue;
@@ -725,10 +763,10 @@ object TelegramWebPhotoEngine {
                     if (list[j].num > maxNum) maxNum = list[j].num;
                 }
                 var ascending = list.length >= 2 ? (list[list.length - 1].num >= list[0].num) : true;
-                return { min: minNum, max: maxNum, ascending: ascending };
+                return { min: minNum, max: maxNum, ascending: ascending, center: (minNum + maxNum) / 2 };
             }
 
-            async function scrollUntilTargetMounted(target) {
+            async function scrollUntilTargetMounted(target, isRetry) {
                 var hit = findTargetElement(target);
                 if (hit) return hit;
                 var wantMid = String(target.mid || '');
@@ -737,33 +775,45 @@ object TelegramWebPhotoEngine {
                 var sc = findTelegramScrollContainer(!!target.shared);
                 if (!sc) return findTargetElement(target);
 
+                var targetNum = parseFloat(wantMid);
+                var bounds0 = measureMountedMidBounds(sc);
                 var st = Number(target.scrollTop);
                 var db = Number(target.distFromBottom);
-                if (isFinite(db) && db >= 0 && !target.shared) {
-                    var approxTop = Math.max(0, (sc.scrollHeight - sc.clientHeight) - db);
-                    if (Math.abs((sc.scrollTop || 0) - approxTop) > sc.clientHeight) {
-                        sc.scrollTop = approxTop;
-                        await sleep(125);
-                        hit = findTargetElement(target);
-                        if (hit) return hit;
-                    }
-                } else if (isFinite(st) && st >= 0) {
-                    if (Math.abs((sc.scrollTop || 0) - st) > sc.clientHeight) {
-                        sc.scrollTop = Math.min(Math.max(0, sc.scrollHeight - sc.clientHeight), st);
-                        await sleep(125);
-                        hit = findTargetElement(target);
-                        if (hit) return hit;
+
+                // Only do a one-time rough jump if the target is genuinely far from the current viewport
+                var shouldRoughJump = isRetry || !bounds0 || !isFinite(targetNum) ||
+                    (targetNum < bounds0.min - 8 || targetNum > bounds0.max + 8);
+                if (shouldRoughJump) {
+                    if (isFinite(db) && db >= 0 && !target.shared) {
+                        var approxTop = Math.max(0, (sc.scrollHeight - sc.clientHeight) - db);
+                        if (Math.abs((sc.scrollTop || 0) - approxTop) > sc.clientHeight * 2.5) {
+                            sc.scrollTop = approxTop;
+                            await sleep(140);
+                            hit = findTargetElement(target);
+                            if (hit) return hit;
+                        }
+                    } else if (isFinite(st) && st >= 0) {
+                        if (Math.abs((sc.scrollTop || 0) - st) > sc.clientHeight * 2.5) {
+                            sc.scrollTop = Math.min(Math.max(0, sc.scrollHeight - sc.clientHeight), st);
+                            await sleep(140);
+                            hit = findTargetElement(target);
+                            if (hit) return hit;
+                        }
                     }
                 }
 
-                var targetNum = parseFloat(wantMid);
                 var lastTop = -1;
-                for (var step = 0; step < 24; step++) {
+                var prevDir = 0;
+                var flips = 0;
+                var stepScale = 1.0;
+                var stuckCount = 0;
+                var maxSteps = isRetry ? 34 : 28;
+                for (var step = 0; step < maxSteps; step++) {
                     hit = findTargetElement(target);
                     if (hit) return hit;
 
                     var bounds = measureMountedMidBounds(sc);
-                    var delta = Math.max(260, Math.round((sc.clientHeight || 600) * 0.78));
+                    var baseDelta = Math.max(220, Math.round((sc.clientHeight || 600) * 0.72 * stepScale));
                     var dir = 0;
                     if (bounds && isFinite(targetNum)) {
                         if (targetNum < bounds.min) {
@@ -773,21 +823,38 @@ object TelegramWebPhotoEngine {
                         }
                     }
                     if (dir === 0) {
-                        dir = target.shared ? 1 : -1;
+                        dir = prevDir || (target.shared ? 1 : -1);
                     }
+                    // Oscillation damping: if Telegram's virtualizer overshot the target, halve step size
+                    if (prevDir !== 0 && dir !== prevDir) {
+                        flips++;
+                        stepScale = Math.max(0.28, stepScale * 0.5);
+                        if (flips >= 3) {
+                            await sleep(180);
+                            hit = findTargetElement(target);
+                            if (hit) return hit;
+                            if (flips >= 4) break;
+                        }
+                    }
+                    prevDir = dir;
 
                     var maxScroll = Math.max(0, sc.scrollHeight - sc.clientHeight);
                     var curTop = sc.scrollTop || 0;
-                    var nextTop = Math.max(0, Math.min(maxScroll, curTop + dir * delta));
+                    var nextTop = Math.max(0, Math.min(maxScroll, curTop + dir * baseDelta));
                     if (Math.abs(nextTop - curTop) < 4 || nextTop === lastTop) {
-                        await sleep(140);
-                        if ((sc.scrollHeight - sc.clientHeight) <= maxScroll && Math.abs((sc.scrollTop || 0) - curTop) < 4) {
+                        stuckCount++;
+                        await sleep(stuckCount === 1 ? 260 : 380);
+                        hit = findTargetElement(target);
+                        if (hit) return hit;
+                        if (stuckCount >= 2 && (sc.scrollHeight - sc.clientHeight) <= maxScroll && Math.abs((sc.scrollTop || 0) - curTop) < 4) {
                             break;
                         }
+                    } else {
+                        stuckCount = 0;
                     }
                     lastTop = curTop;
                     sc.scrollTop = nextTop;
-                    await sleep(100);
+                    await sleep(95);
                 }
                 return findTargetElement(target);
             }
@@ -804,7 +871,11 @@ object TelegramWebPhotoEngine {
             function triggerClick(el) {
                 if (!el) return;
                 try {
-                    if (el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'center' });
+                    var rc = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                    var vh = window.innerHeight || document.documentElement.clientHeight || 800;
+                    if (!rc || rc.top < 12 || rc.bottom > vh - 12) {
+                        if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                    }
                 } catch (_) {}
                 try {
                     var r = el.getBoundingClientRect();
@@ -944,156 +1015,276 @@ object TelegramWebPhotoEngine {
                 var hadViewerInitially = !!getViewerRoot();
                 var openedViewerByUs = false;
                 var lastCapturedViewerSrc = '';
+                var lastCapturedMid = '';
+                var savedScrolls = [];
+                try {
+                    var scChat = findTelegramScrollContainer(false);
+                    var scShared = findTelegramScrollContainer(true);
+                    if (scChat) savedScrolls.push({ el: scChat, top: scChat.scrollTop || 0 });
+                    if (scShared && scShared !== scChat) savedScrolls.push({ el: scShared, top: scShared.scrollTop || 0 });
+                } catch (_) {}
+
+                var resolvedKeys = Object.create(null);
+                var resolvedCount = 0;
+
+                function markResolved(key) {
+                    if (!key || resolvedKeys[key]) return;
+                    resolvedKeys[key] = true;
+                    resolvedCount++;
+                    try { BRIDGE.onProgress(BATCH_ID, resolvedCount, total); } catch (_) {}
+                }
+
+                async function processOneTarget(target, isRetry) {
+                    var key = String(target.key || '');
+                    if (!key) return true;
+                    if (resolvedKeys[key]) return true;
+
+                    var found = await scrollUntilTargetMounted(target, isRetry);
+                    if (!found) return false;
+
+                    var thumbSrc = found.src || '';
+                    var thumbW = found.w || 0;
+                    var thumbH = found.h || 0;
+                    var thumbArea = thumbW * thumbH;
+                    var alreadyHighRes = found.isImg && !isBlurredOrThumbClass(found.el) && Math.max(thumbW, thumbH) >= 1200;
+
+                    if (alreadyHighRes) {
+                        var directUri = await captureImageOriginal(key, found.el, thumbSrc, thumbW, thumbH, false);
+                        if (directUri) {
+                            markResolved(key);
+                            return true;
+                        }
+                        // If direct capture failed (e.g. revoked blob / tainted canvas), fall through to MediaViewer!
+                    }
+
+                    var isVidTile = isElementVideoTile(found.el);
+                    if (isVidTile) {
+                        if (found.src || found.isCanvas) {
+                            var vidUri = await captureImageOriginal(key, (found.isImg || found.isCanvas) ? found.el : null, found.src, thumbW, thumbH, !!found.isCanvas);
+                            if (vidUri) {
+                                markResolved(key);
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+
+                    if (getViewerRoot()) {
+                        await closeViewerIfOpen();
+                    }
+
+                    var clickEl = findClickableWrapper(found.el);
+                    var clickStartedAt = Date.now();
+                    triggerClick(clickEl);
+                    await sleep(55);
+                    if (!getViewerRoot() && clickEl !== found.el) {
+                        triggerClick(found.el);
+                    }
+
+                    var deadline = Date.now() + (isRetry ? 8000 : 6500);
+                    var viewerOpened = false;
+                    var bestSeen = null;
+                    var bestChangedAt = 0;
+                    var videoSeenAt = 0;
+                    var retryClickStage = 0;
+
+                    while (Date.now() < deadline && !isAborted()) {
+                        var v = getViewerRoot();
+                        var elapsed = Date.now() - clickStartedAt;
+                        if (!v && retryClickStage === 0 && elapsed >= 550) {
+                            retryClickStage = 1;
+                            var altNode = (found.el.querySelector && found.el.querySelector('img.media-photo, img, .grid-item-media, .media-photo')) || found.el;
+                            triggerClick(altNode);
+                        } else if (!v && retryClickStage === 1 && elapsed >= 1450) {
+                            retryClickStage = 2;
+                            var freshClick = findTargetElement(target);
+                            if (freshClick) triggerClick(findClickableWrapper(freshClick.el));
+                        }
+                        if (!v && retryClickStage >= 2 && elapsed >= (isRetry ? 3400 : 2800)) {
+                            break;
+                        }
+                        if (v) {
+                            viewerOpened = true;
+                            openedViewerByUs = true;
+                            var loading = isViewerLoading(v);
+                            var cand = findBestViewerImage(v);
+                            if (cand) {
+                                var sameAsPrevSrc = !cand.isCanvas && lastCapturedViewerSrc && cand.src === lastCapturedViewerSrc;
+                                var blockSameSrc = sameAsPrevSrc && elapsed < 1400;
+                                if (blockSameSrc) {
+                                    await sleep(35);
+                                    continue;
+                                }
+                                var isNewSrc = cand.isCanvas || !thumbSrc || cand.src !== thumbSrc;
+                                var maxDim = Math.max(cand.w, cand.h);
+                                if (!blockSameSrc && (!bestSeen || cand.score > bestSeen.score || (bestSeen.src !== cand.src && cand.area >= bestSeen.area))) {
+                                    bestSeen = cand;
+                                    bestChangedAt = Date.now();
+                                }
+                                var settledMs = Date.now() - bestChangedAt;
+                                if (!blockSameSrc && !loading && !cand.thumb) {
+                                    if (maxDim >= 1200 && settledMs >= 95) break;
+                                    if (maxDim >= 720 && maxDim >= Math.max(thumbW, thumbH) && settledMs >= (isNewSrc ? 240 : 320)) break;
+                                    if (maxDim >= 480 && maxDim >= Math.max(thumbW, thumbH) && settledMs >= (isRetry ? 420 : 300)) break;
+                                }
+                            } else if (viewerHasActiveVideo(v)) {
+                                if (!videoSeenAt) videoSeenAt = Date.now();
+                                if (Date.now() - videoSeenAt >= 360) break;
+                            }
+                        }
+                        await sleep(35);
+                    }
+
+                    var grabbedBlob = null;
+                    var grabbedW = thumbW;
+                    var grabbedH = thumbH;
+                    if (bestSeen && !bestSeen.thumb && (bestSeen.area >= thumbArea || Math.max(bestSeen.w, bestSeen.h) >= 480)) {
+                        grabbedBlob = await extractOriginalBlob(bestSeen.el, bestSeen.src, !!bestSeen.isCanvas);
+                        grabbedW = bestSeen.w;
+                        grabbedH = bestSeen.h;
+                        if (!bestSeen.isCanvas && bestSeen.src) {
+                            lastCapturedViewerSrc = bestSeen.src;
+                            lastCapturedMid = String(target.mid || '');
+                        }
+                    }
+
+                    if (!grabbedBlob) {
+                        // Re-query DOM for a fresh non-revoked image URL before giving up
+                        var fresh = findTargetElement(target) || found;
+                        if (fresh && (fresh.src || fresh.isCanvas)) {
+                            if (bestSeen && bestSeen.area > (fresh.w * fresh.h)) {
+                                grabbedBlob = await extractOriginalBlob(bestSeen.el, bestSeen.src, !!bestSeen.isCanvas);
+                                grabbedW = bestSeen.w;
+                                grabbedH = bestSeen.h;
+                            }
+                            if (!grabbedBlob) {
+                                grabbedBlob = await extractOriginalBlob((fresh.isImg || fresh.isCanvas) ? fresh.el : null, fresh.src, !!fresh.isCanvas);
+                                grabbedW = fresh.w || grabbedW;
+                                grabbedH = fresh.h || grabbedH;
+                            }
+                        }
+                    }
+
+                    if (viewerOpened) {
+                        await closeViewerIfOpen();
+                    }
+
+                    if (grabbedBlob) {
+                        var savedUri = await transferBlobToBridge(key, grabbedBlob, grabbedW, grabbedH);
+                        if (savedUri) {
+                            markResolved(key);
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+
+                function sortTargetsMonotonically(list) {
+                    var copy = list.slice();
+                    var scChat = findTelegramScrollContainer(false);
+                    var bounds = measureMountedMidBounds(scChat);
+                    var centerMid = bounds ? bounds.center : null;
+                    var ascendingDom = bounds ? bounds.ascending : true;
+
+                    // Pick monotonic sweep direction starting from whichever end is closest to the current viewport
+                    var minMid = Infinity, maxMid = -Infinity, hasNum = false;
+                    for (var i = 0; i < copy.length; i++) {
+                        var m = parseFloat(copy[i].mid);
+                        if (isFinite(m)) {
+                            hasNum = true;
+                            if (m < minMid) minMid = m;
+                            if (m > maxMid) maxMid = m;
+                        }
+                    }
+                    var sweepAsc = ascendingDom;
+                    if (hasNum && centerMid !== null) {
+                        sweepAsc = Math.abs(centerMid - minMid) <= Math.abs(maxMid - centerMid);
+                    }
+
+                    copy.sort(function(a, b) {
+                        var sa = a.shared ? 1 : 0;
+                        var sb = b.shared ? 1 : 0;
+                        if (sa !== sb) return sa - sb;
+
+                        var ma = parseFloat(a.mid);
+                        var mb = parseFloat(b.mid);
+                        if (isFinite(ma) && isFinite(mb) && ma !== mb) {
+                            return sweepAsc ? (ma - mb) : (mb - ma);
+                        }
+                        var sta = Number(a.scrollTop);
+                        var stb = Number(b.scrollTop);
+                        if (isFinite(sta) && isFinite(stb) && sta >= 0 && stb >= 0 && sta !== stb) {
+                            return sta - stb;
+                        }
+                        var dba = Number(a.distFromBottom);
+                        var dbb = Number(b.distFromBottom);
+                        if (isFinite(dba) && isFinite(dbb) && dba >= 0 && dbb >= 0 && dba !== dbb) {
+                            return dbb - dba;
+                        }
+                        return (Number(a.subIdx || 0) || 0) - (Number(b.subIdx || 0) || 0);
+                    });
+                    return copy;
+                }
 
                 try {
                     if (window.__kuroSelectMode && window.__kuroSelectMode.setSuspended) {
                         try { window.__kuroSelectMode.setSuspended(true); } catch (_) {}
                     }
+                    enableQuietViewer();
 
                     window.__kuroTgPhotoAbort = window.__kuroTgPhotoAbort || Object.create(null);
                     function isAborted() {
                         return !!(window.__kuroTgPhotoAbort && window.__kuroTgPhotoAbort[BATCH_ID]);
                     }
-                    for (var i = 0; i < total; i++) {
+
+                    // Phase A: Instant grab of already-mounted high-res images (ZERO scroll, ZERO MediaViewer flash!)
+                    var pending = [];
+                    for (var pa = 0; pa < targets.length; pa++) {
                         if (isAborted()) break;
-                        var target = targets[i];
-                        var key = String(target.key || '');
-                        if (!key) {
-                            BRIDGE.onProgress(BATCH_ID, i + 1, total);
-                            continue;
-                        }
-
-                        var found = await scrollUntilTargetMounted(target);
-                        if (!found) {
-                            BRIDGE.onProgress(BATCH_ID, i + 1, total);
-                            continue;
-                        }
-
-                        var thumbSrc = found.src || '';
-                        var thumbW = found.w || 0;
-                        var thumbH = found.h || 0;
-                        var thumbArea = thumbW * thumbH;
-                        var alreadyHighRes = found.isImg && !isBlurredOrThumbClass(found.el) && Math.max(thumbW, thumbH) >= 1200;
-
-                        if (alreadyHighRes) {
-                            await captureImageOriginal(key, found.el, thumbSrc, thumbW, thumbH, false);
-                            BRIDGE.onProgress(BATCH_ID, i + 1, total);
-                            continue;
-                        }
-
-                        var isVidTile = isElementVideoTile(found.el);
-                        if (isVidTile) {
-                            if (found.src || found.isCanvas) {
-                                await captureImageOriginal(key, (found.isImg || found.isCanvas) ? found.el : null, found.src, thumbW, thumbH, !!found.isCanvas);
-                            }
-                            BRIDGE.onProgress(BATCH_ID, i + 1, total);
-                            continue;
-                        }
-
-                        if (getViewerRoot()) {
-                            await closeViewerIfOpen();
-                        }
-
-                        var clickEl = findClickableWrapper(found.el);
-                        var clickStartedAt = Date.now();
-                        triggerClick(clickEl);
-                        await sleep(65);
-                        if (!getViewerRoot() && clickEl !== found.el) {
-                            triggerClick(found.el);
-                        }
-
-                        var deadline = Date.now() + 6500;
-                        var viewerOpened = false;
-                        var bestSeen = null;
-                        var bestChangedAt = 0;
-                        var videoSeenAt = 0;
-                        var retriedInnerClick = false;
-
-                        while (Date.now() < deadline) {
-                            var v = getViewerRoot();
-                            var elapsed = Date.now() - clickStartedAt;
-                            if (!v && !retriedInnerClick && elapsed >= 450) {
-                                retriedInnerClick = true;
-                                var altNode = (found.el.querySelector && found.el.querySelector('img.media-photo, img, .grid-item-media, .media-photo')) || found.el;
-                                triggerClick(altNode);
-                            }
-                            // Fast abort if viewer never opened after retry
-                            if (!v && retriedInnerClick && elapsed >= 1900) {
-                                break;
-                            }
-                            if (v) {
-                                viewerOpened = true;
-                                openedViewerByUs = true;
-                                var loading = isViewerLoading(v);
-                                var cand = findBestViewerImage(v);
-                                if (cand) {
-                                    // Never accidentally save the previous target's lingering MediaViewer slide!
-                                    var sameAsPrevTarget = !cand.isCanvas && lastCapturedViewerSrc && cand.src === lastCapturedViewerSrc;
-                                    if (sameAsPrevTarget && elapsed < 1600) {
-                                        await sleep(40);
-                                        continue;
-                                    }
-                                    var isNewSrc = cand.isCanvas || !thumbSrc || cand.src !== thumbSrc;
-                                    var maxDim = Math.max(cand.w, cand.h);
-                                    if (!sameAsPrevTarget && (!bestSeen || cand.score > bestSeen.score || (bestSeen.src !== cand.src && cand.area >= bestSeen.area))) {
-                                        bestSeen = cand;
-                                        bestChangedAt = Date.now();
-                                    }
-                                    var settledMs = Date.now() - bestChangedAt;
-                                    if (!sameAsPrevTarget && !loading && !cand.thumb && (isNewSrc || maxDim >= 1000)) {
-                                        if (maxDim >= 1200 && settledMs >= 110) {
-                                            break;
-                                        }
-                                        if (maxDim >= 720 && maxDim > Math.max(thumbW, thumbH) && settledMs >= 320) {
-                                            break;
-                                        }
-                                        if (maxDim > Math.max(thumbW, thumbH) && settledMs >= 520) {
-                                            break;
-                                        }
-                                    }
-                                } else if (viewerHasActiveVideo(v)) {
-                                    if (!videoSeenAt) videoSeenAt = Date.now();
-                                    if (Date.now() - videoSeenAt >= 400) {
-                                        break;
-                                    }
-                                }
-                            }
-                            await sleep(40);
-                        }
-
-                        var grabbedBlob = null;
-                        var grabbedW = thumbW;
-                        var grabbedH = thumbH;
-                        if (bestSeen && !bestSeen.thumb && (bestSeen.area >= thumbArea || Math.max(bestSeen.w, bestSeen.h) >= 480)) {
-                            grabbedBlob = await extractOriginalBlob(bestSeen.el, bestSeen.src, !!bestSeen.isCanvas);
-                            grabbedW = bestSeen.w;
-                            grabbedH = bestSeen.h;
-                            if (!bestSeen.isCanvas && bestSeen.src) lastCapturedViewerSrc = bestSeen.src;
-                        } else if (found.src || found.isCanvas) {
-                            if (bestSeen && bestSeen.area > thumbArea) {
-                                grabbedBlob = await extractOriginalBlob(bestSeen.el, bestSeen.src, !!bestSeen.isCanvas);
-                                grabbedW = bestSeen.w;
-                                grabbedH = bestSeen.h;
-                                if (!bestSeen.isCanvas && bestSeen.src) lastCapturedViewerSrc = bestSeen.src;
-                            } else {
-                                grabbedBlob = await extractOriginalBlob((found.isImg || found.isCanvas) ? found.el : null, found.src, !!found.isCanvas);
+                        var tA = targets[pa];
+                        var kA = String(tA.key || '');
+                        if (!kA) continue;
+                        var hitNow = findTargetElement(tA);
+                        if (hitNow && hitNow.isImg && !isBlurredOrThumbClass(hitNow.el) && Math.max(hitNow.w || 0, hitNow.h || 0) >= 1000 && !isElementVideoTile(hitNow.el)) {
+                            var quickUri = await captureImageOriginal(kA, hitNow.el, hitNow.src || '', hitNow.w || 0, hitNow.h || 0, false);
+                            if (quickUri) {
+                                markResolved(kA);
+                                continue;
                             }
                         }
-
-                        // Close viewer IMMEDIATELY after grabbing blob reference so teardown overlaps with IPC transfer
-                        if (viewerOpened && i < total - 1) {
-                            await closeViewerIfOpen();
-                        }
-
-                        if (grabbedBlob) {
-                            await transferBlobToBridge(key, grabbedBlob, grabbedW, grabbedH);
-                        }
-
-                        BRIDGE.onProgress(BATCH_ID, i + 1, total);
+                        pending.push(tA);
                     }
+
+                    // Phase B: Single monotonic sweep (no bouncing up and down!)
+                    var ordered = sortTargetsMonotonically(pending);
+                    var missed = [];
+                    for (var pb = 0; pb < ordered.length; pb++) {
+                        if (isAborted()) break;
+                        var ok = await processOneTarget(ordered[pb], false);
+                        if (!ok && !isAborted()) {
+                            missed.push(ordered[pb]);
+                        }
+                    }
+
+                    // Phase C: One focused retry pass for any missed targets (fresh DOM + longer settle)
+                    if (missed.length > 0 && !isAborted()) {
+                        await sleep(320);
+                        await closeViewerIfOpen();
+                        var retryList = sortTargetsMonotonically(missed);
+                        for (var pc = 0; pc < retryList.length; pc++) {
+                            if (isAborted()) break;
+                            await processOneTarget(retryList[pc], true);
+                        }
+                    }
+                    try { BRIDGE.onProgress(BATCH_ID, resolvedCount, total); } catch (_) {}
                 } finally {
                     if (openedViewerByUs && !hadViewerInitially) {
                         await closeViewerIfOpen();
+                    }
+                    disableQuietViewer();
+                    // Restore user's original scroll position cleanly
+                    for (var si = 0; si < savedScrolls.length; si++) {
+                        try { savedScrolls[si].el.scrollTop = savedScrolls[si].top; } catch (_) {}
                     }
                     try {
                         if (window.__kuroTgPhotoAbort) delete window.__kuroTgPhotoAbort[BATCH_ID];
