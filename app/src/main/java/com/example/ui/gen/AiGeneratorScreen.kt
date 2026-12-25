@@ -116,6 +116,9 @@ import com.example.data.gen.GenSchedulerType
 import com.example.data.gen.GenSpecialty
 import com.example.data.gen.GeneratedImageRecord
 import com.example.data.gen.GeneratedImageStore
+import com.example.data.gen.ImageAspectOption
+import com.example.data.gen.ImageProviderKind
+import com.example.data.gen.ImageProviderProfile
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import java.text.SimpleDateFormat
@@ -137,6 +140,7 @@ fun AiGeneratorScreen(
     var detailModel by remember { mutableStateOf<GenModelSpec?>(null) }
     var fullScreenRecord by remember { mutableStateOf<GeneratedImageRecord?>(null) }
     var showModelPickerDialog by remember { mutableStateOf(false) }
+    var showProviderPickerDialog by remember { mutableStateOf(false) }
 
     val refImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -156,6 +160,7 @@ fun AiGeneratorScreen(
         if (uri != null) genViewModel.importLocalOnnxFolder(uri)
     }
 
+    val activeProvider = state.providerConfig.resolveActiveProvider()
     val selectedModel = state.models.firstOrNull { it.id == state.selectedModelId }
         ?: state.models.firstOrNull { it.isCompatible }
     val selectedModelDl = selectedModel?.let { downloadStates[it.id] }
@@ -204,14 +209,22 @@ fun AiGeneratorScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = kuro.textPrimary
                             )
-                            Text(
-                                text = if (readyModelsCount > 0) {
-                                    "100% local sin conexión · $readyModelsCount modelo(s) listo(s)"
+                            val subtitleText = when (activeProvider.kind) {
+                                ImageProviderKind.LOCAL_ONNX -> if (readyModelsCount > 0) {
+                                    "Local (ONNX) · $readyModelsCount modelo(s) listo(s)"
                                 } else {
-                                    "Ejecución local en dispositivo · Sin modelos descargados"
-                                },
+                                    "Local (ONNX) · Sin modelos descargados"
+                                }
+                                else -> {
+                                    val m = state.providerConfig.resolveModelFor(activeProvider)
+                                    if (m.isNotBlank()) "${activeProvider.name} · $m"
+                                    else "${activeProvider.name} · ${activeProvider.kind.shortLabelEs}"
+                                }
+                            }
+                            Text(
+                                text = subtitleText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (readyModelsCount > 0) kuro.success else kuro.textSecondary,
+                                color = if (activeProvider.kind != ImageProviderKind.LOCAL_ONNX || readyModelsCount > 0) kuro.success else kuro.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -339,15 +352,27 @@ fun AiGeneratorScreen(
             GenSectionTab.CREATE -> {
                 CreateSection(
                     state = state,
+                    activeProvider = activeProvider,
                     selectedModel = selectedModel,
                     selectedModelDl = selectedModelDl,
                     downloadStates = downloadStates,
+                    onOpenProviderPicker = { showProviderPickerDialog = true },
                     onOpenModelPicker = { showModelPickerDialog = true },
-                    onGoToModels = { genViewModel.selectSection(GenSectionTab.MODELS) },
+                    onSelectProviderModel = genViewModel::selectProviderModel,
+                    onGoToModels = {
+                        genViewModel.selectModelsSubTab(
+                            if (activeProvider.kind == ImageProviderKind.LOCAL_ONNX) GenModelsSubTab.LOCAL_ONNX
+                            else GenModelsSubTab.PROVIDERS
+                        )
+                        genViewModel.selectSection(GenSectionTab.MODELS)
+                    },
                     onUpdatePrompt = genViewModel::updatePrompt,
                     onUpdateNegative = genViewModel::updateNegativePrompt,
                     onSelectStyle = genViewModel::selectStyle,
                     onSelectResolution = genViewModel::selectResolution,
+                    onSelectAspect = genViewModel::selectAspectOption,
+                    onUpdateBatchCount = genViewModel::updateBatchCount,
+                    onToggleNsfw = genViewModel::toggleNsfwFictional,
                     onUpdateSteps = genViewModel::updateSteps,
                     onUpdateGuidance = genViewModel::updateGuidance,
                     onUpdateScheduler = genViewModel::updateScheduler,
@@ -371,6 +396,16 @@ fun AiGeneratorScreen(
                 ModelsAndDeviceSection(
                     state = state,
                     downloadStates = downloadStates,
+                    onSelectSubTab = genViewModel::selectModelsSubTab,
+                    onSelectProvider = genViewModel::selectProvider,
+                    onToggleProviderEnabled = genViewModel::toggleProviderEnabled,
+                    onSaveProvider = genViewModel::saveCustomProvider,
+                    onDeleteProvider = genViewModel::deleteProvider,
+                    onRestoreBuiltIns = genViewModel::restoreBuiltInProviders,
+                    onTestProvider = { p, k -> genViewModel.testProviderConnection(p, k) },
+                    onFetchProviderModels = { p, k -> genViewModel.refreshProviderModels(p, k) },
+                    onCheckProviderCredits = genViewModel::refreshProviderCredits,
+                    onToggleAutoInterpret = genViewModel::setAutoInterpretChatContext,
                     onSearchChange = genViewModel::updateSearchQuery,
                     onSelectSpecialty = genViewModel::selectSpecialtyFilter,
                     onToggleDownloadedOnly = genViewModel::toggleOnlyDownloadedFilter,
@@ -403,6 +438,31 @@ fun AiGeneratorScreen(
         }
     }
 
+    if (showProviderPickerDialog) {
+        QuickImageProviderPickerDialog(
+            state = state,
+            onSelectProvider = genViewModel::selectProvider,
+            onSelectProviderModel = genViewModel::selectProviderModel,
+            onManageProviders = {
+                showProviderPickerDialog = false
+                genViewModel.selectModelsSubTab(GenModelsSubTab.PROVIDERS)
+                genViewModel.selectSection(GenSectionTab.MODELS)
+            },
+            onDismiss = { showProviderPickerDialog = false }
+        )
+    }
+
+    val pendingWebProvider = state.pendingWebBridgeProvider
+    val pendingWebRequest = state.pendingWebBridgeRequest
+    if (pendingWebProvider != null && pendingWebRequest != null) {
+        ControlledImageWebBridgeDialog(
+            provider = pendingWebProvider,
+            request = pendingWebRequest,
+            onDismiss = genViewModel::dismissWebBridge,
+            onImportBitmaps = genViewModel::completeWebBridgeCapture
+        )
+    }
+
     if (showModelPickerDialog) {
         ModelQuickPickerDialog(
             models = state.models.filter { it.isCompatible },
@@ -415,6 +475,7 @@ fun AiGeneratorScreen(
             },
             onGoToDownload = {
                 showModelPickerDialog = false
+                genViewModel.selectModelsSubTab(GenModelsSubTab.LOCAL_ONNX)
                 genViewModel.selectSection(GenSectionTab.MODELS)
             },
             onDismiss = { showModelPickerDialog = false }
@@ -461,15 +522,21 @@ fun AiGeneratorScreen(
 @Composable
 private fun CreateSection(
     state: GenUiState,
+    activeProvider: ImageProviderProfile,
     selectedModel: GenModelSpec?,
     selectedModelDl: GenDownloadState?,
     downloadStates: Map<String, GenDownloadState>,
+    onOpenProviderPicker: () -> Unit,
     onOpenModelPicker: () -> Unit,
+    onSelectProviderModel: (String, String) -> Unit,
     onGoToModels: () -> Unit,
     onUpdatePrompt: (String) -> Unit,
     onUpdateNegative: (String) -> Unit,
     onSelectStyle: (String) -> Unit,
     onSelectResolution: (String) -> Unit,
+    onSelectAspect: (ImageAspectOption) -> Unit,
+    onUpdateBatchCount: (Int) -> Unit,
+    onToggleNsfw: (Boolean) -> Unit,
     onUpdateSteps: (Int) -> Unit,
     onUpdateGuidance: (Float) -> Unit,
     onUpdateScheduler: (GenSchedulerType) -> Unit,
@@ -489,18 +556,23 @@ private fun CreateSection(
     val context = LocalContext.current
     var showAdvanced by remember { mutableStateOf(false) }
 
+    val isLocalOnnx = activeProvider.kind == ImageProviderKind.LOCAL_ONNX
+    val isWebProvider = activeProvider.kind == ImageProviderKind.PERCHANCE_WEB ||
+        activeProvider.kind == ImageProviderKind.CUSTOM_WEB_URL
     val rating = selectedModel?.let { state.ratingsByModelId[it.id] }
-    val isModelReady = selectedModelDl?.status == GenDownloadStatus.READY
+    val isModelReady = !isLocalOnnx || (selectedModelDl?.status == GenDownloadStatus.READY)
     val resOptions = remember(selectedModel, state.device) {
         GenModelCatalog.compatibleResolutionsFor(selectedModel, state.device?.totalRamMb ?: 4096L)
     }
+    val keyHint = state.keyHintsByProviderId[activeProvider.id].orEmpty()
+    val missingRequiredKey = activeProvider.requiresApiKey && keyHint.isBlank()
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        // Active model selector card
+        // Unified Provider & Model selector card
         item {
             Surface(
                 color = kuro.bgCard,
@@ -509,59 +581,107 @@ private fun CreateSection(
                     .fillMaxWidth()
                     .border(
                         1.dp,
-                        if (isModelReady) kuro.success.copy(alpha = 0.45f) else kuro.warning.copy(alpha = 0.45f),
+                        when {
+                            missingRequiredKey -> kuro.warning.copy(alpha = 0.55f)
+                            isModelReady -> kuro.success.copy(alpha = 0.45f)
+                            else -> kuro.warning.copy(alpha = 0.45f)
+                        },
                         RoundedCornerShape(14.dp)
                     )
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onOpenModelPicker)
+                    .clickable(onClick = onOpenProviderPicker)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(12.dp)
                 ) {
-                    Icon(
-                        imageVector = if (isModelReady) Icons.Default.OfflinePin else Icons.Default.CloudDownload,
-                        contentDescription = null,
-                        tint = if (isModelReady) kuro.success else kuro.warning,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = selectedModel?.name ?: "Selecciona un modelo",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = kuro.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = if (isModelReady && !missingRequiredKey) Icons.Default.OfflinePin else Icons.Default.CloudDownload,
+                            contentDescription = null,
+                            tint = if (isModelReady && !missingRequiredKey) kuro.success else kuro.warning,
+                            modifier = Modifier.size(22.dp)
                         )
-                        val metaLine = buildString {
-                            if (selectedModel != null) {
-                                append(selectedModel.primarySpecialty.labelEs)
-                                append(" · ")
-                                append(selectedModel.precision.label)
-                                append(" · ")
-                                append(formatSizeGb(selectedModel.totalSizeBytes))
-                            }
-                            if (!isModelReady) append(" · Falta descargar")
-                        }
-                        Text(
-                            text = metaLine,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = kuro.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (rating != null) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "En este teléfono: ${rating.tier.labelEs} · Est. ${rating.estimate.estimatedGenerationSecondsMin}-${rating.estimate.estimatedGenerationSecondsMax}s",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tierColor(rating.tier, kuro)
+                                text = activeProvider.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            val subLine = when {
+                                isLocalOnnx -> buildString {
+                                    append(selectedModel?.name ?: "Selecciona un modelo local")
+                                    if (selectedModel != null) {
+                                        append(" · ")
+                                        append(formatSizeGb(selectedModel.totalSizeBytes))
+                                    }
+                                    if (!isModelReady) append(" · Falta descargar")
+                                }
+                                missingRequiredKey -> "Falta API Key — pulsa Configurar para introducirla"
+                                else -> {
+                                    val m = state.providerConfig.resolveModelFor(activeProvider)
+                                    listOfNotNull(
+                                        activeProvider.kind.shortLabelEs,
+                                        m.takeIf { it.isNotBlank() }?.let { "Modelo: $it" }
+                                    ).joinToString(" · ")
+                                }
+                            }
+                            Text(
+                                text = subLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (missingRequiredKey) kuro.warning else kuro.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isLocalOnnx && rating != null) {
+                                Text(
+                                    text = "En este teléfono: ${rating.tier.labelEs} · Est. ${rating.estimate.estimatedGenerationSecondsMin}-${rating.estimate.estimatedGenerationSecondsMax}s",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tierColor(rating.tier, kuro)
+                                )
+                            } else if (activeProvider.pricingNote.isNotBlank()) {
+                                Text(
+                                    text = activeProvider.pricingNote,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textMuted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            TextButton(onClick = onOpenProviderPicker) {
+                                Text("Proveedor")
+                            }
+                            if (isLocalOnnx) {
+                                TextButton(onClick = if (isModelReady) onOpenModelPicker else onGoToModels) {
+                                    Text(if (isModelReady) "Modelo" else "Descargar")
+                                }
+                            }
                         }
                     }
-                    TextButton(onClick = if (isModelReady) onOpenModelPicker else onGoToModels) {
-                        Text(if (isModelReady) "Cambiar" else "Descargar")
+
+                    if (!isLocalOnnx && activeProvider.availableModels.isNotEmpty()) {
+                        val currentRemoteModel = state.providerConfig.resolveModelFor(activeProvider)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            activeProvider.availableModels.take(12).forEach { m ->
+                                FilterChip(
+                                    selected = currentRemoteModel == m,
+                                    onClick = { onSelectProviderModel(activeProvider.id, m) },
+                                    label = { Text(m, fontSize = 11.sp) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -740,21 +860,76 @@ private fun CreateSection(
                         }
                     }
 
+                    Text(
+                        text = if (isLocalOnnx) "Resolución" else "Proporción",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textSecondary
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        resOptions.forEach { preset ->
-                            val selected = preset.id == state.selectedResolutionId
-                            FilterChip(
-                                selected = selected,
-                                onClick = { onSelectResolution(preset.id) },
-                                label = { Text(preset.label, fontSize = 11.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
+                        if (isLocalOnnx) {
+                            resOptions.forEach { preset ->
+                                val selected = preset.id == state.selectedResolutionId
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectResolution(preset.id) },
+                                    label = { Text(preset.label, fontSize = 11.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = kuro.accentSubtle,
+                                        selectedLabelColor = kuro.accent
+                                    )
                                 )
-                            )
+                            }
+                        } else {
+                            activeProvider.resolvedAspectOptions().forEach { aspect ->
+                                val selected = aspect == state.selectedAspectOption
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectAspect(aspect) },
+                                    label = { Text(aspect.label, fontSize = 11.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = kuro.accentSubtle,
+                                        selectedLabelColor = kuro.accent
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    if (!isLocalOnnx && !isWebProvider) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Cantidad de imágenes", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                (1..activeProvider.maxBatchCount.coerceIn(1, 4)).forEach { n ->
+                                    FilterChip(
+                                        selected = state.batchCount == n,
+                                        onClick = { onUpdateBatchCount(n) },
+                                        label = { Text("$n") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (activeProvider.supportsNsfwToggle) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Contenido adulto ficticio (NSFW)", style = MaterialTheme.typography.labelSmall, color = kuro.textPrimary)
+                                if (activeProvider.nsfwParameterNote.isNotBlank()) {
+                                    Text(activeProvider.nsfwParameterNote, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                                }
+                            }
+                            Switch(checked = state.allowNsfwFictional, onCheckedChange = onToggleNsfw)
                         }
                     }
 
@@ -929,11 +1104,23 @@ private fun CreateSection(
                     }
                 }
             } else {
+                val ctaAction = when {
+                    missingRequiredKey || (!isLocalOnnx && false) -> onGoToModels
+                    isLocalOnnx && !isModelReady -> onGoToModels
+                    else -> onGenerate
+                }
+                val ctaLabel = when {
+                    missingRequiredKey -> "Configurar API Key de ${activeProvider.name}"
+                    isWebProvider -> "Abrir ${activeProvider.name} en Kuro"
+                    !isLocalOnnx -> "Generar con ${activeProvider.name}"
+                    isModelReady -> "Generar imagen en el dispositivo"
+                    else -> "Descargar un modelo para generar"
+                }
                 Button(
-                    onClick = if (isModelReady) onGenerate else onGoToModels,
+                    onClick = ctaAction,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isModelReady) kuro.accent else kuro.bgElevated,
-                        contentColor = if (isModelReady) Color.White else kuro.textPrimary
+                        containerColor = if (isModelReady && !missingRequiredKey) kuro.accent else kuro.bgElevated,
+                        contentColor = if (isModelReady && !missingRequiredKey) Color.White else kuro.textPrimary
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -941,15 +1128,12 @@ private fun CreateSection(
                         .testTag("gen_primary_cta")
                 ) {
                     Icon(
-                        imageVector = if (isModelReady) Icons.Default.AutoAwesome else Icons.Default.CloudDownload,
+                        imageVector = if (isModelReady && !missingRequiredKey) Icons.Default.AutoAwesome else Icons.Default.CloudDownload,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (isModelReady) "Generar imagen en el dispositivo" else "Descargar un modelo para generar",
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text(text = ctaLabel, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1023,6 +1207,16 @@ private fun CreateSection(
 private fun ModelsAndDeviceSection(
     state: GenUiState,
     downloadStates: Map<String, GenDownloadState>,
+    onSelectSubTab: (GenModelsSubTab) -> Unit,
+    onSelectProvider: (String) -> Unit,
+    onToggleProviderEnabled: (String, Boolean) -> Unit,
+    onSaveProvider: (ImageProviderProfile, String?, Boolean) -> String?,
+    onDeleteProvider: (String) -> Unit,
+    onRestoreBuiltIns: () -> Unit,
+    onTestProvider: (ImageProviderProfile, String?) -> Unit,
+    onFetchProviderModels: (ImageProviderProfile, String?) -> Unit,
+    onCheckProviderCredits: (ImageProviderProfile, String?) -> Unit,
+    onToggleAutoInterpret: (Boolean) -> Unit,
     onSearchChange: (String) -> Unit,
     onSelectSpecialty: (GenSpecialty?) -> Unit,
     onToggleDownloadedOnly: () -> Unit,
@@ -1073,94 +1267,143 @@ private fun ModelsAndDeviceSection(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        // 1. Device profiler summary card
-        state.device?.let { dev ->
-            item {
-                DeviceCapabilitiesCard(
-                    device = dev,
-                    managedStorageBytes = state.managedStorageBytes,
-                    benchmarks = state.benchmarks,
-                    expanded = deviceExpanded,
-                    onToggleExpand = { deviceExpanded = !deviceExpanded }
-                )
-            }
-        }
-
-        // 2. Custom Model Importer (Hugging Face, Civitai, Direct URL, Local files)
+        // Sub-tab switcher: Cloud/URL Providers vs Local ONNX Models
         item {
-            CustomModelImportCard(
-                expanded = customExpanded,
-                onToggleExpand = { customExpanded = !customExpanded },
-                inputText = state.customSourceInput,
-                isInspecting = state.isInspectingCustom,
-                inspection = state.customInspection,
-                error = state.customError,
-                onInputChange = onCustomInputChange,
-                onInspectRemote = onInspectRemote,
-                onPickLocalFile = onPickLocalFile,
-                onPickLocalFolder = onPickLocalFolder,
-                onInstallInspected = onInstallInspected,
-                onClearInspection = onClearInspection
-            )
-        }
-
-        // 3. Search + Specialty filters
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = state.searchQuery,
-                    onValueChange = onSearchChange,
-                    leadingIcon = { Icon(Icons.Default.Search, null) },
-                    placeholder = { Text("Buscar por nombre, familia (Tiny-SD, SD 1.5, DreamShaper)...") },
-                    singleLine = true,
-                    colors = kuroFieldColors(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
-                ) {
-                    FilterChip(
-                        selected = state.onlyDownloadedFilter,
-                        onClick = onToggleDownloadedOnly,
-                        label = { Text("Solo descargados") }
-                    )
-                    FilterChip(
-                        selected = state.showIncompatibleCatalog,
-                        onClick = onToggleShowIncompatible,
-                        label = { Text("Mostrar incompatibles") }
-                    )
-                    FilterChip(
-                        selected = state.selectedSpecialty == null,
-                        onClick = { onSelectSpecialty(null) },
-                        label = { Text("Todas las especialidades") }
-                    )
-                    GenSpecialty.entries.forEach { spec ->
-                        FilterChip(
-                            selected = state.selectedSpecialty == spec,
-                            onClick = { onSelectSpecialty(if (state.selectedSpecialty == spec) null else spec) },
-                            label = { Text(spec.labelEs) }
-                        )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                GenModelsSubTab.entries.forEach { subTab ->
+                    val active = state.activeModelsSubTab == subTab
+                    Surface(
+                        color = if (active) kuro.accentSubtle else kuro.bgCard,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectSubTab(subTab) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)) {
+                            Text(
+                                text = subTab.labelEs,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) kuro.accent else kuro.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // 4. Model cards
-        items(filteredModels, key = { it.id }) { model ->
-            val rating = state.ratingsByModelId[model.id]
-            val dlState = downloadStates[model.id]
-            ModelCatalogCard(
-                model = model,
-                rating = rating,
-                dlState = dlState,
-                isSelected = state.selectedModelId == model.id,
-                onSelect = { onSelectModel(model) },
-                onDownload = { onDownloadModel(model) },
-                onCancelDownload = { onCancelDownload(model.id) },
-                onDelete = { onDeleteModel(model) },
-                onOpenDetail = { onOpenDetail(model) }
-            )
+        if (state.activeModelsSubTab == GenModelsSubTab.PROVIDERS) {
+            item {
+                ProvidersManagementContent(
+                    state = state,
+                    onSelectProvider = onSelectProvider,
+                    onToggleEnabled = onToggleProviderEnabled,
+                    onSaveProvider = onSaveProvider,
+                    onDeleteProvider = onDeleteProvider,
+                    onRestoreBuiltIns = onRestoreBuiltIns,
+                    onTestConnection = onTestProvider,
+                    onFetchModels = onFetchProviderModels,
+                    onCheckCredits = onCheckProviderCredits,
+                    onToggleAutoInterpret = onToggleAutoInterpret
+                )
+            }
+        } else {
+            // 1. Device profiler summary card
+            state.device?.let { dev ->
+                item {
+                    DeviceCapabilitiesCard(
+                        device = dev,
+                        managedStorageBytes = state.managedStorageBytes,
+                        benchmarks = state.benchmarks,
+                        expanded = deviceExpanded,
+                        onToggleExpand = { deviceExpanded = !deviceExpanded }
+                    )
+                }
+            }
+
+            // 2. Custom Model Importer (Hugging Face, Civitai, Direct URL, Local files)
+            item {
+                CustomModelImportCard(
+                    expanded = customExpanded,
+                    onToggleExpand = { customExpanded = !customExpanded },
+                    inputText = state.customSourceInput,
+                    isInspecting = state.isInspectingCustom,
+                    inspection = state.customInspection,
+                    error = state.customError,
+                    onInputChange = onCustomInputChange,
+                    onInspectRemote = onInspectRemote,
+                    onPickLocalFile = onPickLocalFile,
+                    onPickLocalFolder = onPickLocalFolder,
+                    onInstallInspected = onInstallInspected,
+                    onClearInspection = onClearInspection
+                )
+            }
+
+            // 3. Search + Specialty filters
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = state.searchQuery,
+                        onValueChange = onSearchChange,
+                        leadingIcon = { Icon(Icons.Default.Search, null) },
+                        placeholder = { Text("Buscar por nombre, familia (Tiny-SD, SD 1.5, DreamShaper)...") },
+                        singleLine = true,
+                        colors = kuroFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        FilterChip(
+                            selected = state.onlyDownloadedFilter,
+                            onClick = onToggleDownloadedOnly,
+                            label = { Text("Solo descargados") }
+                        )
+                        FilterChip(
+                            selected = state.showIncompatibleCatalog,
+                            onClick = onToggleShowIncompatible,
+                            label = { Text("Mostrar incompatibles") }
+                        )
+                        FilterChip(
+                            selected = state.selectedSpecialty == null,
+                            onClick = { onSelectSpecialty(null) },
+                            label = { Text("Todas las especialidades") }
+                        )
+                        GenSpecialty.entries.forEach { spec ->
+                            FilterChip(
+                                selected = state.selectedSpecialty == spec,
+                                onClick = { onSelectSpecialty(if (state.selectedSpecialty == spec) null else spec) },
+                                label = { Text(spec.labelEs) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Model cards
+            items(filteredModels, key = { it.id }) { model ->
+                val rating = state.ratingsByModelId[model.id]
+                val dlState = downloadStates[model.id]
+                ModelCatalogCard(
+                    model = model,
+                    rating = rating,
+                    dlState = dlState,
+                    isSelected = state.selectedModelId == model.id,
+                    onSelect = { onSelectModel(model) },
+                    onDownload = { onDownloadModel(model) },
+                    onCancelDownload = { onCancelDownload(model.id) },
+                    onDelete = { onDeleteModel(model) },
+                    onOpenDetail = { onOpenDetail(model) }
+                )
+            }
         }
     }
 }
@@ -1710,7 +1953,7 @@ private fun HistoryGallerySection(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${rec.modelName} · ${rec.width}×${rec.height}",
+                            text = "${rec.providerName} · ${rec.modelName} · ${rec.width}×${rec.height}",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textSecondary,
                             maxLines = 1,

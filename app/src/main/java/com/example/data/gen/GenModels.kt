@@ -267,6 +267,8 @@ data class GeneratedImageRecord(
     val imageFileName: String,
     val modelId: String,
     val modelName: String,
+    val providerId: String = IMAGE_PROVIDER_LOCAL_ONNX_ID,
+    val providerName: String = "Local (ONNX)",
     val positivePrompt: String,
     val negativePrompt: String,
     val styleId: String,

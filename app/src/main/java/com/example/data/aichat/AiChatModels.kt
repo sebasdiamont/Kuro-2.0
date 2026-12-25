@@ -33,6 +33,7 @@ val AiChatPrettyJson: Json = Json {
 }
 
 const val AI_CHAT_DEFAULT_USER_NAME = "Usuario"
+const val AI_CHAT_ROLE_SYSTEM_IMAGE = "system_image"
 const val AI_CHAT_MAX_IMPORT_BYTES = 8 * 1024 * 1024 // 8 MB
 const val AI_CHAT_MAX_MEDIA_BYTES = 12 * 1024 * 1024 // 12 MB
 const val AI_CHAT_EXPORT_SCHEMA_VERSION = 1
@@ -950,17 +951,43 @@ data class AiChatConversationMemory(
 }
 
 @Serializable
+data class AiChatGeneratedImageMeta(
+    val localFilePath: String,
+    val providerId: String = "",
+    val providerName: String = "",
+    val modelName: String = "",
+    val positivePrompt: String = "",
+    val negativePrompt: String = "",
+    val styleId: String = "none",
+    val styleLabel: String = "",
+    val aspectRatio: String = "1:1",
+    val width: Int = 512,
+    val height: Int = 512,
+    val seed: Long? = null,
+    val steps: Int = 0,
+    val guidanceScale: Float = 0f,
+    val sourceKind: String = "",
+    val sourceMessageId: String? = null,
+    val sourceExcerpt: String = "",
+    val interpretedByAi: Boolean = false
+)
+
+@Serializable
 data class AiChatMessage(
     val id: String,
-    val role: String, // "user" or "assistant"
+    val role: String, // "user", "assistant", or "system_image"
     val content: String,
     val createdAtMs: Long = 0L,
     val editedAtMs: Long? = null,
     val isError: Boolean = false,
     val swipes: List<String> = emptyList(),
     val activeSwipeIndex: Int = 0,
-    val isGreeting: Boolean = false
+    val isGreeting: Boolean = false,
+    val generatedImage: AiChatGeneratedImageMeta? = null
 ) {
+    val isImageMessage: Boolean
+        get() = role == AI_CHAT_ROLE_SYSTEM_IMAGE || generatedImage != null
+
     val resolvedSwipes: List<String>
         get() = if (swipes.isNotEmpty()) swipes else listOf(content)
 
@@ -991,12 +1018,16 @@ data class AiChatConversationSummary(
 )
 
 fun AiChatConversation.toSummary(): AiChatConversationSummary {
-    val lastText = messages.lastOrNull { !it.isError }?.content
-        ?.replace('\n', ' ')
-        ?.replace(Regex("\\s+"), " ")
-        ?.trim()
-        ?.take(90)
-        .orEmpty()
+    val lastMsg = messages.lastOrNull { !it.isError }
+    val lastText = when {
+        lastMsg == null -> ""
+        lastMsg.isImageMessage -> "[Imagen] ${lastMsg.generatedImage?.positivePrompt.orEmpty()}".trim().take(90)
+        else -> lastMsg.content
+            .replace('\n', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(90)
+    }
     return AiChatConversationSummary(
         id = id,
         characterId = characterId,
@@ -1403,7 +1434,12 @@ object AiChatPromptBuilder {
         )
 
         val validHistory = conversation.messages
-            .filter { !it.isError && it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") }
+            .filter {
+                !it.isError &&
+                    !it.isImageMessage &&
+                    it.content.isNotBlank() &&
+                    (it.role == "user" || it.role == "assistant")
+            }
 
         val greetingMsg = validHistory.firstOrNull { msg ->
             msg.isGreeting || (msg == validHistory.firstOrNull() && msg.role == "assistant" && msg.editedAtMs == null)
@@ -1682,10 +1718,12 @@ object AiChatPromptBuilder {
                 appendLine()
             }
             appendLine("MENSAJES A INTEGRAR:")
-            messagesToSummarize.filter { !it.isError && it.content.isNotBlank() }.forEach { msg ->
-                val speaker = if (msg.role == "user") safeUser else safeChar
-                appendLine("$speaker: ${msg.content.trim()}")
-            }
+            messagesToSummarize
+                .filter { !it.isError && !it.isImageMessage && it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") }
+                .forEach { msg ->
+                    val speaker = if (msg.role == "user") safeUser else safeChar
+                    appendLine("$speaker: ${msg.content.trim()}")
+                }
             appendLine()
             append("Devuelve el resumen actualizado e integrado.")
         }

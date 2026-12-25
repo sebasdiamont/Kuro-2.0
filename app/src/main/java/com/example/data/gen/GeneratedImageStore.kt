@@ -40,7 +40,9 @@ object GeneratedImageStore {
         request: GenGenerationRequest,
         modelName: String,
         durationMs: Long,
-        usedReferenceImage: Boolean
+        usedReferenceImage: Boolean,
+        providerId: String = IMAGE_PROVIDER_LOCAL_ONNX_ID,
+        providerName: String = "Local (ONNX)"
     ): GeneratedImageRecord {
         val id = "gen_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
         val fileName = "$id.png"
@@ -54,11 +56,13 @@ object GeneratedImageStore {
             imageFileName = fileName,
             modelId = request.modelId,
             modelName = modelName,
+            providerId = providerId,
+            providerName = providerName,
             positivePrompt = request.positivePrompt.trim(),
             negativePrompt = request.negativePrompt.trim(),
             styleId = request.styleId,
-            width = request.width,
-            height = request.height,
+            width = bitmap.width.coerceAtLeast(request.width),
+            height = bitmap.height.coerceAtLeast(request.height),
             steps = request.steps,
             guidanceScale = request.guidanceScale,
             seed = request.seed,
@@ -66,6 +70,53 @@ object GeneratedImageStore {
             durationMs = durationMs,
             usedReferenceImage = usedReferenceImage,
             referenceStrength = request.referenceStrength,
+            createdAtMs = System.currentTimeMillis()
+        )
+
+        val updated = listOf(record) + loadHistory(context)
+        File(rootDir(context), INDEX_FILE).writeText(json.encodeToString(updated))
+        return record
+    }
+
+    fun saveExternalGeneration(
+        context: Context,
+        bitmap: Bitmap,
+        provider: ImageProviderProfile,
+        modelName: String,
+        positivePrompt: String,
+        negativePrompt: String,
+        styleId: String,
+        steps: Int,
+        guidanceScale: Float,
+        seed: Long,
+        durationMs: Long
+    ): GeneratedImageRecord {
+        val id = "gen_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        val fileName = "$id.png"
+        val outFile = File(rootDir(context), fileName)
+        FileOutputStream(outFile).use { fos ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+        }
+
+        val record = GeneratedImageRecord(
+            id = id,
+            imageFileName = fileName,
+            modelId = modelName.ifBlank { provider.modelId },
+            modelName = modelName.ifBlank { provider.name },
+            providerId = provider.id,
+            providerName = provider.name,
+            positivePrompt = positivePrompt.trim(),
+            negativePrompt = negativePrompt.trim(),
+            styleId = styleId,
+            width = bitmap.width.coerceAtLeast(1),
+            height = bitmap.height.coerceAtLeast(1),
+            steps = steps,
+            guidanceScale = guidanceScale,
+            seed = seed,
+            schedulerName = provider.kind.shortLabelEs,
+            durationMs = durationMs,
+            usedReferenceImage = false,
+            referenceStrength = 0f,
             createdAtMs = System.currentTimeMillis()
         )
 

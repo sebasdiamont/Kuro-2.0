@@ -1,12 +1,18 @@
 package com.example.ui.aichat
 
 import android.app.Application
+import android.content.ContentValues
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.aichat.AI_CHAT_MAX_PERSONAS
 import com.example.data.aichat.AI_CHAT_PROVIDER_ON_DEVICE_ID
+import com.example.data.aichat.AI_CHAT_ROLE_SYSTEM_IMAGE
 import com.example.data.aichat.AiChatApiClient
+import com.example.data.aichat.AiChatGeneratedImageMeta
 import com.example.data.aichat.AiChatAppearance
 import com.example.data.aichat.AiChatBuiltPrompt
 import com.example.data.aichat.AiChatCharacter
@@ -48,15 +54,20 @@ import com.example.data.aichat.AiChatUncensoredRepoModel
 import com.example.data.aichat.AiChatUrlValidator
 import com.example.data.aichat.AiChatUserPersona
 import com.example.data.aichat.DEFAULT_AI_CHAT_PROVIDERS
+import com.example.data.gen.GeneratedImageRecord
+import com.example.data.gen.GeneratedImageStore
 import com.example.data.model.TranslationApiFormat
 import com.example.data.model.TranslationProviderProfile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.Call
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -895,7 +906,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
 
         if (text.isEmpty()) {
             if (!allowEmpty) return false
-            val lastMsg = conversation.messages.lastOrNull()
+            val lastMsg = conversation.messages.lastOrNull { !it.isImageMessage }
             if (lastMsg?.isError == true) {
                 retryFailedTurn(lastMsg.id)
             } else {
@@ -1053,7 +1064,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         val targetIdx = if (targetMessageId != null) {
             msgs.indexOfFirst { it.id == targetMessageId }
         } else {
-            msgs.indexOfLast { it.role == "assistant" && !it.isGreeting }
+            msgs.indexOfLast { it.role == "assistant" && !it.isGreeting && !it.isImageMessage }
         }
         if (targetIdx < 0) {
             launchAssistantGeneration(character, conversation)
@@ -1112,6 +1123,10 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         val conversation = _uiState.value.activeConversation ?: return
         if (_uiState.value.streamingByConversation.containsKey(conversation.id)) return
 
+        val removedImagePath = conversation.messages
+            .firstOrNull { it.id == messageId }
+            ?.generatedImage
+            ?.localFilePath
         val updated = conversation.copy(
             updatedAtMs = System.currentTimeMillis(),
             messages = conversation.messages.filterNot { it.id == messageId }
@@ -1119,13 +1134,212 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             activeTranslationJobs.remove(messageId)?.cancel()
             val summaries = store.saveConversation(updated)
+            if (!removedImagePath.isNullOrBlank()) {
+                store.deleteManagedMediaIfUnused(removedImagePath, emptySet())
+            }
             _uiState.update {
                 it.copy(
                     conversationSummaries = summaries,
                     activeConversation = if (it.activeConversation?.id == updated.id) updated else it.activeConversation,
-                    translationsByMessageId = it.translationsByMessageId - messageId
+                    translationsByMessageId = it.translationsByMessageId - messageId,
+                    storageBytes = store.estimateStorageBytes()
                 )
             }
+        }
+    }
+
+    /**
+     * Uses the currently active text conversation AI model ONLY when requested by the image modal
+     * to convert a SINGLE selected message into a concise visual image generation prompt.
+     * Never mixes unrelated history, memories, or character replies, and never modifies chat state.
+     */
+    suspend fun interpretMessageAsImagePrompt(
+        sourceText: String,
+        characterName: String?
+    ): Result<String> {
+        val cleanSource = sourceText.trim()
+        if (cleanSource.isEmpty()) {
+            return Result.failure(IllegalArgumentException("El mensaje seleccionado no tiene texto para interpretar."))
+        }
+        val state = _uiState.value
+        val global = state.globalConfig
+        val effective = AiChatPromptBuilder.resolveEffectiveConfig(global, state.activeCharacter)
+        val systemInstruction = buildString {
+            appendLine("Eres un asistente especializado exclusivamente en redactar prompts visuales para generación de imágenes.")
+            appendLine("Reglas estrictas:")
+            appendLine("- Analiza ÚNICAMENTE el fragmento de mensaje proporcionado por el usuario.")
+            appendLine("- NO uses historial previo, memoria ni supongas datos externos.")
+            appendLine("- Extrae la escena visual, acción, sujeto(s), vestimenta/apariencia implícita en ese texto, entorno, iluminación y encuadre.")
+            appendLine("- Devuelve únicamente el prompt visual final en inglés claro y descriptivo (máximo 70 palabras), en una sola línea, sin comillas ni explicaciones.")
+        }
+        val userPayload = buildString {
+            if (!characterName.isNullOrBlank()) {
+                appendLine("Personaje referido (si aparece en el fragmento): $characterName")
+            }
+            appendLine("ÚNICO MENSAJE A INTERPRETAR:")
+            append(cleanSource.take(1800))
+        }
+        val builtPrompt = AiChatBuiltPrompt(
+            systemPrompt = systemInstruction,
+            messages = listOf(AiChatPromptMessage(role = "user", content = userPayload)),
+            omittedEarlierCount = 0
+        )
+        val params = effective.generationParams.validatedFor(effective.provider.format).copy(
+            temperature = 0.3f,
+            maxOutputTokens = 220
+        )
+
+        val result = if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+            val localModel = global.localModels.firstOrNull { it.id == effective.modelId }
+            if (localModel == null) {
+                AiChatCompletionResult.Failure("No hay un modelo local de chat seleccionado.")
+            } else {
+                AiChatLocalModelEngine.generateStream(
+                    context = getApplication(),
+                    conversationId = "img_prompt_${System.currentTimeMillis()}",
+                    model = localModel,
+                    prompt = builtPrompt,
+                    charName = "VisualPrompt",
+                    userName = "Usuario",
+                    params = params,
+                    stream = false,
+                    onDelta = {}
+                )
+            }
+        } else {
+            AiChatApiClient.streamOrSendChat(
+                context = getApplication(),
+                provider = effective.provider,
+                modelId = effective.modelId,
+                apiKey = vault.getApiKey(effective.provider.id),
+                proxyConfig = global.proxy,
+                proxyPassword = vault.getProxyPassword(),
+                prompt = builtPrompt,
+                params = params,
+                stream = false,
+                onCallCreated = {},
+                onDelta = {}
+            )
+        }
+
+        return when (result) {
+            is AiChatCompletionResult.Success -> {
+                val cleaned = result.text
+                    .replace(Regex("^(Prompt|Visual prompt|Scene):\\s*", RegexOption.IGNORE_CASE), "")
+                    .trim()
+                    .trim('"')
+                if (cleaned.isNotBlank()) Result.success(cleaned)
+                else Result.failure(IllegalStateException("La IA devolvió un prompt vacío."))
+            }
+            is AiChatCompletionResult.Failure -> Result.failure(IllegalStateException(result.message))
+            is AiChatCompletionResult.Cancelled -> Result.failure(IllegalStateException("Interpretación cancelada."))
+        }
+    }
+
+    /**
+     * Inserts a confirmed generated image as an independent `system_image` message inside the
+     * active conversation. Never assigned under the character's role and NEVER triggers a reply.
+     */
+    fun insertGeneratedImageMessage(
+        record: GeneratedImageRecord,
+        aspectRatio: String,
+        styleLabel: String,
+        sourceKind: String,
+        sourceMessageId: String?,
+        sourceExcerpt: String,
+        interpretedByAi: Boolean
+    ) {
+        val conversation = _uiState.value.activeConversation ?: return
+        viewModelScope.launch {
+            val srcFile = GeneratedImageStore.imageFileFor(getApplication(), record)
+            val savedPathRes = store.saveChatGeneratedImageFromFile(srcFile, "chatimg")
+            savedPathRes.onSuccess { chatImagePath ->
+                val now = System.currentTimeMillis()
+                val msg = AiChatMessage(
+                    id = newId("img"),
+                    role = AI_CHAT_ROLE_SYSTEM_IMAGE,
+                    content = record.positivePrompt.ifBlank { "Imagen generada" },
+                    createdAtMs = now,
+                    generatedImage = AiChatGeneratedImageMeta(
+                        localFilePath = chatImagePath,
+                        providerId = record.providerId,
+                        providerName = record.providerName,
+                        modelName = record.modelName,
+                        positivePrompt = record.positivePrompt,
+                        negativePrompt = record.negativePrompt,
+                        styleId = record.styleId,
+                        styleLabel = styleLabel,
+                        aspectRatio = aspectRatio,
+                        width = record.width,
+                        height = record.height,
+                        seed = record.seed,
+                        steps = record.steps,
+                        guidanceScale = record.guidanceScale,
+                        sourceKind = sourceKind,
+                        sourceMessageId = sourceMessageId,
+                        sourceExcerpt = sourceExcerpt.take(280),
+                        interpretedByAi = interpretedByAi
+                    )
+                )
+                val updatedConv = conversation.copy(
+                    updatedAtMs = now,
+                    messages = conversation.messages + msg
+                )
+                val summaries = store.saveConversation(updatedConv)
+                _uiState.update { cur ->
+                    cur.copy(
+                        conversationSummaries = summaries,
+                        activeConversation = if (cur.activeConversation?.id == updatedConv.id) updatedConv else cur.activeConversation,
+                        storageBytes = store.estimateStorageBytes(),
+                        statusMessage = "Imagen añadida al chat."
+                    )
+                }
+            }.onFailure { err ->
+                showError(err.message ?: "No se pudo guardar la imagen en la conversación.")
+            }
+        }
+    }
+
+    fun exportChatImageToPictures(meta: AiChatGeneratedImageMeta) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val srcFile = File(meta.localFilePath)
+                    require(srcFile.exists()) { "La imagen ya no está disponible en disco." }
+                    val seedPart = meta.seed?.toString() ?: System.currentTimeMillis().toString()
+                    val exportName = "Kuro_Chat_${seedPart}_${meta.width}x${meta.height}.png"
+                    val app = getApplication<Application>()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Images.Media.DISPLAY_NAME, exportName)
+                            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Kuro Generador IA")
+                            put(MediaStore.Images.Media.IS_PENDING, 1)
+                        }
+                        val resolver = app.contentResolver
+                        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IllegalStateException("No se pudo crear el archivo en Pictures.")
+                        resolver.openOutputStream(uri)?.use { out ->
+                            srcFile.inputStream().use { input -> input.copyTo(out) }
+                        } ?: throw IllegalStateException("No se pudo escribir la imagen exportada.")
+                        values.clear()
+                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                        "Pictures/Kuro Generador IA/$exportName"
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val dir = File(
+                            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                            "Kuro Generador IA"
+                        ).apply { mkdirs() }
+                        val dst = File(dir, exportName)
+                        srcFile.copyTo(dst, overwrite = true)
+                        dst.absolutePath
+                    }
+                }
+            }
+            res.onSuccess { showStatus("Imagen descargada en galería: $it") }
+                .onFailure { showError(it.message ?: "No se pudo descargar la imagen.") }
         }
     }
 
@@ -1535,7 +1749,9 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         val conversation = state.activeConversation ?: return
         if (state.isSummarizing) return
 
-        val valid = conversation.messages.filter { !it.isError && it.content.isNotBlank() }
+        val valid = conversation.messages.filter {
+            !it.isError && !it.isImageMessage && it.content.isNotBlank() && (it.role == "user" || it.role == "assistant")
+        }
         if (valid.isEmpty()) {
             showError("No hay mensajes todavía para resumir.")
             return
@@ -1560,7 +1776,9 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         if (!cfg.enabled || !cfg.autoSummarizeEnabled) return
         if (_uiState.value.isSummarizing) return
 
-        val valid = conversation.messages.filter { !it.isError && it.content.isNotBlank() }
+        val valid = conversation.messages.filter {
+            !it.isError && !it.isImageMessage && it.content.isNotBlank() && (it.role == "user" || it.role == "assistant")
+        }
         val lastSummarizedIdx = conversation.memory.summarizedUpToMessageId?.let { id ->
             valid.indexOfFirst { it.id == id }
         } ?: -1

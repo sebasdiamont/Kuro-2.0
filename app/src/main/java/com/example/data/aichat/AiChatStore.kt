@@ -216,7 +216,9 @@ class AiChatStore(context: Context) {
     suspend fun deleteConversation(conversationId: String): List<AiChatConversationSummary> =
         withContext(Dispatchers.IO) {
             synchronized(fileLock) {
-                safeConversationFile(conversationId)?.delete()
+                val file = safeConversationFile(conversationId)
+                cleanupConversationImagesLocked(file)
+                file?.delete()
                 val updated = loadIndexLocked().filterNot { it.id == conversationId }
                 saveIndexLocked(updated)
                 updated
@@ -228,7 +230,9 @@ class AiChatStore(context: Context) {
             synchronized(fileLock) {
                 val current = loadIndexLocked()
                 current.filter { it.characterId == characterId }.forEach { summary ->
-                    safeConversationFile(summary.id)?.delete()
+                    val f = safeConversationFile(summary.id)
+                    cleanupConversationImagesLocked(f)
+                    f?.delete()
                 }
                 val remaining = current.filterNot { it.characterId == characterId }
                 saveIndexLocked(remaining)
@@ -238,8 +242,27 @@ class AiChatStore(context: Context) {
 
     suspend fun deleteAllConversations() = withContext(Dispatchers.IO) {
         synchronized(fileLock) {
-            conversationsDir.listFiles()?.forEach { it.delete() }
+            conversationsDir.listFiles()?.forEach { f ->
+                cleanupConversationImagesLocked(f)
+                f.delete()
+            }
             saveIndexLocked(emptyList())
+        }
+    }
+
+    private fun cleanupConversationImagesLocked(conversationFile: File?) {
+        val file = conversationFile ?: return
+        if (!file.isFile) return
+        val conv = runCatching {
+            AiChatJson.decodeFromString(AiChatConversation.serializer(), file.readText(Charsets.UTF_8))
+        }.getOrNull() ?: return
+        val canonicalRoot = mediaDir.canonicalPath + File.separator
+        conv.messages.forEach { msg ->
+            val imgPath = msg.generatedImage?.localFilePath?.takeIf { it.isNotBlank() } ?: return@forEach
+            runCatching {
+                val f = File(imgPath)
+                if (f.canonicalPath.startsWith(canonicalRoot) && f.exists()) f.delete()
+            }
         }
     }
 
@@ -352,6 +375,26 @@ class AiChatStore(context: Context) {
                 }
             } ?: throw IllegalArgumentException("No se pudo abrir la imagen seleccionada.")
 
+            dest.canonicalPath
+        }
+    }
+
+    suspend fun saveChatGeneratedImageFromFile(
+        srcFile: File,
+        prefix: String = "chatimg"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(srcFile.isFile && srcFile.length() > 0L) { "El archivo de imagen generado no existe." }
+            mediaDir.mkdirs()
+            val safePrefix = AiChatUrlValidator.sanitizeId(prefix).take(12)
+            val ext = srcFile.extension.lowercase().takeIf { it in setOf("png", "jpg", "jpeg", "webp") } ?: "png"
+            val fileName = "${safePrefix}_${UUID.randomUUID().toString().replace("-", "").take(16)}.$ext"
+            val dest = File(mediaDir, fileName)
+            val canonicalRoot = mediaDir.canonicalPath + File.separator
+            if (!dest.canonicalPath.startsWith(canonicalRoot)) {
+                throw SecurityException("Ruta de destino fuera del directorio de medios.")
+            }
+            srcFile.copyTo(dest, overwrite = true)
             dest.canonicalPath
         }
     }

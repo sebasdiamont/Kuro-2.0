@@ -125,6 +125,7 @@ fun AiStudioHubScreen(
                 )
                 AiStudioModule.CHAT -> AiChatScreen(
                     aiChatViewModel = aiChatViewModel,
+                    genViewModel = genViewModel,
                     translationProviders = translationProviders,
                     modifier = Modifier.fillMaxSize()
                 )
