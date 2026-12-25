@@ -124,6 +124,7 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
     private val downloadJobs = ConcurrentHashMap<String, Job>()
     private var generationJob: Job? = null
     private val activeCloudCall = AtomicReference<Call?>(null)
+    private val credentialVault by lazy { ImageProviderCredentialVault(appCtx) }
 
     init {
         refreshEverything()
@@ -137,10 +138,10 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
             val combined = GenModelCatalog.curatedModels + custom
             GenModelDownloadManager.refreshStates(appCtx, combined)
 
-            val providerCfg = ImageProviderStore.load(appCtx)
+            val providerCfg = ImageProviderStore.loadConfig(appCtx)
             val normalizedProviders = providerCfg.normalizedProviders()
             val keyHints = normalizedProviders.associate { p ->
-                p.id to ImageProviderCredentialVault.getApiKeyHint(appCtx, p.id)
+                p.id to credentialVault.getMaskedHint(p.id)
             }
 
             val dlMap = GenModelDownloadManager.states.value
@@ -205,7 +206,7 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
             providers = updatedProviders,
             activeProviderId = enabledTarget.id
         )
-        ImageProviderStore.save(appCtx, nextCfg)
+        viewModelScope.launch { ImageProviderStore.saveConfig(appCtx, nextCfg) }
 
         val validAspects = enabledTarget.resolvedAspectOptions()
         _uiState.update { s ->
@@ -252,14 +253,14 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val nextCfg = currentCfg.copy(providers = nextProviders, activeModelByProviderId = nextMap)
-        ImageProviderStore.save(appCtx, nextCfg)
+        viewModelScope.launch { ImageProviderStore.saveConfig(appCtx, nextCfg) }
         _uiState.update { it.copy(providerConfig = nextCfg) }
     }
 
     fun setAutoInterpretChatContext(enabled: Boolean) {
         val currentCfg = _uiState.value.providerConfig
         val nextCfg = currentCfg.copy(autoInterpretChatContextWithAi = enabled)
-        ImageProviderStore.save(appCtx, nextCfg)
+        viewModelScope.launch { ImageProviderStore.saveConfig(appCtx, nextCfg) }
         _uiState.update { it.copy(providerConfig = nextCfg) }
     }
 
@@ -281,9 +282,9 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         if (clearApiKey) {
-            ImageProviderCredentialVault.clearApiKey(appCtx, cleanProfile.id)
+            credentialVault.deleteApiKey(cleanProfile.id)
         } else if (!newApiKeyOrNull.isNullOrBlank()) {
-            ImageProviderCredentialVault.saveApiKey(appCtx, cleanProfile.id, newApiKeyOrNull.trim())
+            credentialVault.saveApiKey(cleanProfile.id, newApiKeyOrNull.trim())
         }
 
         val currentCfg = _uiState.value.providerConfig
@@ -297,10 +298,10 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
             providers = replaced,
             activeProviderId = if (cleanProfile.enabled) cleanProfile.id else currentCfg.activeProviderId
         )
-        ImageProviderStore.save(appCtx, nextCfg)
+        viewModelScope.launch { ImageProviderStore.saveConfig(appCtx, nextCfg) }
 
         val updatedHints = replaced.associate { p ->
-            p.id to ImageProviderCredentialVault.getApiKeyHint(appCtx, p.id)
+            p.id to credentialVault.getMaskedHint(p.id)
         }
 
         _uiState.update {
@@ -328,7 +329,7 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
             currentCfg.activeProviderId
         }
         val nextCfg = currentCfg.copy(providers = updated, activeProviderId = nextActive)
-        ImageProviderStore.save(appCtx, nextCfg)
+        viewModelScope.launch { ImageProviderStore.saveConfig(appCtx, nextCfg) }
         _uiState.update { it.copy(providerConfig = nextCfg) }
     }
 
@@ -337,7 +338,7 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(statusBannerMessage = "Los motores base de Kuro se pueden desactivar, no eliminar.") }
             return
         }
-        ImageProviderCredentialVault.clearApiKey(appCtx, providerId)
+        credentialVault.deleteApiKey(providerId)
         val currentCfg = _uiState.value.providerConfig
         val remaining = currentCfg.normalizedProviders().filterNot { it.id == providerId }
         val nextActive = if (currentCfg.activeProviderId == providerId) {
@@ -350,7 +351,7 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
             activeProviderId = nextActive,
             activeModelByProviderId = currentCfg.activeModelByProviderId - providerId
         )
-        ImageProviderStore.save(appCtx, nextCfg)
+        viewModelScope.launch { ImageProviderStore.saveConfig(appCtx, nextCfg) }
         _uiState.update { s ->
             s.copy(
                 providerConfig = nextCfg,
@@ -366,7 +367,7 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
         val customOnly = currentCfg.normalizedProviders().filterNot { it.isBuiltInPreset }
         val merged = ImageProviderPresets.defaultProviders() + customOnly
         val nextCfg = currentCfg.copy(providers = merged)
-        ImageProviderStore.save(appCtx, nextCfg)
+        viewModelScope.launch { ImageProviderStore.saveConfig(appCtx, nextCfg) }
         _uiState.update {
             it.copy(
                 providerConfig = nextCfg,
@@ -383,7 +384,7 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(testingProviderId = profile.id) }
             val resolvedKey = pendingApiKeyOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: ImageProviderCredentialVault.getApiKey(appCtx, profile.id)
+                ?: credentialVault.getApiKey(profile.id)
             val result = if (profile.kind == ImageProviderKind.PERCHANCE_WEB || profile.kind == ImageProviderKind.CUSTOM_WEB_URL) {
                 val err = CloudImageGenClient.validateProfile(profile)
                 if (err != null) Result.failure(IllegalArgumentException(err))
@@ -412,7 +413,7 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(fetchingModelsProviderId = profile.id) }
             val resolvedKey = pendingApiKeyOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: ImageProviderCredentialVault.getApiKey(appCtx, profile.id)
+                ?: credentialVault.getApiKey(profile.id)
             val res = CloudImageGenClient.fetchRemoteModels(profile, resolvedKey)
             res.onSuccess { discovered ->
                 val currentCfg = _uiState.value.providerConfig
@@ -423,7 +424,7 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
                     } else p
                 }
                 val nextCfg = currentCfg.copy(providers = updatedProviders)
-                ImageProviderStore.save(appCtx, nextCfg)
+                ImageProviderStore.saveConfig(appCtx, nextCfg)
                 _uiState.update {
                     it.copy(
                         fetchingModelsProviderId = null,
@@ -450,7 +451,7 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(checkingCreditsProviderId = profile.id) }
             val resolvedKey = pendingApiKeyOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: ImageProviderCredentialVault.getApiKey(appCtx, profile.id)
+                ?: credentialVault.getApiKey(profile.id)
             val res = CloudImageGenClient.checkCredits(profile, resolvedKey)
             _uiState.update { s ->
                 val info = res.getOrElse { err ->
@@ -498,7 +499,7 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
             activeProviderId = IMAGE_PROVIDER_LOCAL_ONNX_ID,
             activeModelByProviderId = cfg.activeModelByProviderId + (IMAGE_PROVIDER_LOCAL_ONNX_ID to model.id)
         )
-        ImageProviderStore.save(appCtx, nextCfg)
+        viewModelScope.launch { ImageProviderStore.saveConfig(appCtx, nextCfg) }
 
         _uiState.update {
             it.copy(
@@ -905,7 +906,7 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
 
         return when (provider.kind) {
             ImageProviderKind.CUSTOM_REST_API -> {
-                val apiKey = ImageProviderCredentialVault.getApiKey(appCtx, provider.id)
+                val apiKey = credentialVault.getApiKey(provider.id)
                 val cloudRes = CloudImageGenClient.generateImages(
                     profile = provider,
                     apiKey = apiKey,
