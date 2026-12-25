@@ -266,6 +266,70 @@ import kotlin.math.roundToInt
 
 private val SNIFFED_IMAGE_EXT_REGEX = Regex("""\.(?:jpe?g|png|webp|avif|gif|bmp)(?:\?|$)""", RegexOption.IGNORE_CASE)
 
+data class LongPressVideoCandidate(
+    val kind: String,
+    val url: String,
+    val title: String,
+    val mimeType: String,
+    val ext: String,
+    val isHls: Boolean,
+    val sizeBytes: Long,
+    val width: Int,
+    val height: Int,
+    val durationText: String,
+    val posterUrl: String,
+    val mid: String,
+    val peerId: String,
+    val subIdx: Int,
+    val scrollTop: Int,
+    val distFromBottom: Int,
+    val shared: Int,
+    val clientKind: String,
+    val isTelegram: Boolean,
+    val rawBlobUrl: String = ""
+)
+
+private fun parseLongPressVideoCandidate(obj: JSONObject?): LongPressVideoCandidate? {
+    if (obj == null || !obj.optBoolean("found", false)) return null
+    val kind = obj.optString("kind", "").trim().lowercase(Locale.ROOT)
+    if (kind.isBlank()) return null
+    val url = obj.optString("url", "").trim()
+    val rawBlobUrl = obj.optString("rawBlobUrl", "").trim()
+    val mimeType = obj.optString("mimeType", "video/mp4").trim().ifBlank { "video/mp4" }
+    val title = obj.optString("title", "").trim().ifBlank { "Vídeo Web" }
+    val isHls = obj.optBoolean("isHls", false) ||
+        url.contains(".m3u8", ignoreCase = true) ||
+        mimeType.contains("mpegurl", ignoreCase = true)
+    val extHint = obj.optString("ext", "").trim().lowercase(Locale.ROOT)
+    val ext = when {
+        isHls -> "mp4"
+        extHint in setOf("mp4", "mkv", "webm", "mov", "avi", "m4v") -> extHint
+        else -> WebPageVideoScanner.inferExtAndMime(url.ifBlank { title }, mimeType).first
+    }
+    return LongPressVideoCandidate(
+        kind = kind,
+        url = url,
+        title = title,
+        mimeType = mimeType,
+        ext = ext,
+        isHls = isHls,
+        sizeBytes = obj.optLong("sizeBytes", -1L),
+        width = obj.optInt("width", 0).coerceAtLeast(0),
+        height = obj.optInt("height", 0).coerceAtLeast(0),
+        durationText = obj.optString("duration", "").trim(),
+        posterUrl = obj.optString("poster", "").trim(),
+        mid = obj.optString("mid", "").trim(),
+        peerId = obj.optString("peerId", "").trim(),
+        subIdx = obj.optInt("subIdx", 0).coerceAtLeast(0),
+        scrollTop = obj.optInt("scrollTop", -1),
+        distFromBottom = obj.optInt("distFromBottom", -1),
+        shared = obj.optInt("shared", 0),
+        clientKind = obj.optString("clientKind", "any").trim().ifBlank { "any" },
+        isTelegram = obj.optBoolean("isTelegram", false),
+        rawBlobUrl = rawBlobUrl
+    )
+}
+
 class PersistentKuroWebHolder(
     private val context: Context,
     private val scope: CoroutineScope
@@ -311,6 +375,7 @@ class PersistentKuroWebHolder(
     var onInteractiveVideoDetectedCount: ((Int) -> Unit)? = null
     var onLongPressLink: ((url: String, type: Int) -> Unit)? = null
     var onLongPressLinkDetails: ((url: String, text: String, imgUrl: String, type: Int) -> Unit)? = null
+    var onLongPressVideoDetails: ((video: LongPressVideoCandidate?, url: String, text: String, imgUrl: String, type: Int) -> Unit)? = null
 
     fun isWebViewDead(wv: WebView?): Boolean = wv == null || deadWebViews.contains(wv)
 
@@ -777,10 +842,14 @@ class PersistentKuroWebHolder(
         wv.addJavascriptInterface(videoSelectBridge, WebInteractiveVideoSelector.JS_BRIDGE_NAME)
         var lastTouchX = 0f
         var lastTouchY = 0f
+        wv.isLongClickable = true
         wv.setOnTouchListener { _, event ->
-            if (event.action == android.view.MotionEvent.ACTION_DOWN || event.action == android.view.MotionEvent.ACTION_POINTER_DOWN) {
-                lastTouchX = event.x
-                lastTouchY = event.y
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN,
+                android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                }
             }
             false
         }
@@ -788,19 +857,650 @@ class PersistentKuroWebHolder(
             val hit = wv.hitTestResult
             val type = hit.type
             val extra = hit.extra.orEmpty()
-            val scale = wv.scale.let { if (it > 0f) it else 1.0f }
-            val jsX = (lastTouchX / scale).toInt()
-            val jsY = (lastTouchY / scale).toInt()
+            val scale = wv.scale.let { if (it > 0f) it else context.resources.displayMetrics.density.coerceAtLeast(1f) }
+            val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+            val jsX1 = (lastTouchX / scale).toInt()
+            val jsY1 = (lastTouchY / scale).toInt()
+            val jsX2 = (lastTouchX / density).toInt()
+            val jsY2 = (lastTouchY / density).toInt()
 
             val js = """
                 (function() {
-                    var el = document.elementFromPoint($jsX, $jsY);
-                    var anchor = el ? el.closest('a') : null;
-                    var img = el && el.tagName === 'IMG' ? el : (anchor ? anchor.querySelector('img') : null);
+                    var pts = [[$jsX1, $jsY1]];
+                    if (Math.abs($jsX1 - $jsX2) > 4 || Math.abs($jsY1 - $jsY2) > 4) {
+                        pts.push([$jsX2, $jsY2]);
+                    }
+                    var pageUrl = String(location.href || '');
+                    var pageHost = String(location.hostname || '').toLowerCase();
+                    var pagePath = String(location.pathname || '').toLowerCase();
+                    var isTgWeb = (pageHost === 'web.telegram.org' || pageHost.endsWith('.web.telegram.org') ||
+                        ((pageHost === 'telegram.org' || pageHost.endsWith('.telegram.org')) &&
+                         (pagePath.indexOf('/k') === 0 || pagePath.indexOf('/a') === 0 || pagePath.indexOf('/z') === 0)) ||
+                        !!window.__kuroTgHooks);
+                    var isTgPage = isTgWeb || pageHost === 't.me' || pageHost === 'telegram.me' || pageHost.endsWith('.t.me');
+                    var tgClientKind = (pagePath.indexOf('/a') === 0 || pagePath.indexOf('/z') === 0) ? 'a' : (pagePath.indexOf('/k') === 0 ? 'k' : 'any');
+
+                    function cleanText(t) {
+                        return String(t || '').replace(/\s+/g, ' ').trim();
+                    }
+                    function absUrl(u, base) {
+                        if (!u) return '';
+                        u = String(u).trim();
+                        if (!u || u.indexOf('javascript:') === 0 || u.indexOf('about:') === 0 || u.indexOf('data:') === 0) return '';
+                        if (u.indexOf('blob:') === 0) return u;
+                        try { return new URL(u, base || pageUrl).href; } catch (_) { return ''; }
+                    }
+                    function isBadMediaUrl(u) {
+                        var low = String(u || '').toLowerCase();
+                        if (!low) return true;
+                        if (low.indexOf('doubleclick') !== -1 || low.indexOf('googlesyndication') !== -1 ||
+                            low.indexOf('adsystem') !== -1 || low.indexOf('/ads/') !== -1 ||
+                            low.indexOf('/adserver') !== -1 || low.indexOf('analytics') !== -1 ||
+                            low.indexOf('/beacon') !== -1 || low.indexOf('pixel.') !== -1) return true;
+                        if (/\.(png|jpe?g|webp|gif|svg|ico|css|woff2?|ttf|otf|vtt|srt|ass|mp3|ogg|oga|opus|wav|flac|m4a|pdf|zip|rar|7z|apk|txt|tgs|json)(\?|$|#)/.test(low)) return true;
+                        if (/(\.ts|\.m4s)(\?|$|#)|\/init\.mp4|init_\d+\.mp4|segment[-_]?\d+\.(?:m4s|ts|mp4)|googlevideo\.com\/.*[?&]range=/.test(low)) return true;
+                        return false;
+                    }
+                    function looksHttpVideoUrl(u, mime) {
+                        var s = absUrl(u);
+                        if (!s || s.indexOf('http') !== 0) return false;
+                        if (isBadMediaUrl(s)) return false;
+                        var m = String(mime || '').toLowerCase();
+                        if (m.indexOf('video/') === 0 || m.indexOf('mpegurl') !== -1 || m.indexOf('dash+xml') !== -1) return true;
+                        var low = s.toLowerCase();
+                        if (/\.(mp4|m4v|webm|mov|mkv|flv|3gp|m3u8|mpd)(\?|$|#|&)/.test(low)) return true;
+                        if (/\/(hls|dash|videoplayback|get_file|get_video|play_video|manifest|playlist|master|stream|progressive)\b/.test(low)) return true;
+                        return false;
+                    }
+                    function isHlsUrl(u, mime) {
+                        var low = String(u || '').toLowerCase();
+                        var m = String(mime || '').toLowerCase();
+                        return low.indexOf('.m3u8') !== -1 || m.indexOf('mpegurl') !== -1;
+                    }
+                    function fmtDur(sec) {
+                        if (!sec || !isFinite(sec) || sec <= 0) return '';
+                        var s = Math.floor(sec);
+                        var h = Math.floor(s / 3600);
+                        var m = Math.floor((s % 3600) / 60);
+                        var r = s % 60;
+                        var mm = (m < 10 && h > 0 ? '0' : '') + m;
+                        var rr = (r < 10 ? '0' : '') + r;
+                        return h > 0 ? (h + ':' + mm + ':' + rr) : (mm + ':' + rr);
+                    }
+                    function parseSizeText(raw) {
+                        var m = String(raw || '').match(/(\d+(?:[.,]\d+)?)\s*(GB|MB|KB|B)\b/i);
+                        if (!m) return -1;
+                        var n = parseFloat(m[1].replace(',', '.'));
+                        if (!isFinite(n) || n <= 0) return -1;
+                        var u = m[2].toUpperCase();
+                        if (u === 'GB') return Math.round(n * 1024 * 1024 * 1024);
+                        if (u === 'MB') return Math.round(n * 1024 * 1024);
+                        if (u === 'KB') return Math.round(n * 1024);
+                        return Math.round(n);
+                    }
+                    function getPeerScope() {
+                        try {
+                            if (window.__kuroTgHooks && typeof window.__kuroTgHooks.getPeerScope === 'function') {
+                                return window.__kuroTgHooks.getPeerScope();
+                            }
+                        } catch (_) {}
+                        try {
+                            var h = String(location.hash || '').split('?')[0];
+                            if (h && h.length > 1) return h.replace(/^#/, '');
+                        } catch (_) {}
+                        return pagePath || 'tg';
+                    }
+                    function findScrollInfo(el) {
+                        var cur = el;
+                        while (cur && cur !== document.body && cur !== document.documentElement) {
+                            try {
+                                var cs = window.getComputedStyle ? window.getComputedStyle(cur) : null;
+                                var oy = (cs && cs.overflowY) || '';
+                                if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && cur.scrollHeight > cur.clientHeight + 40) {
+                                    var st = Math.round(cur.scrollTop || 0);
+                                    var db = Math.max(0, Math.round((cur.scrollHeight - cur.clientHeight) - st));
+                                    var shared = !!(cur.closest && cur.closest('.search-super, .SharedMedia, .search-super-content-media, .shared-media-tab'));
+                                    return { st: st, db: db, shared: shared ? 1 : 0 };
+                                }
+                            } catch (_) {}
+                            cur = cur.parentElement;
+                        }
+                        return { st: -1, db: -1, shared: 0 };
+                    }
+                    function isTgIgnored(el) {
+                        if (!el || !el.closest) return false;
+                        return !!el.closest('.Avatar, .avatar-photo, .peer-avatar, .Sticker, .sticker, .sticker-container, .custom-emoji, .Emoji, .Reaction, .reaction, .media-audio, .audio-waveform, .Audio, .Voice, .media-sticker-wrapper, .animated-super-sticker');
+                    }
+                    function isNonVideoTgDocText(txt) {
+                        var t = String(txt || '').toLowerCase();
+                        return /\.(webp|tgs|png|jpe?g|gif|mp3|ogg|oga|opus|wav|flac|m4a|pdf|zip|rar|7z|apk|txt|doc|docx|xls|xlsx|ppt|pptx)\b/.test(t);
+                    }
+                    function extractTgMeta(el) {
+                        var container = el && el.closest
+                            ? el.closest('[data-mid], [data-message-id], .grid-item[data-mid], .Media[data-message-id], .bubble, .Message, .tgme_widget_message, .media-viewer-whole, #MediaViewer, .MediaViewer, article, figure')
+                            : null;
+                        var mid = '';
+                        var peerId = getPeerScope();
+                        var subIdx = 0;
+                        var caption = '';
+                        var fileName = '';
+                        var durBadge = '';
+                        var sizeBytes = -1;
+                        var poster = '';
+                        var scrollInfo = { st: -1, db: -1, shared: 0 };
+                        if (container) {
+                            mid = container.getAttribute('data-mid') || container.getAttribute('data-message-id') || '';
+                            if (!mid && container.getAttribute && container.getAttribute('data-post')) {
+                                mid = 'post:' + container.getAttribute('data-post');
+                            }
+                            if (!mid && container.id) {
+                                var idMatch = container.id.match(/^(?:message|shared-media)-?(-?\d+)$/i);
+                                if (idMatch && idMatch[1]) mid = idMatch[1];
+                            }
+                            var dp = container.getAttribute('data-peer-id') || (container.closest && container.closest('[data-peer-id]') ? container.closest('[data-peer-id]').getAttribute('data-peer-id') : '');
+                            if (dp) peerId = dp;
+                            var albumSlot = el && el.closest ? el.closest('.album-item, .grouped-item, .media-container, .Media, .grid-item') : null;
+                            if (albumSlot && container !== albumSlot) {
+                                var siblings = container.querySelectorAll('.album-item, .grouped-item');
+                                for (var si = 0; si < siblings.length; si++) {
+                                    if (siblings[si] === albumSlot) {
+                                        subIdx = si;
+                                        break;
+                                    }
+                                }
+                            }
+                            scrollInfo = findScrollInfo(container);
+                            var capEl = container.querySelector('.translatable-message, .text-content, .tgme_widget_message_text, .media-viewer-caption, .caption, figcaption, h1, h2, h3');
+                            if (capEl) caption = cleanText(capEl.innerText || capEl.textContent);
+                            var fnEl = container.querySelector('.document-name, .file-title, .audio-title');
+                            if (fnEl) fileName = cleanText(fnEl.innerText || fnEl.textContent);
+                            var timeEl = container.querySelector('.video-time, .video-duration, .tgme_widget_message_video_duration, .message-media-duration, .duration');
+                            if (timeEl) durBadge = cleanText(timeEl.innerText || timeEl.textContent);
+                            var sizeEl = container.querySelector('.document-size, .file-subtitle, .video-size');
+                            if (sizeEl) sizeBytes = parseSizeText(sizeEl.innerText || sizeEl.textContent);
+                            if (sizeBytes <= 0 && durBadge) sizeBytes = parseSizeText(durBadge);
+                            var imgEl = container.querySelector('img.media-photo, img.full-media, img.thumbnail');
+                            if (imgEl && !isTgIgnored(imgEl)) {
+                                var imgSrc = imgEl.currentSrc || imgEl.src || '';
+                                if (imgSrc.indexOf('http') === 0 || imgSrc.indexOf('blob:') === 0) poster = imgSrc;
+                            }
+                        }
+                        return {
+                            mid: mid, peerId: peerId, subIdx: subIdx,
+                            scrollTop: scrollInfo.st, distFromBottom: scrollInfo.db, shared: scrollInfo.shared,
+                            caption: caption, fileName: fileName, durBadge: durBadge, sizeBytes: sizeBytes, poster: poster
+                        };
+                    }
+                    function collectAllElements(doc, selector, out, depth) {
+                        if (!doc || depth > 4 || out.length > 160) return;
+                        try {
+                            var found = doc.querySelectorAll(selector);
+                            for (var i = 0; i < found.length && out.length <= 160; i++) {
+                                out.push(found[i]);
+                            }
+                        } catch (_) {}
+                        try {
+                            var all = doc.querySelectorAll('*');
+                            var limit = Math.min(all.length, 600);
+                            for (var j = 0; j < limit && out.length <= 160; j++) {
+                                var node = all[j];
+                                if (node.shadowRoot) {
+                                    collectAllElements(node.shadowRoot, selector, out, depth + 1);
+                                }
+                                if (node.tagName === 'IFRAME') {
+                                    try {
+                                        if (node.contentDocument) {
+                                            collectAllElements(node.contentDocument, selector, out, depth + 1);
+                                        }
+                                    } catch (_) {}
+                                }
+                            }
+                        } catch (_) {}
+                    }
+                    function pointInRect(rect, x, y, pad) {
+                        if (!rect || rect.width < 32 || rect.height < 24) return false;
+                        return x >= rect.left - pad && x <= rect.right + pad && y >= rect.top - pad && y <= rect.bottom + pad;
+                    }
+                    function getRectInTopViewport(el) {
+                        if (!el || !el.getBoundingClientRect) return null;
+                        var r = el.getBoundingClientRect();
+                        var left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+                        var curWin = el.ownerDocument ? el.ownerDocument.defaultView : null;
+                        var guard = 0;
+                        while (curWin && curWin !== window && guard < 4) {
+                            guard++;
+                            try {
+                                var fe = curWin.frameElement;
+                                if (!fe) break;
+                                var fr = fe.getBoundingClientRect();
+                                left += fr.left;
+                                top += fr.top;
+                                right += fr.left;
+                                bottom += fr.top;
+                                curWin = curWin.parent;
+                            } catch (_) { break; }
+                        }
+                        return { left: left, top: top, right: right, bottom: bottom, width: r.width, height: r.height };
+                    }
+                    function getDirectVideoSrc(videoEl) {
+                        if (!videoEl) return { httpUrl: '', blobUrl: '', mime: '' };
+                        var httpUrl = '';
+                        var blobUrl = '';
+                        var mime = '';
+                        var candidates = [];
+                        try {
+                            if (videoEl.currentSrc) candidates.push({ u: videoEl.currentSrc, m: '' });
+                            if (videoEl.src) candidates.push({ u: videoEl.src, m: '' });
+                            if (videoEl.getAttribute) {
+                                var attrSrc = videoEl.getAttribute('src');
+                                if (attrSrc) candidates.push({ u: attrSrc, m: '' });
+                            }
+                            var srcs = videoEl.querySelectorAll ? videoEl.querySelectorAll('source') : [];
+                            for (var i = 0; i < srcs.length; i++) {
+                                var su = srcs[i].src || (srcs[i].getAttribute ? (srcs[i].getAttribute('src') || srcs[i].getAttribute('data-src')) : '');
+                                var sm = srcs[i].type || (srcs[i].getAttribute ? srcs[i].getAttribute('type') : '') || '';
+                                if (su) candidates.push({ u: su, m: sm });
+                            }
+                        } catch (_) {}
+                        for (var k = 0; k < candidates.length; k++) {
+                            var raw = String(candidates[k].u || '').trim();
+                            var cm = String(candidates[k].m || '').trim();
+                            if (!raw) continue;
+                            if (raw.indexOf('blob:') === 0) {
+                                if (!blobUrl) blobUrl = raw;
+                                continue;
+                            }
+                            var ab = absUrl(raw, videoEl.ownerDocument ? videoEl.ownerDocument.location.href : pageUrl);
+                            if (ab && ab.indexOf('http') === 0 && !isBadMediaUrl(ab)) {
+                                if (!httpUrl || (isHlsUrl(ab, cm) && !isHlsUrl(httpUrl, mime))) {
+                                    httpUrl = ab;
+                                    if (cm) mime = cm;
+                                }
+                            }
+                        }
+                        return { httpUrl: httpUrl, blobUrl: blobUrl, mime: mime };
+                    }
+                    function findAttrVideoUrl(startEl) {
+                        var attrs = ['data-video', 'data-video-url', 'data-video-src', 'data-hls', 'data-hls-url', 'data-m3u8', 'data-mp4', 'data-mp4-url', 'data-stream', 'data-stream-url', 'data-file', 'data-media-url', 'data-src'];
+                        var cur = startEl;
+                        var hops = 0;
+                        while (cur && hops < 7) {
+                            hops++;
+                            try {
+                                if (cur.getAttribute) {
+                                    for (var i = 0; i < attrs.length; i++) {
+                                        var v = cur.getAttribute(attrs[i]);
+                                        if (v && looksHttpVideoUrl(v, '')) {
+                                            return absUrl(v);
+                                        }
+                                    }
+                                }
+                            } catch (_) {}
+                            cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+                        }
+                        return '';
+                    }
+                    function findPlayerOrHookStream() {
+                        var best = '';
+                        var bestMime = '';
+                        var bestScore = -1;
+                        function consider(raw, mime, bonus) {
+                            if (!raw) return;
+                            var u = absUrl(raw);
+                            if (!u || u.indexOf('http') !== 0 || isBadMediaUrl(u)) return;
+                            var low = u.toLowerCase();
+                            var m = String(mime || '').toLowerCase();
+                            var score = bonus || 0;
+                            if (/(?:preview|trailer|teaser|thumb|hover|promo|sample|sprite)[._/-]/.test(low)) score -= 40;
+                            if (m.indexOf('video/') === 0) score += 20;
+                            if (isHlsUrl(u, m)) score += 35;
+                            else if (/\.mp4(\?|$|#|&)/.test(low)) score += 30;
+                            else if (/\.(webm|mov|mkv|m4v)(\?|$|#|&)/.test(low)) score += 24;
+                            else if (/\.mpd(\?|$|#|&)/.test(low)) score += 10;
+                            if (score >= bestScore) {
+                                bestScore = score;
+                                best = u;
+                                bestMime = mime || (isHlsUrl(u, m) ? 'application/x-mpegURL' : 'video/mp4');
+                            }
+                        }
+                        try {
+                            if (typeof window.jwplayer === 'function') {
+                                var jp = window.jwplayer();
+                                var item = jp && jp.getPlaylistItem ? jp.getPlaylistItem() : null;
+                                if (item) {
+                                    if (item.file) consider(item.file, item.type, 50);
+                                    if (item.sources && item.sources.length) {
+                                        for (var ji = 0; ji < item.sources.length; ji++) {
+                                            consider(item.sources[ji].file, item.sources[ji].type, 55);
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (_) {}
+                        try {
+                            if (window.html5player) {
+                                consider(window.html5player.url_hls, 'application/x-mpegURL', 60);
+                                consider(window.html5player.url_high, 'video/mp4', 58);
+                                consider(window.html5player.url_low, 'video/mp4', 45);
+                            }
+                        } catch (_) {}
+                        try {
+                            var captured = window.__kuroCapturedStreams;
+                            if (captured && captured.length) {
+                                for (var ci = captured.length - 1; ci >= Math.max(0, captured.length - 24); ci--) {
+                                    var rec = captured[ci];
+                                    if (rec && rec.url && looksHttpVideoUrl(rec.url, rec.mime)) {
+                                        consider(rec.url, rec.mime, 40 + (ci === captured.length - 1 ? 8 : 0));
+                                    }
+                                }
+                            }
+                        } catch (_) {}
+                        try {
+                            if (window.performance && performance.getEntriesByType) {
+                                var perf = performance.getEntriesByType('resource');
+                                for (var pi = perf.length - 1; pi >= Math.max(0, perf.length - 80); pi--) {
+                                    var pname = perf[pi] && perf[pi].name ? perf[pi].name : '';
+                                    if (pname && looksHttpVideoUrl(pname, '')) {
+                                        consider(pname, '', 25);
+                                    }
+                                }
+                            }
+                        } catch (_) {}
+                        return { url: best, mime: bestMime };
+                    }
+                    function isVideoEmbedIframe(frame) {
+                        if (!frame || frame.tagName !== 'IFRAME') return false;
+                        var r = getRectInTopViewport(frame);
+                        if (!r || r.width < 140 || r.height < 90) return false;
+                        var src = String(frame.getAttribute('src') || frame.getAttribute('data-src') || '').toLowerCase();
+                        if (/(recaptcha|hcaptcha|turnstile|google\.com\/maps|accounts\.google|facebook\.com\/plugins|platform\.twitter|analytics|doubleclick|adserver|\/ads\/|banners?|popads|exoclick|juicyads|trafficjunky|syndication|disqus)/.test(src)) return false;
+                        if (/(embed|player|video|watch|stream|play|\/e\/|\/v\/|\/emb\/|\/media\/|vimeo|dailymotion|youtube|ok\.ru|vk\.com|streamtape|dood|voe|mixdrop|filemoon|vidyard|wistia|bunny|cloudflarestream)/.test(src)) return true;
+                        var ratio = r.width / Math.max(1, r.height);
+                        return r.width >= 200 && r.height >= 120 && ratio >= 0.4 && ratio <= 3.2;
+                    }
+                    function stackAt(px, py) {
+                        var list = [];
+                        try {
+                            if (document.elementsFromPoint) {
+                                list = document.elementsFromPoint(px, py) || [];
+                            } else if (document.elementFromPoint) {
+                                var one = document.elementFromPoint(px, py);
+                                if (one) list = [one];
+                            }
+                        } catch (_) {}
+                        return list;
+                    }
+                    function findAnchorAndImg(stack) {
+                        var primary = stack && stack.length ? stack[0] : null;
+                        var anchor = null;
+                        var img = null;
+                        for (var i = 0; i < (stack ? stack.length : 0); i++) {
+                            var el = stack[i];
+                            if (!anchor && el && el.closest) {
+                                var a = el.closest('a');
+                                if (a) anchor = a;
+                            }
+                            if (!img && el && el.tagName === 'IMG') img = el;
+                            if (anchor && img) break;
+                        }
+                        if (!img && anchor && anchor.querySelector) img = anchor.querySelector('img');
+                        return {
+                            linkUrl: anchor ? (anchor.href || '') : (primary && primary.tagName === 'A' ? (primary.href || '') : ''),
+                            linkText: anchor ? (anchor.innerText || anchor.textContent || '') : (primary ? (primary.innerText || primary.textContent || '') : ''),
+                            imgUrl: img ? (img.currentSrc || img.src || '') : ''
+                        };
+                    }
+                    function resolveVideoFromElement(videoEl, wrapperEl) {
+                        var title = cleanText((document.querySelector('meta[property="og:title"]') || {}).content || document.title || '');
+                        var refEl = videoEl || wrapperEl;
+                        var width = videoEl ? (videoEl.videoWidth || Math.round((videoEl.getBoundingClientRect ? videoEl.getBoundingClientRect().width : 0) || 0)) : 0;
+                        var height = videoEl ? (videoEl.videoHeight || Math.round((videoEl.getBoundingClientRect ? videoEl.getBoundingClientRect().height : 0) || 0)) : 0;
+                        var duration = videoEl ? fmtDur(videoEl.duration) : '';
+                        var poster = (videoEl && videoEl.poster) ? absUrl(videoEl.poster) : '';
+
+                        if (isTgPage) {
+                            if (isTgIgnored(refEl)) return null;
+                            var meta = extractTgMeta(refEl);
+                            if (meta.fileName && isNonVideoTgDocText(meta.fileName) && !videoEl) return null;
+                            if (!duration && meta.durBadge) duration = meta.durBadge;
+                            if (!poster && meta.poster) poster = meta.poster;
+                            var tgTitle = cleanText(meta.fileName || meta.caption || title || 'Vídeo de Telegram');
+                            if (tgTitle.length > 90) tgTitle = tgTitle.slice(0, 90);
+                            var tgSrc = getDirectVideoSrc(videoEl);
+                            var hooks = window.__kuroTgHooks || null;
+                            var directRaw = tgSrc.httpUrl || tgSrc.blobUrl || '';
+                            if (directRaw && (directRaw.indexOf('/stream/') !== -1 || directRaw.indexOf('/progressive/') !== -1)) {
+                                if (hooks && hooks.isStreamUrlVideo && !hooks.isStreamUrlVideo(directRaw)) return null;
+                                return {
+                                    found: true, kind: 'stream', url: directRaw, rawBlobUrl: tgSrc.blobUrl,
+                                    title: tgTitle, mimeType: tgSrc.mime || 'video/mp4', ext: 'mp4', isHls: false,
+                                    sizeBytes: meta.sizeBytes, width: width, height: height, duration: duration, poster: poster,
+                                    mid: meta.mid, peerId: meta.peerId, subIdx: meta.subIdx,
+                                    scrollTop: meta.scrollTop, distFromBottom: meta.distFromBottom, shared: meta.shared,
+                                    clientKind: tgClientKind, isTelegram: true
+                                };
+                            }
+                            if (tgSrc.blobUrl) {
+                                var isMse = !!(hooks && hooks.msByUrl && hooks.msByUrl[tgSrc.blobUrl]);
+                                return {
+                                    found: true, kind: isMse ? 'mse' : 'blob', url: tgSrc.blobUrl, rawBlobUrl: tgSrc.blobUrl,
+                                    title: tgTitle, mimeType: tgSrc.mime || 'video/mp4', ext: 'mp4', isHls: false,
+                                    sizeBytes: meta.sizeBytes, width: width, height: height, duration: duration, poster: poster,
+                                    mid: meta.mid, peerId: meta.peerId, subIdx: meta.subIdx,
+                                    scrollTop: meta.scrollTop, distFromBottom: meta.distFromBottom, shared: meta.shared,
+                                    clientKind: tgClientKind, isTelegram: true
+                                };
+                            }
+                            if (tgSrc.httpUrl) {
+                                return {
+                                    found: true, kind: isHlsUrl(tgSrc.httpUrl, tgSrc.mime) ? 'hls' : 'http',
+                                    url: tgSrc.httpUrl, rawBlobUrl: '',
+                                    title: tgTitle, mimeType: tgSrc.mime || (isHlsUrl(tgSrc.httpUrl, tgSrc.mime) ? 'application/x-mpegURL' : 'video/mp4'),
+                                    ext: 'mp4', isHls: isHlsUrl(tgSrc.httpUrl, tgSrc.mime),
+                                    sizeBytes: meta.sizeBytes, width: width, height: height, duration: duration, poster: poster,
+                                    mid: meta.mid, peerId: meta.peerId, subIdx: meta.subIdx,
+                                    scrollTop: meta.scrollTop, distFromBottom: meta.distFromBottom, shared: meta.shared,
+                                    clientKind: tgClientKind, isTelegram: true
+                                };
+                            }
+                            if (isTgWeb && (meta.mid || (wrapperEl && wrapperEl.closest && wrapperEl.closest('.media-video, .video-player, .media-round, .Media, .grid-item')))) {
+                                return {
+                                    found: true, kind: 'activate', url: '', rawBlobUrl: '',
+                                    title: tgTitle, mimeType: 'video/mp4', ext: 'mp4', isHls: false,
+                                    sizeBytes: meta.sizeBytes, width: width, height: height, duration: duration, poster: poster,
+                                    mid: meta.mid, peerId: meta.peerId, subIdx: meta.subIdx,
+                                    scrollTop: meta.scrollTop, distFromBottom: meta.distFromBottom, shared: meta.shared,
+                                    clientKind: tgClientKind, isTelegram: true
+                                };
+                            }
+                            if (meta.mid && meta.poster && pageHost.indexOf('t.me') !== -1) {
+                                return {
+                                    found: true, kind: 'page_blob_or_player', url: '', rawBlobUrl: '',
+                                    title: tgTitle, mimeType: 'video/mp4', ext: 'mp4', isHls: false,
+                                    sizeBytes: meta.sizeBytes, width: width, height: height, duration: duration, poster: poster,
+                                    mid: meta.mid, peerId: meta.peerId, subIdx: meta.subIdx,
+                                    scrollTop: meta.scrollTop, distFromBottom: meta.distFromBottom, shared: meta.shared,
+                                    clientKind: tgClientKind, isTelegram: false
+                                };
+                            }
+                            return null;
+                        }
+
+                        var vs = getDirectVideoSrc(videoEl);
+                        var attrUrl = findAttrVideoUrl(refEl);
+                        var finalUrl = vs.httpUrl || attrUrl || '';
+                        var finalMime = vs.mime || (isHlsUrl(finalUrl, vs.mime) ? 'application/x-mpegURL' : 'video/mp4');
+                        if (!finalUrl && (vs.blobUrl || videoEl || wrapperEl)) {
+                            var hookHit = findPlayerOrHookStream();
+                            if (hookHit.url) {
+                                finalUrl = hookHit.url;
+                                finalMime = hookHit.mime || finalMime;
+                            }
+                        }
+                        if (title.length > 90) title = title.slice(0, 90);
+                        if (finalUrl) {
+                            var hls = isHlsUrl(finalUrl, finalMime);
+                            return {
+                                found: true, kind: hls ? 'hls' : 'http', url: finalUrl, rawBlobUrl: vs.blobUrl,
+                                title: title || 'Vídeo Web', mimeType: finalMime, ext: 'mp4', isHls: hls,
+                                sizeBytes: -1, width: width, height: height, duration: duration, poster: poster,
+                                mid: '', peerId: '', subIdx: 0, scrollTop: -1, distFromBottom: -1, shared: 0,
+                                clientKind: 'any', isTelegram: false
+                            };
+                        }
+                        return {
+                            found: true, kind: 'page_blob_or_player', url: '', rawBlobUrl: vs.blobUrl,
+                            title: title || 'Vídeo Web', mimeType: finalMime, ext: 'mp4', isHls: false,
+                            sizeBytes: -1, width: width, height: height, duration: duration, poster: poster,
+                            mid: '', peerId: '', subIdx: 0, scrollTop: -1, distFromBottom: -1, shared: 0,
+                            clientKind: 'any', isTelegram: false
+                        };
+                    }
+
+                    function probePoint(px, py) {
+                        var vw = window.innerWidth || document.documentElement.clientWidth || 1080;
+                        var vh = window.innerHeight || document.documentElement.clientHeight || 1920;
+                        var cx = Math.max(0, Math.min(vw - 1, px));
+                        var cy = Math.max(0, Math.min(vh - 1, py));
+                        var stack = stackAt(cx, cy);
+                        var linkInfo = findAnchorAndImg(stack);
+                        var videoResult = null;
+
+                        for (var i = 0; i < stack.length && !videoResult; i++) {
+                            var el = stack[i];
+                            if (!el) continue;
+                            if (el.tagName === 'VIDEO') {
+                                videoResult = resolveVideoFromElement(el, el);
+                                break;
+                            }
+                            if (el.tagName === 'IFRAME') {
+                                try {
+                                    var idoc = el.contentDocument;
+                                    if (idoc) {
+                                        var ir = el.getBoundingClientRect();
+                                        var istack = idoc.elementsFromPoint ? idoc.elementsFromPoint(cx - ir.left, cy - ir.top) : [];
+                                        for (var ii = 0; ii < istack.length; ii++) {
+                                            var iel = istack[ii];
+                                            if (iel && iel.tagName === 'VIDEO') {
+                                                videoResult = resolveVideoFromElement(iel, el);
+                                                break;
+                                            }
+                                            if (iel && iel.querySelector) {
+                                                var iv = iel.querySelector('video');
+                                                if (iv && pointInRect(getRectInTopViewport(iv), cx, cy, 12)) {
+                                                    videoResult = resolveVideoFromElement(iv, el);
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                } catch (_) {
+                                    if (isVideoEmbedIframe(el)) {
+                                        videoResult = resolveVideoFromElement(null, el);
+                                    }
+                                }
+                                if (videoResult) break;
+                            }
+                            if (el.shadowRoot) {
+                                try {
+                                    var sstack = el.shadowRoot.elementsFromPoint ? el.shadowRoot.elementsFromPoint(cx, cy) : [];
+                                    for (var si = 0; si < sstack.length; si++) {
+                                        if (sstack[si] && sstack[si].tagName === 'VIDEO') {
+                                            videoResult = resolveVideoFromElement(sstack[si], el);
+                                            break;
+                                        }
+                                    }
+                                    if (!videoResult) {
+                                        var sv = el.shadowRoot.querySelector('video');
+                                        if (sv && pointInRect(getRectInTopViewport(sv), cx, cy, 12)) {
+                                            videoResult = resolveVideoFromElement(sv, el);
+                                        }
+                                    }
+                                } catch (_) {}
+                                if (videoResult) break;
+                            }
+                            if (isTgPage && !isTgIgnored(el) && el.closest) {
+                                var tgBox = el.closest('.media-video, .video-player, .media-round, .tgme_widget_message_video_player, .search-super-item, .grid-item, .Media');
+                                if (tgBox && !isTgIgnored(tgBox)) {
+                                    var tv = tgBox.querySelector ? tgBox.querySelector('video') : null;
+                                    var hasVidMarker = !!tv ||
+                                        tgBox.classList.contains('media-video') ||
+                                        tgBox.classList.contains('video-player') ||
+                                        tgBox.classList.contains('media-round') ||
+                                        tgBox.classList.contains('tgme_widget_message_video_player') ||
+                                        !!(tgBox.querySelector && tgBox.querySelector('.video-time, .video-duration, .video-play, .media-play, .tgme_widget_message_video_duration, .icon-play, [class*="video-time"], [class*="play-icon"]'));
+                                    if (hasVidMarker) {
+                                        videoResult = resolveVideoFromElement(tv, tgBox);
+                                        if (videoResult) break;
+                                    }
+                                }
+                            }
+                            if (el.closest) {
+                                var pWrap = el.closest('.video-js, .jwplayer, .plyr, .dplayer, .artplayer, .fp-player, .html5-video-player, [data-testid="videoPlayer"], [data-testid="videoComponent"], shreddit-player, [data-video], [data-video-url], [data-hls], [data-mp4]');
+                                if (pWrap) {
+                                    var pv = pWrap.querySelector ? pWrap.querySelector('video') : null;
+                                    if (!pv && pWrap.shadowRoot) pv = pWrap.shadowRoot.querySelector('video');
+                                    videoResult = resolveVideoFromElement(pv, pWrap);
+                                    if (videoResult) break;
+                                }
+                            }
+                        }
+
+                        if (!videoResult) {
+                            var allVideos = [];
+                            collectAllElements(document, 'video', allVideos, 0);
+                            var bestArea = Infinity;
+                            var hitVideo = null;
+                            for (var vi = 0; vi < allVideos.length; vi++) {
+                                var v = allVideos[vi];
+                                var vr = getRectInTopViewport(v);
+                                if (pointInRect(vr, cx, cy, 14)) {
+                                    var area = vr.width * vr.height;
+                                    if (area < bestArea) {
+                                        bestArea = area;
+                                        hitVideo = v;
+                                    }
+                                }
+                            }
+                            if (hitVideo) {
+                                videoResult = resolveVideoFromElement(hitVideo, hitVideo);
+                            }
+                        }
+
+                        if (!videoResult && isTgWeb) {
+                            var tgTiles = document.querySelectorAll('.media-video, .video-player, .media-round, .search-super-item, .grid-item, .Media');
+                            for (var ti = 0; ti < tgTiles.length; ti++) {
+                                var tile = tgTiles[ti];
+                                if (isTgIgnored(tile)) continue;
+                                var tr = getRectInTopViewport(tile);
+                                if (!pointInRect(tr, cx, cy, 8)) continue;
+                                var tileVid = tile.querySelector ? tile.querySelector('video') : null;
+                                var tileIsVid = !!tileVid ||
+                                    tile.classList.contains('media-video') ||
+                                    tile.classList.contains('video-player') ||
+                                    tile.classList.contains('media-round') ||
+                                    !!(tile.querySelector && tile.querySelector('.video-time, .video-duration, .video-play, .media-play, .icon-play'));
+                                if (tileIsVid) {
+                                    videoResult = resolveVideoFromElement(tileVid, tile);
+                                    if (videoResult) break;
+                                }
+                            }
+                        }
+
+                        return { linkInfo: linkInfo, video: videoResult };
+                    }
+
+                    var out = probePoint(pts[0][0], pts[0][1]);
+                    if (!out.video && pts.length > 1) {
+                        var out2 = probePoint(pts[1][0], pts[1][1]);
+                        if (out2.video) out.video = out2.video;
+                        if (!out.linkInfo.linkUrl && out2.linkInfo.linkUrl) out.linkInfo = out2.linkInfo;
+                    }
                     return JSON.stringify({
-                        linkUrl: anchor ? anchor.href : (el && el.tagName === 'A' ? el.href : ''),
-                        linkText: anchor ? (anchor.innerText || anchor.textContent || '') : (el ? (el.innerText || el.textContent || '') : ''),
-                        imgUrl: img ? img.src : ''
+                        linkUrl: out.linkInfo.linkUrl || '',
+                        linkText: out.linkInfo.linkText || '',
+                        imgUrl: out.linkInfo.imgUrl || '',
+                        video: out.video || null
                     });
                 })();
             """.trimIndent()
@@ -809,23 +1509,49 @@ class PersistentKuroWebHolder(
                 var resolvedUrl = extra
                 var resolvedText = ""
                 var resolvedImg = ""
+                var resolvedVideo: LongPressVideoCandidate? = null
                 runCatching {
-                    val clean = res?.removeSurrounding("\"")?.replace("\\\"", "\"")?.replace("\\\\", "\\") ?: "{}"
-                    val obj = org.json.JSONObject(clean)
+                    val decoded = if (res.isNullOrBlank() || res == "null") {
+                        "{}"
+                    } else {
+                        val trimmed = res.trim()
+                        if (trimmed.startsWith("\"")) {
+                            (JSONTokener(trimmed).nextValue() as? String) ?: "{}"
+                        } else {
+                            trimmed
+                        }
+                    }
+                    val obj = JSONObject(decoded)
                     val u = obj.optString("linkUrl", "").trim()
                     val t = obj.optString("linkText", "").trim()
                     val im = obj.optString("imgUrl", "").trim()
                     if (u.isNotBlank()) resolvedUrl = u
                     if (t.isNotBlank()) resolvedText = t
                     if (im.isNotBlank()) resolvedImg = im
+                    resolvedVideo = parseLongPressVideoCandidate(obj.optJSONObject("video"))
                 }
                 wv.post {
-                    if (resolvedUrl.isNotBlank() || resolvedText.isNotBlank() || resolvedImg.isNotBlank() || type != WebView.HitTestResult.UNKNOWN_TYPE) {
-                        onLongPressLinkDetails?.invoke(resolvedUrl, resolvedText, resolvedImg, type)
-                        onLongPressLink?.invoke(resolvedUrl.ifBlank { extra }, type)
+                    val hasAny = resolvedVideo != null ||
+                        resolvedUrl.isNotBlank() ||
+                        resolvedText.isNotBlank() ||
+                        resolvedImg.isNotBlank() ||
+                        type != WebView.HitTestResult.UNKNOWN_TYPE
+                    if (hasAny) {
+                        val vHandler = onLongPressVideoDetails
+                        if (vHandler != null) {
+                            vHandler.invoke(resolvedVideo, resolvedUrl, resolvedText, resolvedImg, type)
+                        } else {
+                            onLongPressLinkDetails?.invoke(resolvedUrl, resolvedText, resolvedImg, type)
+                            onLongPressLink?.invoke(resolvedUrl.ifBlank { extra }, type)
+                        }
                     } else if (extra.isNotBlank()) {
-                        onLongPressLinkDetails?.invoke(extra, "", "", type)
-                        onLongPressLink?.invoke(extra, type)
+                        val vHandler = onLongPressVideoDetails
+                        if (vHandler != null) {
+                            vHandler.invoke(null, extra, "", "", type)
+                        } else {
+                            onLongPressLinkDetails?.invoke(extra, "", "", type)
+                            onLongPressLink?.invoke(extra, type)
+                        }
                     }
                 }
             }
@@ -1075,9 +1801,21 @@ fun WebBrowserScreen(
     var pendingLinkText by remember { mutableStateOf("") }
     var pendingLinkImgUrl by remember { mutableStateOf("") }
     var pendingLinkType by remember { mutableIntStateOf(0) }
+    var pendingLongPressVideo by remember { mutableStateOf<LongPressVideoCandidate?>(null) }
 
     LaunchedEffect(webHolder) {
+        webHolder.onLongPressVideoDetails = { video, url, text, img, type ->
+            pendingLongPressVideo = video
+            pendingLinkUrl = url
+            pendingLinkText = text
+            pendingLinkImgUrl = img
+            pendingLinkType = type
+            if (video != null || url.isNotBlank() || text.isNotBlank() || img.isNotBlank()) {
+                showLinkContextModal = true
+            }
+        }
         webHolder.onLongPressLinkDetails = { url, text, img, type ->
+            pendingLongPressVideo = null
             pendingLinkUrl = url
             pendingLinkText = text
             pendingLinkImgUrl = img
@@ -1087,7 +1825,7 @@ fun WebBrowserScreen(
             }
         }
         webHolder.onLongPressLink = { url, type ->
-            if (url.isNotBlank() && pendingLinkUrl.isBlank()) {
+            if (url.isNotBlank() && pendingLinkUrl.isBlank() && pendingLongPressVideo == null) {
                 pendingLinkUrl = url
                 pendingLinkType = type
                 showLinkContextModal = true
@@ -1211,6 +1949,272 @@ fun WebBrowserScreen(
             mimeType = mimeType,
             contentLength = contentLength
         )
+    }
+
+    fun triggerDirectLongPressVideoDownload(candidate: LongPressVideoCandidate) {
+        val currentPageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrlState
+        val currentPageTitle = webView.title?.takeIf { it.isNotBlank() } ?: pageTitle
+        val ua = webView.settings.userAgentString.orEmpty()
+        val dest = ExternalDownloadDestination.APP_ONLY
+
+        fun mergedCookies(targetUrl: String): String = runCatching {
+            listOfNotNull(
+                targetUrl.takeIf { it.startsWith("http", ignoreCase = true) }?.let { CookieManager.getInstance().getCookie(it) },
+                currentPageUrl.takeIf { it.isNotBlank() }?.let { CookieManager.getInstance().getCookie(it) }
+            ).filter { it.isNotBlank() }.distinct().joinToString("; ")
+        }.getOrDefault("")
+
+        fun startDirectItem(item: DetectedWebVideoItem) {
+            if (item.options.any { TelegramWebVideoEngine.isTelegramSchemeUrl(it.downloadUrl) }) {
+                TelegramWebVideoEngine.registerWebView(activeWebTabId, webView)
+            }
+            showMessageState(
+                s.t("Descargando vídeo directamente…", "Downloading video directly…")
+            )
+            onDownloadSelectedWebVideos(
+                listOf(item),
+                dest,
+                { _, _, _, _, _, _, _ -> },
+                { savedCount, errorMsg ->
+                    if (savedCount == 0 && !errorMsg.isNullOrBlank()) {
+                        showMessageState(errorMsg)
+                    }
+                }
+            )
+        }
+
+        // 1. Telegram Web K/A live authenticated streams (stream, blob, mse, unplayed activate)
+        if (candidate.isTelegram && candidate.kind in setOf("stream", "blob", "mse", "activate")) {
+            val kuroTgUri = when (candidate.kind) {
+                "stream" -> TelegramWebVideoEngine.buildKuroTgUri(
+                    hostMode = "stream",
+                    params = mapOf(
+                        "src" to candidate.url,
+                        "mid" to candidate.mid,
+                        "sub" to candidate.subIdx.toString(),
+                        "peer" to candidate.peerId,
+                        "st" to candidate.scrollTop.toString(),
+                        "db" to candidate.distFromBottom.toString(),
+                        "sh" to candidate.shared.toString(),
+                        "size" to candidate.sizeBytes.toString(),
+                        "mime" to candidate.mimeType,
+                        "tab" to activeWebTabId
+                    )
+                )
+                "blob" -> TelegramWebVideoEngine.buildKuroTgUri(
+                    hostMode = "blob",
+                    params = mapOf(
+                        "blobUrl" to candidate.url,
+                        "mid" to candidate.mid,
+                        "sub" to candidate.subIdx.toString(),
+                        "peer" to candidate.peerId,
+                        "st" to candidate.scrollTop.toString(),
+                        "db" to candidate.distFromBottom.toString(),
+                        "sh" to candidate.shared.toString(),
+                        "size" to candidate.sizeBytes.toString(),
+                        "mime" to candidate.mimeType,
+                        "tab" to activeWebTabId
+                    )
+                )
+                "mse" -> TelegramWebVideoEngine.buildKuroTgUri(
+                    hostMode = "mse",
+                    params = mapOf(
+                        "blobUrl" to candidate.url,
+                        "mid" to candidate.mid,
+                        "sub" to candidate.subIdx.toString(),
+                        "peer" to candidate.peerId,
+                        "st" to candidate.scrollTop.toString(),
+                        "db" to candidate.distFromBottom.toString(),
+                        "sh" to candidate.shared.toString(),
+                        "size" to candidate.sizeBytes.toString(),
+                        "mime" to candidate.mimeType,
+                        "tab" to activeWebTabId
+                    )
+                )
+                else -> TelegramWebVideoEngine.buildKuroTgUri(
+                    hostMode = "activate",
+                    params = mapOf(
+                        "mid" to candidate.mid,
+                        "kind" to candidate.clientKind,
+                        "sub" to candidate.subIdx.toString(),
+                        "peer" to candidate.peerId,
+                        "st" to candidate.scrollTop.toString(),
+                        "db" to candidate.distFromBottom.toString(),
+                        "sh" to candidate.shared.toString(),
+                        "size" to candidate.sizeBytes.toString(),
+                        "mime" to candidate.mimeType,
+                        "tab" to activeWebTabId
+                    )
+                )
+            }
+            val qLabel = if (candidate.height > 0) "${candidate.height}p" else "Telegram"
+            val item = DetectedWebVideoItem(
+                id = "lp_tg_${System.currentTimeMillis()}",
+                title = candidate.title.ifBlank { currentPageTitle.ifBlank { "Vídeo de Telegram" } },
+                sourcePageUrl = currentPageUrl,
+                thumbnailUrl = candidate.posterUrl,
+                durationText = candidate.durationText,
+                options = listOf(
+                    VideoQualityOption(
+                        id = "lp_tg_opt",
+                        label = "$qLabel · ${candidate.ext.uppercase(Locale.ROOT)}",
+                        qualityLabel = qLabel,
+                        resolutionText = if (candidate.width > 0 && candidate.height > 0) "${candidate.width}x${candidate.height}" else "",
+                        ext = candidate.ext,
+                        mimeType = candidate.mimeType,
+                        downloadUrl = kuroTgUri,
+                        referer = currentPageUrl,
+                        userAgent = ua,
+                        cookies = mergedCookies(currentPageUrl),
+                        fileSizeBytes = candidate.sizeBytes,
+                        isHls = false
+                    )
+                )
+            )
+            startDirectItem(item)
+            return
+        }
+
+        // 2. Direct HTTP(S) or HLS URL already identified on the long-pressed video
+        if (candidate.url.startsWith("http://", ignoreCase = true) || candidate.url.startsWith("https://", ignoreCase = true)) {
+            val isHls = candidate.isHls ||
+                candidate.url.contains(".m3u8", ignoreCase = true) ||
+                candidate.mimeType.contains("mpegurl", ignoreCase = true)
+            val ext = if (isHls) "mp4" else candidate.ext
+            val qLabel = when {
+                candidate.height > 0 -> "${candidate.height}p"
+                isHls -> "HLS"
+                else -> "Original"
+            }
+            val item = DetectedWebVideoItem(
+                id = "lp_${System.currentTimeMillis()}",
+                title = candidate.title.ifBlank { currentPageTitle.ifBlank { "Vídeo Web" } },
+                sourcePageUrl = currentPageUrl,
+                thumbnailUrl = candidate.posterUrl,
+                durationText = candidate.durationText,
+                options = listOf(
+                    VideoQualityOption(
+                        id = "lp_opt",
+                        label = "$qLabel · ${ext.uppercase(Locale.ROOT)}",
+                        qualityLabel = qLabel,
+                        resolutionText = if (candidate.width > 0 && candidate.height > 0) "${candidate.width}x${candidate.height}" else "",
+                        ext = ext,
+                        mimeType = candidate.mimeType,
+                        downloadUrl = candidate.url,
+                        referer = currentPageUrl,
+                        userAgent = ua,
+                        cookies = mergedCookies(candidate.url),
+                        fileSizeBytes = candidate.sizeBytes,
+                        isHls = isHls
+                    )
+                )
+            )
+            startDirectItem(item)
+            return
+        }
+
+        // 3. Blob / MSE / custom overlay / cross-origin iframe: resolve silently in the background (never opens the scanner modal)
+        showMessageState(
+            s.t("Resolviendo vídeo para descarga directa…", "Resolving video for direct download…")
+        )
+        val sniffedSnapshot = webHolder.getSniffedVideos(activeWebTabId)
+        val pageCookies = mergedCookies(currentPageUrl)
+
+        fun fallbackBlobOrFail() {
+            if (candidate.rawBlobUrl.startsWith("blob:", ignoreCase = true)) {
+                val safeName = (candidate.title.ifBlank { "video_kuro" } + ".${candidate.ext}")
+                webView.post {
+                    val js = """
+                        (function(){
+                          if (window.__kuroSendBlobToBridge) {
+                            window.__kuroSendBlobToBridge(${JSONObject.quote(candidate.rawBlobUrl)}, ${JSONObject.quote(safeName)}, ${JSONObject.quote(candidate.mimeType)});
+                          } else if (window.__kuroBrowserDl && window.__kuroBrowserDl.onDownloadError) {
+                            window.__kuroBrowserDl.onDownloadError(${JSONObject.quote(s.t("No se pudo descargar este vídeo.", "Could not download this video."))});
+                          }
+                        })();
+                    """.trimIndent()
+                    webView.evaluateJavascript(js, null)
+                }
+            } else {
+                showMessageState(
+                    s.t("No se pudo obtener el enlace directo de este vídeo.", "Could not get the direct link for this video.")
+                )
+            }
+        }
+
+        runCatching { webView.evaluateJavascript(UniversalPageVideoEngine.NETWORK_HOOK_JS, null) }
+        webView.evaluateJavascript(UniversalPageVideoEngine.DEEP_SCAN_JS) { raw ->
+            ioScope.launch {
+                val resolved = runCatching {
+                    UniversalPageVideoEngine.scanAndResolve(
+                        context = context,
+                        rawEvalResult = raw,
+                        pageUrl = currentPageUrl,
+                        pageTitle = candidate.title.ifBlank { currentPageTitle },
+                        sniffedStreams = sniffedSnapshot,
+                        cookies = pageCookies,
+                        userAgent = ua
+                    )
+                }.getOrDefault(emptyList())
+
+                val bestResolved = resolved.firstOrNull { item ->
+                    item.options.any { it.downloadUrl.isNotBlank() }
+                }
+                if (bestResolved != null) {
+                    val bestOpt = bestResolved.options.first { it.downloadUrl.isNotBlank() }
+                    val singleItem = bestResolved.copy(
+                        title = candidate.title.ifBlank { bestResolved.title.ifBlank { currentPageTitle.ifBlank { "Vídeo Web" } } },
+                        thumbnailUrl = candidate.posterUrl.ifBlank { bestResolved.thumbnailUrl },
+                        durationText = candidate.durationText.ifBlank { bestResolved.durationText },
+                        options = listOf(bestOpt)
+                    )
+                    withContext(Dispatchers.Main) {
+                        startDirectItem(singleItem)
+                    }
+                    return@launch
+                }
+
+                // Fallback to most recent sniffed network stream on this tab
+                val bestSniffed = sniffedSnapshot.asReversed().firstOrNull { st ->
+                    st.url.startsWith("http", ignoreCase = true)
+                }
+                if (bestSniffed != null) {
+                    val isHls = bestSniffed.url.contains(".m3u8", ignoreCase = true) ||
+                        bestSniffed.mimeHint.contains("mpegurl", ignoreCase = true)
+                    val ext = if (isHls) "mp4" else WebPageVideoScanner.inferExtAndMime(bestSniffed.url, bestSniffed.mimeHint).first
+                    val mime = bestSniffed.mimeHint.ifBlank { if (isHls) "application/x-mpegURL" else "video/mp4" }
+                    val item = DetectedWebVideoItem(
+                        id = "lp_sniff_${System.currentTimeMillis()}",
+                        title = candidate.title.ifBlank { currentPageTitle.ifBlank { "Vídeo Web" } },
+                        sourcePageUrl = currentPageUrl,
+                        thumbnailUrl = candidate.posterUrl,
+                        durationText = candidate.durationText,
+                        options = listOf(
+                            VideoQualityOption(
+                                id = "lp_sniff_opt",
+                                label = (if (isHls) "HLS" else "Original") + " · ${ext.uppercase(Locale.ROOT)}",
+                                qualityLabel = if (isHls) "HLS" else "Original",
+                                ext = ext,
+                                mimeType = mime,
+                                downloadUrl = bestSniffed.url,
+                                referer = bestSniffed.referer.ifBlank { currentPageUrl },
+                                userAgent = bestSniffed.userAgent.ifBlank { ua },
+                                cookies = mergedCookies(bestSniffed.url),
+                                isHls = isHls
+                            )
+                        )
+                    )
+                    withContext(Dispatchers.Main) {
+                        startDirectItem(item)
+                    }
+                    return@launch
+                }
+
+                withContext(Dispatchers.Main) {
+                    fallbackBlobOrFail()
+                }
+            }
+        }
     }
 
     val verifiedNormalHtmlUrls = remember { Collections.synchronizedSet(HashSet<String>()) }
@@ -6315,8 +7319,12 @@ fun WebBrowserScreen(
 
     if (showLinkContextModal) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val lpVideo = pendingLongPressVideo
         ModalBottomSheet(
-            onDismissRequest = { showLinkContextModal = false },
+            onDismissRequest = {
+                showLinkContextModal = false
+                pendingLongPressVideo = null
+            },
             sheetState = sheetState,
             containerColor = kuro.bgCard,
             contentColor = kuro.textPrimary
@@ -6328,12 +7336,70 @@ fun WebBrowserScreen(
                     .padding(24.dp)
             ) {
                 Text(
-                    text = if (s.isEnglish) "Link Options" else "Opciones de Enlace",
+                    text = if (lpVideo != null) {
+                        if (s.isEnglish) "Video Options" else "Opciones de Vídeo"
+                    } else {
+                        if (s.isEnglish) "Link Options" else "Opciones de Enlace"
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = kuro.textPrimary
                 )
                 Spacer(modifier = Modifier.height(8.dp))
+                if (lpVideo != null) {
+                    Text(
+                        text = lpVideo.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = kuro.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val metaParts = buildList {
+                        if (lpVideo.width > 0 && lpVideo.height > 0) add("${lpVideo.height}p")
+                        if (lpVideo.durationText.isNotBlank()) add(lpVideo.durationText)
+                        if (lpVideo.sizeBytes > 0L) add(formatCbzBytes(lpVideo.sizeBytes))
+                        if (lpVideo.isHls) add("HLS")
+                    }
+                    if (metaParts.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = metaParts.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Surface(
+                        color = kuro.accent,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showLinkContextModal = false
+                                pendingLongPressVideo = null
+                                triggerDirectLongPressVideoDownload(lpVideo)
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Icon(Icons.Default.CloudDownload, null, tint = Color.White)
+                            Text(
+                                text = if (s.isEnglish) "Download video" else "Descargar vídeo",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    if (pendingLinkUrl.isNotBlank() || pendingLinkText.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                }
                 if (pendingLinkUrl.isNotBlank()) {
                     Text(
                         text = pendingLinkUrl,
