@@ -338,7 +338,7 @@ object TelegramWebPhotoEngine {
             }
 
             async function closeViewerIfOpen() {
-                for (var attempt = 0; attempt < 3; attempt++) {
+                for (var attempt = 0; attempt < 4; attempt++) {
                     var v = getViewerRoot();
                     if (!v) return true;
                     var closeSelectors = v.kind === 'k'
@@ -356,7 +356,7 @@ object TelegramWebPhotoEngine {
                         }
                     }
                     if (!clicked) dispatchEscape();
-                    await sleep(160);
+                    await sleep(75);
                     if (!getViewerRoot()) return true;
                 }
                 return !getViewerRoot();
@@ -365,10 +365,32 @@ object TelegramWebPhotoEngine {
             function isBlurredOrThumbClass(img) {
                 if (!img) return true;
                 var cls = (img.className || '').toString().toLowerCase();
-                if (cls.indexOf('thumbnail') !== -1 || cls.indexOf('blurred') !== -1 || cls.indexOf('thumb') !== -1) return true;
+                if (cls.indexOf('thumbnail') !== -1 || cls.indexOf('blurred') !== -1 || cls.indexOf('thumb') !== -1 || cls.indexOf('blur') !== -1) return true;
                 try {
                     var cs = getComputedStyle(img);
                     if (cs.filter && cs.filter.indexOf('blur') !== -1) return true;
+                    if (img.parentElement) {
+                        var pCls = (img.parentElement.className || '').toString().toLowerCase();
+                        if (pCls.indexOf('blurred') !== -1) return true;
+                    }
+                } catch (_) {}
+                var nw = img.naturalWidth || 0;
+                var nh = img.naturalHeight || 0;
+                if (nw > 0 && nh > 0 && Math.max(nw, nh) <= 96) return true;
+                return false;
+            }
+
+            function isIgnoredTgPhotoNode(el) {
+                if (!el) return true;
+                try {
+                    if (el.closest && el.closest(
+                        '.Avatar, .avatar-photo, .peer-avatar, .avatar-like, .Sticker, .sticker, .AnimatedSticker, ' +
+                        '.media-sticker, .sticker-container, .stickers-padding, .custom-emoji, .Emoji, .Reaction, .reaction, ' +
+                        '.emoji-dropdown, .emoticons-menu, .reply, .Reply, .embedded-message, .chat-background, .wallpaper'
+                    )) return true;
+                    var cls = (el.className || '').toString().toLowerCase();
+                    if (cls.indexOf('avatar') !== -1 || cls.indexOf('emoji') !== -1 || cls.indexOf('sticker') !== -1 ||
+                        cls.indexOf('reaction') !== -1 || cls.indexOf('rlottie') !== -1) return true;
                 } catch (_) {}
                 return false;
             }
@@ -386,37 +408,56 @@ object TelegramWebPhotoEngine {
 
             function findBestViewerImage(v) {
                 if (!v || !v.root) return null;
+                // Strictly inspect ONLY the ACTIVE slide first so carousel prev/next photos are NEVER picked!
+                var activeSlide = null;
+                if (v.kind === 'k') {
+                    activeSlide = v.root.querySelector('.media-viewer-mover.active') ||
+                        v.root.querySelector('.media-viewer-aspecter') ||
+                        null;
+                } else {
+                    activeSlide = v.root.querySelector('.MediaViewerSlide--active') ||
+                        v.root.querySelector('.MediaViewerContent') ||
+                        null;
+                }
+                var scopeRoot = activeSlide || v.root;
                 var preferredSelectors = v.kind === 'k'
                     ? [
                         '.media-viewer-aspecter img.media-photo',
-                        '.media-viewer-mover.active img.media-photo',
-                        '.media-viewer-movers img.media-photo',
+                        'img.media-photo',
                         '.media-viewer-aspecter img',
-                        'img.media-photo'
+                        'img'
                     ]
                     : [
-                        '.MediaViewerSlide--active img.full-media',
-                        '.MediaViewerSlide--active img.MediaViewerContent',
-                        '.MediaViewerSlide--active img',
+                        'img.full-media',
+                        'img.MediaViewerContent',
                         '.MediaViewerContent img',
-                        'img.full-media'
+                        'img'
                     ];
 
                 var seen = [];
                 var candidates = [];
                 for (var s = 0; s < preferredSelectors.length; s++) {
-                    var nodes = v.root.querySelectorAll(preferredSelectors[s]);
+                    var nodes = scopeRoot.querySelectorAll(preferredSelectors[s]);
                     for (var i = 0; i < nodes.length; i++) {
                         var el = nodes[i];
                         if (seen.indexOf(el) !== -1) continue;
                         seen.push(el);
+                        // Double-check element is not inside an inactive carousel slide
+                        var slideHost = el.closest ? el.closest('.MediaViewerSlide, .media-viewer-mover') : null;
+                        if (slideHost) {
+                            var shCls = (slideHost.className || '').toString();
+                            if ((shCls.indexOf('MediaViewerSlide') !== -1 && shCls.indexOf('active') === -1) ||
+                                (shCls.indexOf('media-viewer-mover') !== -1 && slideHost.classList && !slideHost.classList.contains('active') &&
+                                    v.root.querySelector('.media-viewer-mover.active'))) {
+                                continue;
+                            }
+                        }
                         if (!isVisible(el)) continue;
                         var src = el.currentSrc || el.src || '';
                         if (!src || src.indexOf('data:image/svg') === 0) continue;
                         var nw = el.naturalWidth || 0;
                         var nh = el.naturalHeight || 0;
-                        var cls = (el.className || '').toString().toLowerCase();
-                        if (cls.indexOf('avatar') !== -1 || cls.indexOf('emoji') !== -1) continue;
+                        if (isIgnoredTgPhotoNode(el)) continue;
                         if (nw > 0 && nh > 0 && el.complete) {
                             var rect = el.getBoundingClientRect();
                             if (rect.width < 80 && rect.height < 80) continue;
@@ -428,14 +469,15 @@ object TelegramWebPhotoEngine {
                     }
                 }
 
-                // Also consider high-res <canvas> inside MediaViewer if Telegram renders onto canvas
-                var viewerCanvases = v.root.querySelectorAll('.media-viewer-aspecter canvas, .MediaViewerSlide--active canvas, canvas');
+                // Also consider high-res <canvas> inside ACTIVE viewer slide if Telegram renders onto canvas
+                var viewerCanvases = scopeRoot.querySelectorAll('canvas');
                 for (var ci = 0; ci < viewerCanvases.length; ci++) {
                     var cv = viewerCanvases[ci];
                     if (!isVisible(cv)) continue;
                     var cw = cv.width || 0;
                     var ch = cv.height || 0;
                     if (cw < 240 || ch < 240) continue;
+                    if (isIgnoredTgPhotoNode(cv)) continue;
                     var cThumb = isBlurredOrThumbClass(cv);
                     var cArea = cw * ch;
                     var cScore = cArea + (cThumb ? -1000000000 : 500000000);
@@ -501,19 +543,33 @@ object TelegramWebPhotoEngine {
                             : msgNode;
 
                         var msgImgs = scope.querySelectorAll('img');
+                        var bestMsgImg = null;
+                        var bestMsgScore = -1;
                         for (var mi = 0; mi < msgImgs.length; mi++) {
                             var mImg = msgImgs[mi];
-                            var mCls = (mImg.className || '').toString().toLowerCase();
-                            if (mCls.indexOf('avatar') !== -1 || mCls.indexOf('emoji') !== -1) continue;
-                            if (mImg.closest && mImg.closest('.Avatar, .avatar-photo, .peer-avatar, .emoji')) continue;
+                            if (isIgnoredTgPhotoNode(mImg)) continue;
                             if (!isVisible(mImg)) continue;
                             var mSrc = normalizeStripUrl(mImg.currentSrc || mImg.src || '');
-                            return { el: mImg, src: mSrc, w: mImg.naturalWidth || 0, h: mImg.naturalHeight || 0, isImg: true, isCanvas: false };
+                            if (!mSrc || mSrc.indexOf('data:image/svg') === 0) continue;
+                            var mCls = (mImg.className || '').toString().toLowerCase();
+                            var mThumb = isBlurredOrThumbClass(mImg);
+                            var mW = mImg.naturalWidth || 0;
+                            var mH = mImg.naturalHeight || 0;
+                            var mArea = mW * mH;
+                            var mScore = (mThumb ? -1000000 : 1000000) +
+                                ((mCls.indexOf('media-photo') !== -1 || mCls.indexOf('full-media') !== -1) ? 500000 : 0) +
+                                Math.min(400000, mArea);
+                            if (mScore > bestMsgScore) {
+                                bestMsgScore = mScore;
+                                bestMsgImg = { el: mImg, src: mSrc, w: mW, h: mH, isImg: true, isCanvas: false };
+                            }
                         }
+                        if (bestMsgImg) return bestMsgImg;
 
                         var msgBgNodes = scope.querySelectorAll('.grid-item-media, .media-photo, [style*="background-image"]');
                         for (var mbi = 0; mbi < msgBgNodes.length; mbi++) {
                             var mbn = msgBgNodes[mbi];
+                            if (isIgnoredTgPhotoNode(mbn)) continue;
                             if (!isVisible(mbn)) continue;
                             var mbu = normalizeStripUrl(extractBgUrl(mbn));
                             if (mbu) {
@@ -523,7 +579,7 @@ object TelegramWebPhotoEngine {
                         }
 
                         var msgCv = scope.querySelector('canvas');
-                        if (msgCv && (msgCv.width || 0) >= 60 && (msgCv.height || 0) >= 60) {
+                        if (msgCv && !isIgnoredTgPhotoNode(msgCv) && (msgCv.width || 0) >= 60 && (msgCv.height || 0) >= 60) {
                             return { el: msgCv, src: '', w: msgCv.width || 0, h: msgCv.height || 0, isImg: false, isCanvas: true };
                         }
 
@@ -674,14 +730,14 @@ object TelegramWebPhotoEngine {
                     var approxTop = Math.max(0, (sc.scrollHeight - sc.clientHeight) - db);
                     if (Math.abs((sc.scrollTop || 0) - approxTop) > sc.clientHeight) {
                         sc.scrollTop = approxTop;
-                        await sleep(220);
+                        await sleep(125);
                         hit = findTargetElement(target);
                         if (hit) return hit;
                     }
                 } else if (isFinite(st) && st >= 0) {
                     if (Math.abs((sc.scrollTop || 0) - st) > sc.clientHeight) {
                         sc.scrollTop = Math.min(Math.max(0, sc.scrollHeight - sc.clientHeight), st);
-                        await sleep(220);
+                        await sleep(125);
                         hit = findTargetElement(target);
                         if (hit) return hit;
                     }
@@ -689,12 +745,12 @@ object TelegramWebPhotoEngine {
 
                 var targetNum = parseFloat(wantMid);
                 var lastTop = -1;
-                for (var step = 0; step < 38; step++) {
+                for (var step = 0; step < 24; step++) {
                     hit = findTargetElement(target);
                     if (hit) return hit;
 
                     var bounds = measureMountedMidBounds(sc);
-                    var delta = Math.max(260, Math.round((sc.clientHeight || 600) * 0.72));
+                    var delta = Math.max(260, Math.round((sc.clientHeight || 600) * 0.78));
                     var dir = 0;
                     if (bounds && isFinite(targetNum)) {
                         if (targetNum < bounds.min) {
@@ -711,14 +767,14 @@ object TelegramWebPhotoEngine {
                     var curTop = sc.scrollTop || 0;
                     var nextTop = Math.max(0, Math.min(maxScroll, curTop + dir * delta));
                     if (Math.abs(nextTop - curTop) < 4 || nextTop === lastTop) {
-                        await sleep(220);
+                        await sleep(140);
                         if ((sc.scrollHeight - sc.clientHeight) <= maxScroll && Math.abs((sc.scrollTop || 0) - curTop) < 4) {
                             break;
                         }
                     }
                     lastTop = curTop;
                     sc.scrollTop = nextTop;
-                    await sleep(170);
+                    await sleep(100);
                 }
                 return findTargetElement(target);
             }
@@ -752,20 +808,47 @@ object TelegramWebPhotoEngine {
                 }
             }
 
+            function blobToBase64Fast(blob) {
+                if (typeof FileReader !== 'function') {
+                    return blob.arrayBuffer().then(function(ab) { return uint8ToBase64(new Uint8Array(ab)); });
+                }
+                return new Promise(function(resolve) {
+                    try {
+                        var fr = new FileReader();
+                        fr.onloadend = function() {
+                            var res = fr.result || '';
+                            var comma = res.indexOf(',');
+                            if (comma >= 0) {
+                                resolve(res.slice(comma + 1));
+                            } else {
+                                blob.arrayBuffer().then(function(ab) { resolve(uint8ToBase64(new Uint8Array(ab))); }).catch(function() { resolve(''); });
+                            }
+                        };
+                        fr.onerror = function() {
+                            blob.arrayBuffer().then(function(ab) { resolve(uint8ToBase64(new Uint8Array(ab))); }).catch(function() { resolve(''); });
+                        };
+                        fr.readAsDataURL(blob);
+                    } catch (_) {
+                        blob.arrayBuffer().then(function(ab) { resolve(uint8ToBase64(new Uint8Array(ab))); }).catch(function() { resolve(''); });
+                    }
+                });
+            }
+
             async function transferBlobToBridge(key, blob, w, h) {
                 if (!blob || blob.size <= 256) return '';
                 var mime = blob.type || 'image/jpeg';
                 var uploadId = BRIDGE.beginPhoto(BATCH_ID, key, mime);
                 if (!uploadId) return '';
                 try {
-                    var ab = await blob.arrayBuffer();
-                    var u8 = new Uint8Array(ab);
-                    var CHUNK = 524288;
-                    for (var off = 0; off < u8.length; off += CHUNK) {
-                        var end = Math.min(off + CHUNK, u8.length);
-                        var slice = u8.subarray(off, end);
-                        var b64 = uint8ToBase64(slice);
-                        if (!BRIDGE.appendPhotoChunk(BATCH_ID, uploadId, b64)) {
+                    var b64Full = await blobToBase64Fast(blob);
+                    if (!b64Full) {
+                        BRIDGE.abortPhoto(BATCH_ID, uploadId);
+                        return '';
+                    }
+                    var B64_CHUNK = 1398100; // ~1 MB raw binary equivalent (divisible by 4)
+                    for (var off = 0; off < b64Full.length; off += B64_CHUNK) {
+                        var slice = b64Full.slice(off, off + B64_CHUNK);
+                        if (!BRIDGE.appendPhotoChunk(BATCH_ID, uploadId, slice)) {
                             BRIDGE.abortPhoto(BATCH_ID, uploadId);
                             return '';
                         }
@@ -796,36 +879,28 @@ object TelegramWebPhotoEngine {
                 return null;
             }
 
-            async function captureImageOriginal(key, el, srcUrl, w, h, isCanvas) {
+            async function extractOriginalBlob(el, srcUrl, isCanvas) {
                 // 1. Prefer exact untouched bytes from cached Blob or fetch(src) so originals keep 100% quality
                 if (!isCanvas && srcUrl) {
                     var cachedBlob = lookupCachedBlob(srcUrl);
-                    if (cachedBlob && cachedBlob.size > 256) {
-                        var cachedUri = await transferBlobToBridge(key, cachedBlob, w, h);
-                        if (cachedUri) return cachedUri;
-                    }
+                    if (cachedBlob && cachedBlob.size > 256) return cachedBlob;
                     if (srcUrl.indexOf('blob:') === 0 || srcUrl.indexOf('http') === 0) {
                         try {
                             var resp = await fetch(srcUrl, { credentials: 'include' });
                             if (resp && resp.ok) {
                                 var blob = await resp.blob();
-                                if (blob && blob.size > 256) {
-                                    var uri = await transferBlobToBridge(key, blob, w, h);
-                                    if (uri) return uri;
-                                }
+                                if (blob && blob.size > 256) return blob;
                             }
                         } catch (_) {}
                     }
                 }
-                // 2. Render canvas or high-res decoded <img> cleanly as lossless PNG
+                // 2. Fallback: render <canvas> as PNG or decoded <img> as high-quality JPEG (5x faster & 8x smaller than PNG)
                 if (isCanvas && el && el.toBlob && (el.width || 0) > 0 && (el.height || 0) > 0) {
                     try {
                         var directBlob = await new Promise(function(resolve) {
                             el.toBlob(function(b) { resolve(b); }, 'image/png');
                         });
-                        if (directBlob && directBlob.size > 256) {
-                            return await transferBlobToBridge(key, directBlob, el.width, el.height);
-                        }
+                        if (directBlob && directBlob.size > 256) return directBlob;
                     } catch (_) {}
                 } else if (el && el.naturalWidth > 0 && el.naturalHeight > 0) {
                     try {
@@ -835,14 +910,18 @@ object TelegramWebPhotoEngine {
                         var ctx = cv.getContext('2d');
                         ctx.drawImage(el, 0, 0);
                         var canvasBlob = await new Promise(function(resolve) {
-                            cv.toBlob(function(b) { resolve(b); }, 'image/png');
+                            cv.toBlob(function(b) { resolve(b); }, 'image/jpeg', 0.95);
                         });
-                        if (canvasBlob && canvasBlob.size > 256) {
-                            return await transferBlobToBridge(key, canvasBlob, el.naturalWidth, el.naturalHeight);
-                        }
+                        if (canvasBlob && canvasBlob.size > 256) return canvasBlob;
                     } catch (_) {}
                 }
-                return '';
+                return null;
+            }
+
+            async function captureImageOriginal(key, el, srcUrl, w, h, isCanvas) {
+                var blob = await extractOriginalBlob(el, srcUrl, isCanvas);
+                if (!blob) return '';
+                return await transferBlobToBridge(key, blob, w, h);
             }
 
             (async function() {
@@ -851,6 +930,7 @@ object TelegramWebPhotoEngine {
                 var total = targets.length;
                 var hadViewerInitially = !!getViewerRoot();
                 var openedViewerByUs = false;
+                var lastCapturedViewerSrc = '';
 
                 try {
                     if (window.__kuroSelectMode && window.__kuroSelectMode.setSuspended) {
@@ -875,7 +955,7 @@ object TelegramWebPhotoEngine {
                         var thumbW = found.w || 0;
                         var thumbH = found.h || 0;
                         var thumbArea = thumbW * thumbH;
-                        var alreadyHighRes = found.isImg && !isBlurredOrThumbClass(found.el) && Math.max(thumbW, thumbH) >= 1280;
+                        var alreadyHighRes = found.isImg && !isBlurredOrThumbClass(found.el) && Math.max(thumbW, thumbH) >= 1200;
 
                         if (alreadyHighRes) {
                             await captureImageOriginal(key, found.el, thumbSrc, thumbW, thumbH, false);
@@ -894,17 +974,17 @@ object TelegramWebPhotoEngine {
 
                         if (getViewerRoot()) {
                             await closeViewerIfOpen();
-                            await sleep(90);
                         }
 
                         var clickEl = findClickableWrapper(found.el);
+                        var clickStartedAt = Date.now();
                         triggerClick(clickEl);
-                        await sleep(120);
+                        await sleep(65);
                         if (!getViewerRoot() && clickEl !== found.el) {
                             triggerClick(found.el);
                         }
 
-                        var deadline = Date.now() + 8500;
+                        var deadline = Date.now() + 6500;
                         var viewerOpened = false;
                         var bestSeen = null;
                         var bestChangedAt = 0;
@@ -913,10 +993,15 @@ object TelegramWebPhotoEngine {
 
                         while (Date.now() < deadline) {
                             var v = getViewerRoot();
-                            if (!v && !retriedInnerClick && (deadline - Date.now()) < 7800) {
+                            var elapsed = Date.now() - clickStartedAt;
+                            if (!v && !retriedInnerClick && elapsed >= 450) {
                                 retriedInnerClick = true;
-                                var altNode = (found.el.querySelector && found.el.querySelector('img, .grid-item-media, .media-photo')) || found.el;
+                                var altNode = (found.el.querySelector && found.el.querySelector('img.media-photo, img, .grid-item-media, .media-photo')) || found.el;
                                 triggerClick(altNode);
+                            }
+                            // Fast abort if viewer never opened after retry
+                            if (!v && retriedInnerClick && elapsed >= 1900) {
+                                break;
                             }
                             if (v) {
                                 viewerOpened = true;
@@ -924,47 +1009,68 @@ object TelegramWebPhotoEngine {
                                 var loading = isViewerLoading(v);
                                 var cand = findBestViewerImage(v);
                                 if (cand) {
+                                    // Never accidentally save the previous target's lingering MediaViewer slide!
+                                    var sameAsPrevTarget = !cand.isCanvas && lastCapturedViewerSrc && cand.src === lastCapturedViewerSrc;
+                                    if (sameAsPrevTarget && elapsed < 1600) {
+                                        await sleep(40);
+                                        continue;
+                                    }
                                     var isNewSrc = cand.isCanvas || !thumbSrc || cand.src !== thumbSrc;
                                     var maxDim = Math.max(cand.w, cand.h);
-                                    if (!bestSeen || cand.score > bestSeen.score || (bestSeen.src !== cand.src && cand.area >= bestSeen.area)) {
+                                    if (!sameAsPrevTarget && (!bestSeen || cand.score > bestSeen.score || (bestSeen.src !== cand.src && cand.area >= bestSeen.area))) {
                                         bestSeen = cand;
                                         bestChangedAt = Date.now();
                                     }
                                     var settledMs = Date.now() - bestChangedAt;
-                                    if (!loading && !cand.thumb && (isNewSrc || maxDim >= 1000)) {
-                                        if (maxDim >= 1280 && settledMs >= 180) {
+                                    if (!sameAsPrevTarget && !loading && !cand.thumb && (isNewSrc || maxDim >= 1000)) {
+                                        if (maxDim >= 1200 && settledMs >= 110) {
                                             break;
                                         }
-                                        if (maxDim >= 720 && settledMs >= 650) {
+                                        if (maxDim >= 720 && maxDim > Math.max(thumbW, thumbH) && settledMs >= 320) {
                                             break;
                                         }
-                                        if (maxDim > Math.max(thumbW, thumbH) && settledMs >= 1050) {
+                                        if (maxDim > Math.max(thumbW, thumbH) && settledMs >= 520) {
                                             break;
                                         }
                                     }
                                 } else if (viewerHasActiveVideo(v)) {
                                     if (!videoSeenAt) videoSeenAt = Date.now();
-                                    if (Date.now() - videoSeenAt >= 550) {
+                                    if (Date.now() - videoSeenAt >= 400) {
                                         break;
                                     }
                                 }
                             }
-                            await sleep(75);
+                            await sleep(40);
                         }
 
+                        var grabbedBlob = null;
+                        var grabbedW = thumbW;
+                        var grabbedH = thumbH;
                         if (bestSeen && !bestSeen.thumb && (bestSeen.area >= thumbArea || Math.max(bestSeen.w, bestSeen.h) >= 480)) {
-                            await captureImageOriginal(key, bestSeen.el, bestSeen.src, bestSeen.w, bestSeen.h, !!bestSeen.isCanvas);
+                            grabbedBlob = await extractOriginalBlob(bestSeen.el, bestSeen.src, !!bestSeen.isCanvas);
+                            grabbedW = bestSeen.w;
+                            grabbedH = bestSeen.h;
+                            if (!bestSeen.isCanvas && bestSeen.src) lastCapturedViewerSrc = bestSeen.src;
                         } else if (found.src || found.isCanvas) {
                             if (bestSeen && bestSeen.area > thumbArea) {
-                                await captureImageOriginal(key, bestSeen.el, bestSeen.src, bestSeen.w, bestSeen.h, !!bestSeen.isCanvas);
+                                grabbedBlob = await extractOriginalBlob(bestSeen.el, bestSeen.src, !!bestSeen.isCanvas);
+                                grabbedW = bestSeen.w;
+                                grabbedH = bestSeen.h;
+                                if (!bestSeen.isCanvas && bestSeen.src) lastCapturedViewerSrc = bestSeen.src;
                             } else {
-                                await captureImageOriginal(key, (found.isImg || found.isCanvas) ? found.el : null, found.src, thumbW, thumbH, !!found.isCanvas);
+                                grabbedBlob = await extractOriginalBlob((found.isImg || found.isCanvas) ? found.el : null, found.src, !!found.isCanvas);
                             }
                         }
 
+                        // Close viewer IMMEDIATELY after grabbing blob reference so teardown overlaps with IPC transfer
                         if (viewerOpened && i < total - 1) {
                             await closeViewerIfOpen();
                         }
+
+                        if (grabbedBlob) {
+                            await transferBlobToBridge(key, grabbedBlob, grabbedW, grabbedH);
+                        }
+
                         BRIDGE.onProgress(BATCH_ID, i + 1, total);
                     }
                 } finally {

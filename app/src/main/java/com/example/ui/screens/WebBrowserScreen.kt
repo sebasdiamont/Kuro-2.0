@@ -5106,38 +5106,56 @@ fun WebBrowserScreen(
                                 val ua = webView.settings.userAgentString.orEmpty()
                                 val sniffed = webHolder.getSniffedVideos(activeWebTabId)
                                 val isTelegramPage = TelegramWebVideoEngine.isTelegramPageUrl(currentPageUrl)
+                                val isTelegramWebApp = TelegramWebVideoEngine.isTelegramWebAppUrl(currentPageUrl)
                                 if (isTelegramPage) {
                                     TelegramWebVideoEngine.registerWebView(activeWebTabId, webView)
                                 }
-                                runCatching { webView.evaluateJavascript(UniversalPageVideoEngine.NETWORK_HOOK_JS, null) }
-                                webView.evaluateJavascript(UniversalPageVideoEngine.DEEP_SCAN_JS) { raw ->
+                                if (isTelegramWebApp) {
                                     ioScope.launch {
-                                        val tgItems = if (isTelegramPage) {
-                                            TelegramWebVideoEngine.scanLiveWebView(
-                                                webView = webView,
-                                                pageUrl = currentPageUrl,
-                                                pageTitle = currentPageTitle,
-                                                cookies = cookies,
-                                                userAgent = ua,
-                                                tabId = activeWebTabId
-                                            )
-                                        } else emptyList()
-                                        val resolvedVideos = UniversalPageVideoEngine.scanAndResolve(
-                                            context = context,
-                                            rawEvalResult = raw,
+                                        val tgItems = TelegramWebVideoEngine.scanLiveWebView(
+                                            webView = webView,
                                             pageUrl = currentPageUrl,
                                             pageTitle = currentPageTitle,
-                                            sniffedStreams = sniffed,
                                             cookies = cookies,
-                                            userAgent = ua
+                                            userAgent = ua,
+                                            tabId = activeWebTabId
                                         )
-                                        val tgUrls = tgItems.flatMap { it.options.map { opt -> opt.downloadUrl } }.toHashSet()
-                                        val merged = tgItems + resolvedVideos.filterNot { item ->
-                                            item.options.all { opt -> opt.downloadUrl in tgUrls }
-                                        }
                                         withContext(Dispatchers.Main) {
                                             isScanning = false
-                                            onVideosCaptured(currentPageUrl, currentPageTitle, merged)
+                                            onVideosCaptured(currentPageUrl, currentPageTitle, tgItems)
+                                        }
+                                    }
+                                } else {
+                                    runCatching { webView.evaluateJavascript(UniversalPageVideoEngine.NETWORK_HOOK_JS, null) }
+                                    webView.evaluateJavascript(UniversalPageVideoEngine.DEEP_SCAN_JS) { raw ->
+                                        ioScope.launch {
+                                            val tgItems = if (isTelegramPage) {
+                                                TelegramWebVideoEngine.scanLiveWebView(
+                                                    webView = webView,
+                                                    pageUrl = currentPageUrl,
+                                                    pageTitle = currentPageTitle,
+                                                    cookies = cookies,
+                                                    userAgent = ua,
+                                                    tabId = activeWebTabId
+                                                )
+                                            } else emptyList()
+                                            val resolvedVideos = UniversalPageVideoEngine.scanAndResolve(
+                                                context = context,
+                                                rawEvalResult = raw,
+                                                pageUrl = currentPageUrl,
+                                                pageTitle = currentPageTitle,
+                                                sniffedStreams = sniffed,
+                                                cookies = cookies,
+                                                userAgent = ua
+                                            )
+                                            val tgUrls = tgItems.flatMap { it.options.map { opt -> opt.downloadUrl } }.toHashSet()
+                                            val merged = tgItems + resolvedVideos.filterNot { item ->
+                                                item.options.all { opt -> opt.downloadUrl in tgUrls }
+                                            }
+                                            withContext(Dispatchers.Main) {
+                                                isScanning = false
+                                                onVideosCaptured(currentPageUrl, currentPageTitle, merged)
+                                            }
                                         }
                                     }
                                 }

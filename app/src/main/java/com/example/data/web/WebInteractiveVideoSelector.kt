@@ -413,9 +413,12 @@ object WebInteractiveVideoSelector {
                     var sizeEl = container.querySelector('.document-size, .file-subtitle, .video-size');
                     if (sizeEl) sizeBytes = parseSizeText(sizeEl.innerText || sizeEl.textContent);
                     if (sizeBytes <= 0 && durBadge) sizeBytes = parseSizeText(durBadge);
-                    var imgEl = container.querySelector('img.media-photo, img.thumbnail, img');
-                    if (imgEl && imgEl.src && (imgEl.src.indexOf('http') === 0 || imgEl.src.indexOf('blob:') === 0)) {
-                        posterHttp = imgEl.src;
+                    var imgEl = container.querySelector('img.media-photo, img.full-media, img.thumbnail');
+                    if (imgEl && !imgEl.closest('.Avatar, .avatar-photo, .peer-avatar, .Sticker, .sticker, .custom-emoji, .Emoji, .Reaction')) {
+                        var imgSrc = imgEl.currentSrc || imgEl.src || '';
+                        if (imgSrc.indexOf('http') === 0 || imgSrc.indexOf('blob:') === 0) {
+                            posterHttp = imgSrc;
+                        }
                     }
                 }
                 return {
@@ -473,17 +476,54 @@ object WebInteractiveVideoSelector {
                 return true;
             }
 
+            function isTelegramIgnoredVideoEl(el, isTgSite) {
+                if (!el || !isTgSite) return false;
+                try {
+                    if (el.closest && el.closest(
+                        '.Avatar, .avatar-photo, .peer-avatar, .avatar-like, .Sticker, .sticker, .AnimatedSticker, ' +
+                        '.media-sticker, .sticker-container, .stickers-padding, .custom-emoji, .Emoji, .Reaction, .reaction, ' +
+                        '.emoji-dropdown, .emoticons-menu, .chatlist, .ChatList, .LeftColumn, .chat-info, .ChatInfo, ' +
+                        '.reply, .Reply, .embedded-message'
+                    )) return true;
+                    var cls = (el.className || '').toString().toLowerCase();
+                    if (cls.indexOf('avatar') !== -1 || cls.indexOf('sticker') !== -1 || cls.indexOf('emoji') !== -1 || cls.indexOf('reaction') !== -1) {
+                        return true;
+                    }
+                } catch (_) {}
+                return false;
+            }
+
+            function isNonVideoDocText(txt) {
+                var low = String(txt || '').toLowerCase();
+                if (!low) return false;
+                if (/\.(mp4|mkv|webm|mov|m4v|avi|flv|3gp|ts)\b/.test(low)) return false;
+                return /\.(webp|tgs|png|jpe?g|gif|bmp|svg|mp3|ogg|oga|opus|wav|flac|m4a|pdf|zip|rar|7z|apk|docx?|xlsx?|pptx?|txt|json)\b/.test(low);
+            }
+
+            function extractDocId(u, hooksRef) {
+                try {
+                    if (hooksRef && hooksRef.extractDocId) return hooksRef.extractDocId(u);
+                    var sm = parseStreamJsonMeta(u);
+                    if (sm && sm.location && sm.location.id) return 'doc:' + String(sm.location.id);
+                    var pm = String(u || '').match(/\/progressive\/(?:document|video)?(-?\d+)/i);
+                    if (pm && pm[1]) return 'prog:' + pm[1];
+                } catch (_) {}
+                return '';
+            }
+
             function scanCandidates() {
                 if (!active || suspended) return;
                 var found = [];
                 var seenKeys = Object.create(null);
                 var seenSlots = Object.create(null);
+                var seenDocs = Object.create(null);
                 var hooks = window.__kuroTgHooks || {};
                 if (hooks.syncPerfStreams) hooks.syncPerfStreams();
                 var blobMap = hooks.blobMap || {};
                 var msByUrl = hooks.msByUrl || {};
                 var isTg = (location.hostname || '').indexOf('telegram') !== -1 || (location.hostname || '') === 't.me';
                 var clientKind = (location.pathname.indexOf('/a') === 0) ? 'a' : ((location.pathname.indexOf('/k') === 0) ? 'k' : 'any');
+                var viewerOpen = !!document.querySelector('.media-viewer-whole, #MediaViewer, .MediaViewer');
 
                 function buildStableKey(meta, absUrlVal) {
                     if (isTg && meta && meta.mid) {
@@ -494,9 +534,12 @@ object WebInteractiveVideoSelector {
 
                 function addCandidate(c) {
                     if (!c || !c.key || seenKeys[c.key]) return;
-                    var slotId = c.mid ? (c.mid + '#' + (c.subIdx || 0)) : '';
+                    var slotId = c.mid ? ((c.peerId || '') + ':' + c.mid + '#' + (c.subIdx || 0)) : '';
+                    var dId = c.url ? extractDocId(c.url, hooks) : '';
+                    if (dId && seenDocs[dId]) return;
                     if (slotId && seenSlots[slotId]) return;
                     seenKeys[c.key] = true;
+                    if (dId) seenDocs[dId] = true;
                     if (slotId) seenSlots[slotId] = true;
                     found.push(c);
                 }
@@ -517,7 +560,20 @@ object WebInteractiveVideoSelector {
 
                 for (var vi = 0; vi < vids.length; vi++) {
                     var v = vids[vi];
+                    if (isTelegramIgnoredVideoEl(v, isTg)) continue;
                     if (!isVisibleBox(v)) continue;
+                    if (isTg) {
+                        var vr = v.getBoundingClientRect ? v.getBoundingClientRect() : null;
+                        if (vr && vr.width <= 64 && vr.height <= 64) continue;
+                        var slideHost = v.closest ? v.closest('.MediaViewerSlide, .media-viewer-mover') : null;
+                        if (slideHost && viewerOpen) {
+                            var sCls = (slideHost.className || '').toString();
+                            if ((sCls.indexOf('MediaViewerSlide') !== -1 && sCls.indexOf('active') === -1) ||
+                                (sCls.indexOf('media-viewer-mover') !== -1 && slideHost.style && slideHost.style.display === 'none')) {
+                                continue;
+                            }
+                        }
+                    }
                     var src = v.currentSrc || v.src || '';
                     if (!src) {
                         var sn = v.querySelector('source[src]');
@@ -539,6 +595,9 @@ object WebInteractiveVideoSelector {
                         var sm = parseStreamJsonMeta(abs);
                         var pm = (abs.indexOf('/progressive/') !== -1) ? parseProgressiveMeta(abs) : null;
                         if (sm) {
+                            var smMime = String(sm.mimeType || '').toLowerCase();
+                            if (smMime.indexOf('audio/') === 0 || smMime.indexOf('image/') === 0) continue;
+                            if (sm.fileName && isNonVideoDocText(sm.fileName)) continue;
                             if (sm.size > 0) size = Number(sm.size);
                             if (sm.mimeType) mime = String(sm.mimeType);
                             if (!title && sm.fileName) title = String(sm.fileName);
@@ -546,12 +605,17 @@ object WebInteractiveVideoSelector {
                             if (!h && sm.h) h = Number(sm.h) || 0;
                             if (!dur && sm.duration) dur = formatDur(sm.duration);
                         } else if (pm) {
+                            var pmMime = String(pm.mimeType || '').toLowerCase();
+                            if (pmMime.indexOf('audio/') === 0 || pmMime.indexOf('image/') === 0) continue;
+                            if (pm.fileName && isNonVideoDocText(pm.fileName)) continue;
                             if (pm.fileSize > 0) size = pm.fileSize;
                             if (pm.mimeType) mime = pm.mimeType;
                             if (!title && pm.fileName) title = pm.fileName;
                         }
                     } else if (abs.indexOf('blob:') === 0) {
                         if (blobMap[abs]) {
+                            var bMime = String(blobMap[abs].mime || '').toLowerCase();
+                            if (bMime.indexOf('audio/') === 0 || bMime.indexOf('image/') === 0) continue;
                             kind = 'blob';
                             size = blobMap[abs].size || size;
                             mime = blobMap[abs].mime || mime;
@@ -599,7 +663,7 @@ object WebInteractiveVideoSelector {
                 // 2. Telegram / t.me unplayed video bubbles, Shared Media tiles, round videos & GIFs
                 if (isTg || document.querySelector('.tgme_widget_message_video_player')) {
                     var bubbles = document.querySelectorAll(
-                        '[data-mid] .media-video, [data-mid] .media-round, [data-mid] .media-gif, ' +
+                        '[data-mid] .media-video, [data-mid] .video-player, [data-mid] .media-round, [data-mid] .media-gif, ' +
                         '[data-mid] .attachment, [data-mid] .document-container, .grid-item[data-mid], ' +
                         '.Message[data-message-id] .VideoPlayer, .Message[data-message-id] .RoundVideo, .Message[data-message-id] .AnimatedMedia, ' +
                         '.Message[data-message-id] .media-inner, .Message[data-message-id] .Document, ' +
@@ -608,18 +672,19 @@ object WebInteractiveVideoSelector {
                     for (var bi = 0; bi < bubbles.length; bi++) {
                         var bNode = bubbles[bi];
                         if (bNode.closest && bNode.closest('.media-viewer-whole, #MediaViewer, .MediaViewer')) continue;
+                        if (isTelegramIgnoredVideoEl(bNode, isTg)) continue;
                         if (!isVisibleBox(bNode)) continue;
                         var isVidBubble = false;
-                        if (bNode.classList.contains('media-video') || bNode.classList.contains('media-round') ||
-                            bNode.classList.contains('media-gif') || bNode.classList.contains('VideoPlayer') ||
-                            bNode.classList.contains('RoundVideo') || bNode.classList.contains('AnimatedMedia') ||
-                            bNode.classList.contains('tgme_widget_message_video_player')) {
+                        if (bNode.classList.contains('media-video') || bNode.classList.contains('video-player') ||
+                            bNode.classList.contains('media-round') || bNode.classList.contains('media-gif') ||
+                            bNode.classList.contains('VideoPlayer') || bNode.classList.contains('RoundVideo') ||
+                            bNode.classList.contains('AnimatedMedia') || bNode.classList.contains('tgme_widget_message_video_player')) {
                             isVidBubble = true;
-                        } else if (bNode.querySelector && bNode.querySelector('.video-time, .video-duration, .video-play, .icon-play, .tgico-play, .tgme_widget_message_video_duration, .message-media-duration, video')) {
+                        } else if (bNode.querySelector && bNode.querySelector('.video-time, .video-duration, .video-play, .icon-play, .tgico-play, .tgme_widget_message_video_duration, .message-media-duration, .media-video, .VideoPlayer, video')) {
                             isVidBubble = true;
                         } else if (bNode.classList.contains('document-container') || bNode.classList.contains('Document')) {
                             var dt = cleanText(bNode.innerText || bNode.textContent).toLowerCase();
-                            if (/\.(mp4|mkv|webm|mov|m4v|avi)\b/.test(dt)) isVidBubble = true;
+                            if (/\.(mp4|mkv|webm|mov|m4v|avi|flv|3gp|ts)\b/.test(dt) && !isNonVideoDocText(dt)) isVidBubble = true;
                         }
                         if (!isVidBubble) continue;
 
@@ -629,7 +694,7 @@ object WebInteractiveVideoSelector {
                         var bUrl = (bKind === 'http') ? dataVid : '';
                         var bMid = bMeta.mid;
                         if (!bMid && !bUrl) continue;
-                        var slotK = bMid ? (bMid + '#' + (bMeta.subIdx || 0)) : '';
+                        var slotK = bMid ? ((bMeta.peerId || '') + ':' + bMid + '#' + (bMeta.subIdx || 0)) : '';
                         if (slotK && seenSlots[slotK]) continue;
 
                         var bTitle = bMeta.fileName || bMeta.caption || '';

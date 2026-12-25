@@ -20,6 +20,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.lang.ref.WeakReference
 import java.net.URLEncoder
 import java.util.Locale
@@ -44,7 +45,7 @@ object TelegramWebVideoEngine {
     const val JS_BRIDGE_NAME = "__kuroTgBridge"
     const val SCHEME = "kurotg"
 
-    private const val STREAM_CHUNK_BYTES = 524_288 // 512 KB raw per IPC bridge call
+    private const val STREAM_CHUNK_BYTES = 1_048_576 // 1 MB raw per IPC bridge call
     private const val INACTIVITY_TIMEOUT_MS = 45_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -130,14 +131,76 @@ object TelegramWebVideoEngine {
                 if (window.__kuroTgHookInstalled) return 'ok';
                 window.__kuroTgHookInstalled = true;
 
-                var MAX_STREAMS = 60;
-                var MAX_BLOBS = 24;
-                var MAX_PHOTO_BLOBS = 80;
+                var MAX_STREAMS = 80;
+                var MAX_BLOBS = 32;
+                var MAX_PHOTO_BLOBS = 220;
                 var MAX_MSE = 8;
                 var MAX_MSE_TOTAL_BYTES = 220 * 1024 * 1024;
 
+                function getCurrentPeerScope() {
+                    try {
+                        var h = String(location.hash || '').split('?')[0];
+                        if (h && h.length > 1) return h.replace(/^#/, '');
+                    } catch (_) {}
+                    return location.pathname || 'tg';
+                }
+
+                function extractDocIdFromUrl(u) {
+                    try {
+                        var s = String(u || '');
+                        var si = s.indexOf('/stream/');
+                        if (si !== -1) {
+                            var raw = decodeURIComponent(s.slice(si + 8).split('?')[0].split('#')[0]);
+                            if (raw.charAt(0) === '{') {
+                                var obj = JSON.parse(raw);
+                                if (obj && obj.location && obj.location.id) return 'doc:' + String(obj.location.id);
+                                if (obj && obj.id) return 'doc:' + String(obj.id);
+                            }
+                        }
+                        var pi = s.indexOf('/progressive/');
+                        if (pi !== -1) {
+                            var m = s.match(/\/progressive\/(?:document|video)?(-?\d+)/i);
+                            if (m && m[1]) return 'prog:' + m[1];
+                        }
+                    } catch (_) {}
+                    return '';
+                }
+
+                function isStreamUrlMediaVideo(u) {
+                    try {
+                        var s = String(u || '');
+                        var si = s.indexOf('/stream/');
+                        if (si !== -1) {
+                            var raw = decodeURIComponent(s.slice(si + 8).split('?')[0].split('#')[0]);
+                            if (raw.charAt(0) === '{') {
+                                var obj = JSON.parse(raw);
+                                var mt = String((obj && obj.mimeType) || '').toLowerCase();
+                                var fn = String((obj && obj.fileName) || '').toLowerCase();
+                                if (mt.indexOf('audio/') === 0 || mt.indexOf('image/') === 0) return false;
+                                if (/\.(webp|tgs|png|jpe?g|gif|mp3|ogg|oga|opus|wav|flac|m4a|pdf|zip|rar|7z|apk|txt)$/i.test(fn)) return false;
+                                if (obj && obj.size && Number(obj.size) > 0 && Number(obj.size) < 32768) return false;
+                                return true;
+                            }
+                        }
+                        if (s.indexOf('/progressive/') !== -1) {
+                            var pu = new URL(s, location.href);
+                            var pmt = String(pu.searchParams.get('mimeType') || '').toLowerCase();
+                            var pfn = String(pu.searchParams.get('fileName') || '').toLowerCase();
+                            var pfs = parseInt(pu.searchParams.get('fileSize') || '0', 10) || 0;
+                            if (pmt.indexOf('audio/') === 0 || pmt.indexOf('image/') === 0) return false;
+                            if (/\.(webp|tgs|png|jpe?g|gif|mp3|ogg|oga|opus|wav|flac|m4a|pdf|zip|rar|7z|apk|txt)$/i.test(pfn)) return false;
+                            if (pfs > 0 && pfs < 32768) return false;
+                            return true;
+                        }
+                    } catch (_) {}
+                    return true;
+                }
+
                 var state = window.__kuroTgHooks = {
                     streams: [],
+                    streamMeta: Object.create(null),
+                    lastPerfIdx: 0,
+                    lastPeerScope: getCurrentPeerScope(),
                     blobMap: Object.create(null),
                     blobOrder: [],
                     photoBlobMap: Object.create(null),
@@ -148,6 +211,25 @@ object TelegramWebVideoEngine {
                     msWeak: (typeof WeakMap !== 'undefined') ? new WeakMap() : null,
                     sbWeak: (typeof WeakMap !== 'undefined') ? new WeakMap() : null,
                     totalMseBytes: 0,
+                    getPeerScope: getCurrentPeerScope,
+                    extractDocId: extractDocIdFromUrl,
+                    isStreamUrlVideo: isStreamUrlMediaVideo,
+                    evictPhotoBlobIfNeeded: function() {
+                        while (state.photoBlobOrder.length > MAX_PHOTO_BLOBS) {
+                            var victimIdx = -1;
+                            for (var pi = 0; pi < state.photoBlobOrder.length; pi++) {
+                                var pk = state.photoBlobOrder[pi];
+                                var pe = state.photoBlobMap[pk];
+                                if (!pe || pe.size < 45000) {
+                                    victimIdx = pi;
+                                    break;
+                                }
+                            }
+                            if (victimIdx === -1) victimIdx = 0;
+                            var remKey = state.photoBlobOrder.splice(victimIdx, 1)[0];
+                            if (remKey) delete state.photoBlobMap[remKey];
+                        }
+                    },
                     evictMseIfNeeded: function(incomingBytes) {
                         while (state.msList.length > 0 && (state.msList.length > MAX_MSE || (state.totalMseBytes + incomingBytes) > MAX_MSE_TOTAL_BYTES)) {
                             var victim = null;
@@ -167,38 +249,76 @@ object TelegramWebVideoEngine {
                             }
                         }
                     },
-                    recordStreamUrl: function(rawUrl) {
+                    recordStreamUrl: function(rawUrl, fromPerf) {
                         try {
                             if (!rawUrl || typeof rawUrl !== 'string') return;
                             var abs = rawUrl;
                             try { abs = new URL(rawUrl, location.href).href; } catch (_) {}
                             if (abs.indexOf('/stream/') === -1 && abs.indexOf('/progressive/') === -1) return;
-                            if (state.streams.indexOf(abs) !== -1) return;
+                            if (!isStreamUrlMediaVideo(abs)) return;
+                            var curPeer = getCurrentPeerScope();
+                            if (state.streams.indexOf(abs) !== -1) {
+                                if (state.streamMeta[abs]) {
+                                    state.streamMeta[abs].ts = Date.now();
+                                    if (!fromPerf) state.streamMeta[abs].peerScope = curPeer;
+                                }
+                                return;
+                            }
                             state.streams.push(abs);
-                            if (state.streams.length > MAX_STREAMS) state.streams.shift();
+                            state.streamMeta[abs] = {
+                                url: abs,
+                                docId: extractDocIdFromUrl(abs),
+                                peerScope: fromPerf ? state.lastPeerScope : curPeer,
+                                ts: Date.now(),
+                                fromPerf: !!fromPerf
+                            };
+                            while (state.streams.length > MAX_STREAMS) {
+                                var dropped = state.streams.shift();
+                                if (dropped) delete state.streamMeta[dropped];
+                            }
                         } catch (_) {}
                     },
                     syncPerfStreams: function() {
                         try {
-                            if (typeof performance === 'undefined' || !performance.getEntriesByType) return;
+                            var curPeer = getCurrentPeerScope();
+                            if (typeof performance === 'undefined' || !performance.getEntriesByType) {
+                                state.lastPeerScope = curPeer;
+                                return;
+                            }
                             var entries = performance.getEntriesByType('resource');
-                            if (!entries || !entries.length) return;
-                            for (var i = 0; i < entries.length; i++) {
+                            if (!entries || !entries.length) {
+                                state.lastPeerScope = curPeer;
+                                return;
+                            }
+                            var startIdx = state.lastPerfIdx;
+                            if (startIdx > entries.length) startIdx = 0;
+                            for (var i = startIdx; i < entries.length; i++) {
                                 var n = entries[i] && entries[i].name;
                                 if (n && (n.indexOf('/stream/') !== -1 || n.indexOf('/progressive/') !== -1)) {
-                                    state.recordStreamUrl(n);
+                                    state.recordStreamUrl(n, curPeer !== state.lastPeerScope);
                                 }
                             }
+                            state.lastPerfIdx = entries.length;
+                            state.lastPeerScope = curPeer;
                         } catch (_) {}
                     }
                 };
+
+                try {
+                    window.addEventListener('hashchange', function() {
+                        try {
+                            state.syncPerfStreams();
+                            state.lastPeerScope = getCurrentPeerScope();
+                        } catch (_) {}
+                    }, true);
+                } catch (_) {}
 
                 if (typeof window.fetch === 'function') {
                     var origFetch = window.fetch;
                     window.fetch = function(input, init) {
                         try {
                             var u = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
-                            state.recordStreamUrl(u);
+                            state.recordStreamUrl(u, false);
                         } catch (_) {}
                         return origFetch.apply(this, arguments);
                     };
@@ -207,7 +327,7 @@ object TelegramWebVideoEngine {
                 if (typeof XMLHttpRequest !== 'undefined' && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
                     var origOpen = XMLHttpRequest.prototype.open;
                     XMLHttpRequest.prototype.open = function(method, url) {
-                        try { state.recordStreamUrl(url); } catch (_) {}
+                        try { state.recordStreamUrl(url, false); } catch (_) {}
                         return origOpen.apply(this, arguments);
                     };
                 }
@@ -218,28 +338,31 @@ object TelegramWebVideoEngine {
                     URL.createObjectURL = function(obj) {
                         var outUrl = origCreate.apply(this, arguments);
                         try {
+                            var curPeer = getCurrentPeerScope();
                             if (obj && typeof Blob !== 'undefined' && obj instanceof Blob) {
                                 var mime = (obj.type || '').toLowerCase();
                                 var size = obj.size || 0;
-                                if (mime.indexOf('image/') === 0 && mime !== 'image/svg+xml' && size >= 512) {
+                                if (mime.indexOf('image/') === 0 && mime !== 'image/svg+xml' && size >= 4096) {
                                     state.photoBlobMap[outUrl] = {
                                         url: outUrl,
                                         blob: obj,
                                         mime: mime,
                                         size: size,
+                                        peerScope: curPeer,
                                         ts: Date.now()
                                     };
                                     state.photoBlobOrder.push(outUrl);
-                                    while (state.photoBlobOrder.length > MAX_PHOTO_BLOBS) {
-                                        var oldPhotoKey = state.photoBlobOrder.shift();
-                                        if (oldPhotoKey && oldPhotoKey !== outUrl) delete state.photoBlobMap[oldPhotoKey];
-                                    }
-                                } else if (mime.indexOf('video') === 0 || mime.indexOf('audio') === 0 || mime === 'application/octet-stream' || size >= 65536) {
+                                    state.evictPhotoBlobIfNeeded();
+                                } else if (
+                                    (mime.indexOf('video/') === 0 && size >= 8192) ||
+                                    (mime === 'application/octet-stream' && size >= 131072)
+                                ) {
                                     state.blobMap[outUrl] = {
                                         url: outUrl,
                                         blob: obj,
                                         mime: mime || 'video/mp4',
                                         size: size,
+                                        peerScope: curPeer,
                                         ts: Date.now()
                                     };
                                     state.blobOrder.push(outUrl);
@@ -261,6 +384,7 @@ object TelegramWebVideoEngine {
                                         vBytes: 0,
                                         aBytes: 0,
                                         bytes: 0,
+                                        peerScope: curPeer,
                                         lastAppendAt: Date.now(),
                                         ended: false,
                                         activeTransfer: false,
@@ -271,6 +395,7 @@ object TelegramWebVideoEngine {
                                     state.evictMseIfNeeded(0);
                                 } else {
                                     rec.url = outUrl;
+                                    rec.peerScope = curPeer;
                                 }
                                 state.msByUrl[outUrl] = rec;
                             }
@@ -285,7 +410,7 @@ object TelegramWebVideoEngine {
                                         state.revokedDelayed[url] = setTimeout(function() {
                                             delete state.revokedDelayed[url];
                                             try { origRevoke.call(URL, url); } catch (_) {}
-                                        }, 45000);
+                                        }, 90000);
                                     }
                                     return;
                                 }
@@ -533,9 +658,12 @@ object TelegramWebVideoEngine {
                     var sizeEl = container.querySelector('.document-size, .file-subtitle, .video-size');
                     if (sizeEl) sizeBytes = parseSizeText(sizeEl.innerText || sizeEl.textContent);
                     if (sizeBytes <= 0 && durBadge) sizeBytes = parseSizeText(durBadge);
-                    var imgEl = container.querySelector('img.media-photo, img.thumbnail, img');
-                    if (imgEl && imgEl.src && (imgEl.src.indexOf('http') === 0 || imgEl.src.indexOf('blob:') === 0)) {
-                        posterHttp = imgEl.src;
+                    var imgEl = container.querySelector('img.media-photo, img.full-media, img.thumbnail');
+                    if (imgEl && !imgEl.closest('.Avatar, .avatar-photo, .peer-avatar, .Sticker, .sticker, .custom-emoji, .Emoji, .Reaction')) {
+                        var imgSrc = imgEl.currentSrc || imgEl.src || '';
+                        if (imgSrc.indexOf('http') === 0 || imgSrc.indexOf('blob:') === 0) {
+                            posterHttp = imgSrc;
+                        }
                     }
                 }
                 return {
@@ -555,21 +683,63 @@ object TelegramWebVideoEngine {
                 };
             }
 
+            function isIgnoredTgVideoNode(el) {
+                if (!el) return true;
+                try {
+                    if (el.closest && el.closest(
+                        '.Avatar, .avatar-photo, .peer-avatar, .avatar-like, .Sticker, .sticker, .AnimatedSticker, ' +
+                        '.media-sticker, .sticker-container, .stickers-padding, .custom-emoji, .Emoji, .Reaction, .reaction, ' +
+                        '.emoji-dropdown, .emoticons-menu, .chatlist, .ChatList, .LeftColumn, .chat-info, .ChatInfo, ' +
+                        '.reply, .Reply, .embedded-message'
+                    )) return true;
+                    var cls = (el.className || '').toString().toLowerCase();
+                    if (cls.indexOf('avatar') !== -1 || cls.indexOf('sticker') !== -1 || cls.indexOf('emoji') !== -1 || cls.indexOf('reaction') !== -1) {
+                        return true;
+                    }
+                } catch (_) {}
+                return false;
+            }
+
+            function isNonVideoDocumentText(txt) {
+                var low = String(txt || '').toLowerCase();
+                if (!low) return false;
+                if (/\.(mp4|mkv|webm|mov|m4v|avi|flv|3gp|ts)\b/.test(low)) return false;
+                return /\.(webp|tgs|png|jpe?g|gif|bmp|svg|mp3|ogg|oga|opus|wav|flac|m4a|pdf|zip|rar|7z|apk|docx?|xlsx?|pptx?|txt|json)\b/.test(low);
+            }
+
             var hooks = window.__kuroTgHooks || {};
             if (hooks.syncPerfStreams) hooks.syncPerfStreams();
+            var curPeerScope = getPeerScope();
             var blobMap = hooks.blobMap || {};
             var msByUrl = hooks.msByUrl || {};
+            var streamMeta = hooks.streamMeta || {};
+            var seenDocIds = Object.create(null);
+
+            function docIdForUrl(u) {
+                if (hooks.extractDocId) return hooks.extractDocId(u);
+                try {
+                    var sm = parseStreamJsonMeta(u);
+                    if (sm && sm.location && sm.location.id) return 'doc:' + String(sm.location.id);
+                    var pm = String(u || '').match(/\/progressive\/(?:document|video)?(-?\d+)/i);
+                    if (pm && pm[1]) return 'prog:' + pm[1];
+                } catch (_) {}
+                return '';
+            }
 
             function pushVideo(item) {
-                var slotId = item.mid ? (item.mid + '#' + (item.subIdx || 0)) : '';
+                var slotId = item.mid ? ((item.peerId || curPeerScope) + ':' + item.mid + '#' + (item.subIdx || 0)) : '';
+                var dId = item.docId || (item.url ? docIdForUrl(item.url) : '');
+                if (dId && seenDocIds[dId]) return;
+                if (slotId && seenMids[slotId]) return;
                 var key = item.kind + '|' + (item.url || '') + '|' + slotId;
                 if (seenKeys[key]) return;
                 seenKeys[key] = true;
+                if (dId) seenDocIds[dId] = true;
                 if (slotId) seenMids[slotId] = true;
                 results.push(item);
             }
 
-            // 1. Scan mounted <video> tags (priority to MediaViewer)
+            // 1. Scan mounted <video> tags (priority to active MediaViewer slide)
             var allVideos = [];
             var collectVideos = function(root) {
                 try {
@@ -584,13 +754,27 @@ object TelegramWebVideoEngine {
             collectVideos(document);
 
             allVideos.sort(function(a, b) {
-                var aViewer = a.closest && a.closest('.media-viewer-whole, #MediaViewer, .MediaViewer') ? 1 : 0;
-                var bViewer = b.closest && b.closest('.media-viewer-whole, #MediaViewer, .MediaViewer') ? 1 : 0;
-                return bViewer - aViewer;
+                var aActiveViewer = a.closest && a.closest('.MediaViewerSlide--active, .media-viewer-mover.active, .media-viewer-whole, #MediaViewer, .MediaViewer') ? 1 : 0;
+                var bActiveViewer = b.closest && b.closest('.MediaViewerSlide--active, .media-viewer-mover.active, .media-viewer-whole, #MediaViewer, .MediaViewer') ? 1 : 0;
+                return bActiveViewer - aActiveViewer;
             });
+
+            var viewerOpen = !!document.querySelector('.media-viewer-whole, #MediaViewer, .MediaViewer');
 
             for (var vIdx = 0; vIdx < allVideos.length; vIdx++) {
                 var v = allVideos[vIdx];
+                if (isIgnoredTgVideoNode(v)) continue;
+                var vRect = v.getBoundingClientRect ? v.getBoundingClientRect() : null;
+                if (vRect && vRect.width > 0 && vRect.height > 0 && vRect.width <= 64 && vRect.height <= 64) continue;
+                // Skip hidden inactive carousel slides inside MediaViewer so we never capture prev/next slide
+                var slideHost = v.closest ? v.closest('.MediaViewerSlide, .media-viewer-mover') : null;
+                if (slideHost && viewerOpen) {
+                    var sCls = (slideHost.className || '').toString();
+                    if ((sCls.indexOf('MediaViewerSlide') !== -1 && sCls.indexOf('active') === -1) ||
+                        (sCls.indexOf('media-viewer-mover') !== -1 && slideHost.style && slideHost.style.display === 'none')) {
+                        continue;
+                    }
+                }
                 var src = v.currentSrc || v.src || '';
                 if (!src) {
                     var sNode = v.querySelector('source[src]');
@@ -611,6 +795,9 @@ object TelegramWebVideoEngine {
                 var title = meta.fileName || meta.caption || '';
 
                 if (sMeta) {
+                    var smMime = String(sMeta.mimeType || '').toLowerCase();
+                    if (smMime.indexOf('audio/') === 0 || smMime.indexOf('image/') === 0) continue;
+                    if (sMeta.fileName && isNonVideoDocumentText(sMeta.fileName)) continue;
                     if (sMeta.size && Number(sMeta.size) > 0) size = Number(sMeta.size);
                     if (sMeta.mimeType) mime = String(sMeta.mimeType);
                     if (!title && sMeta.fileName) title = String(sMeta.fileName);
@@ -618,6 +805,9 @@ object TelegramWebVideoEngine {
                     if (!h && sMeta.h) h = Number(sMeta.h) || 0;
                     if (!dur && sMeta.duration) dur = formatDur(sMeta.duration);
                 } else if (pMeta) {
+                    var pmMime = String(pMeta.mimeType || '').toLowerCase();
+                    if (pmMime.indexOf('audio/') === 0 || pmMime.indexOf('image/') === 0) continue;
+                    if (pMeta.fileName && isNonVideoDocumentText(pMeta.fileName)) continue;
                     if (pMeta.fileSize > 0) size = pMeta.fileSize;
                     if (pMeta.mimeType) mime = pMeta.mimeType;
                     if (!title && pMeta.fileName) title = pMeta.fileName;
@@ -628,6 +818,8 @@ object TelegramWebVideoEngine {
                     kind = 'stream';
                 } else if (abs.indexOf('blob:') === 0) {
                     if (blobMap[abs]) {
+                        var bmMime = String(blobMap[abs].mime || '').toLowerCase();
+                        if (bmMime.indexOf('audio/') === 0 || bmMime.indexOf('image/') === 0) continue;
                         kind = 'blob';
                         size = blobMap[abs].size || size;
                         mime = blobMap[abs].mime || mime;
@@ -643,13 +835,14 @@ object TelegramWebVideoEngine {
                 if (!title) {
                     title = meta.sender ? ('Telegram · ' + meta.sender) : cleanText(document.title || 'Vídeo de Telegram');
                 }
-                if (kind === 'blob' && blobMap[abs] && blobMap[abs].mime.indexOf('audio/') === 0 && w === 0 && h === 0) {
+                if (kind === 'blob' && blobMap[abs] && String(blobMap[abs].mime || '').indexOf('audio/') === 0 && w === 0 && h === 0) {
                     continue;
                 }
 
                 pushVideo({
                     kind: kind,
                     url: abs,
+                    docId: docIdForUrl(abs),
                     mid: meta.mid,
                     peerId: meta.peerId,
                     subIdx: meta.subIdx,
@@ -666,10 +859,16 @@ object TelegramWebVideoEngine {
                 });
             }
 
-            // 2. Captured /stream/ or /progressive/ URLs from hook
+            // 2. Captured /stream/ or /progressive/ URLs ONLY from the CURRENT peer/chat scope (never stale chats)
             if (Array.isArray(hooks.streams)) {
-                for (var si = hooks.streams.length - 1; si >= 0; si--) {
+                var addedStreams = 0;
+                for (var si = hooks.streams.length - 1; si >= 0 && addedStreams < 12; si--) {
                     var su = hooks.streams[si];
+                    var metaRec = streamMeta[su];
+                    if (metaRec && metaRec.peerScope && curPeerScope && metaRec.peerScope !== curPeerScope) {
+                        continue;
+                    }
+                    if (hooks.isStreamUrlVideo && !hooks.isStreamUrlVideo(su)) continue;
                     var sm = parseStreamJsonMeta(su);
                     var pm = (su.indexOf('/progressive/') !== -1) ? parseProgressiveMeta(su) : null;
                     var sSize = -1;
@@ -678,24 +877,34 @@ object TelegramWebVideoEngine {
                     var sDur = '';
                     var sw = 0, sh = 0;
                     if (sm) {
-                        if (sm.mimeType && String(sm.mimeType).indexOf('audio') === 0) continue;
+                        var smM = String(sm.mimeType || '').toLowerCase();
+                        if (smM.indexOf('audio/') === 0 || smM.indexOf('image/') === 0) continue;
+                        if (sm.fileName && isNonVideoDocumentText(sm.fileName)) continue;
                         if (sm.size) sSize = Number(sm.size) || -1;
+                        if (sSize > 0 && sSize < 32768) continue;
                         if (sm.mimeType) sMime = String(sm.mimeType);
                         if (sm.fileName) sTitle = String(sm.fileName);
                         if (sm.w) sw = Number(sm.w) || 0;
                         if (sm.h) sh = Number(sm.h) || 0;
                         if (sm.duration) sDur = formatDur(sm.duration);
                     } else if (pm) {
-                        if (pm.mimeType && pm.mimeType.indexOf('audio') === 0) continue;
+                        var pmM = String(pm.mimeType || '').toLowerCase();
+                        if (pmM.indexOf('audio/') === 0 || pmM.indexOf('image/') === 0) continue;
+                        if (pm.fileName && isNonVideoDocumentText(pm.fileName)) continue;
+                        if (pm.fileSize > 0 && pm.fileSize < 32768) continue;
                         sSize = pm.fileSize;
                         sMime = pm.mimeType || 'video/mp4';
                         sTitle = pm.fileName || '';
                     }
+                    var sDocId = docIdForUrl(su);
+                    if (sDocId && seenDocIds[sDocId]) continue;
+                    addedStreams++;
                     pushVideo({
                         kind: 'stream',
                         url: su,
+                        docId: sDocId,
                         mid: '',
-                        peerId: getPeerScope(),
+                        peerId: curPeerScope,
                         subIdx: 0,
                         scrollTop: -1,
                         distFromBottom: -1,
@@ -711,16 +920,18 @@ object TelegramWebVideoEngine {
                 }
             }
 
-            // 3. Recorded MSE streams in memory not matched above
+            // 3. Recorded MSE streams in memory ONLY for the current peer/chat
             if (Array.isArray(hooks.msList)) {
                 for (var mi = hooks.msList.length - 1; mi >= 0; mi--) {
                     var mRec = hooks.msList[mi];
-                    if (!mRec || !mRec.url || (mRec.vBytes || 0) <= 0) continue;
+                    if (!mRec || !mRec.url || (mRec.vBytes || 0) < 32768) continue;
+                    if (mRec.peerScope && curPeerScope && mRec.peerScope !== curPeerScope) continue;
                     pushVideo({
                         kind: 'mse',
                         url: mRec.url,
+                        docId: '',
                         mid: '',
-                        peerId: getPeerScope(),
+                        peerId: curPeerScope,
                         subIdx: 0,
                         scrollTop: -1,
                         distFromBottom: -1,
@@ -738,7 +949,7 @@ object TelegramWebVideoEngine {
 
             // 4. Unplayed video bubbles & Shared Media video tiles visible/mounted in active Telegram DOM
             var bubbleCandidates = document.querySelectorAll(
-                '[data-mid] .media-video, [data-mid] .video-time, [data-mid] .btn-icon.video-play, ' +
+                '[data-mid] .media-video, [data-mid] .video-player, [data-mid] .video-time, [data-mid] .btn-icon.video-play, ' +
                 '[data-mid] .media-round, [data-mid] .media-gif, .grid-item[data-mid], ' +
                 '.Message[data-message-id] .VideoPlayer, .Message[data-message-id] .video-duration, ' +
                 '.Message[data-message-id] .icon-play, .Message[data-message-id] .RoundVideo, .Message[data-message-id] .AnimatedMedia, ' +
@@ -750,12 +961,14 @@ object TelegramWebVideoEngine {
             for (var bi = 0; bi < bubbleCandidates.length; bi++) {
                 var node = bubbleCandidates[bi];
                 if (node.closest && node.closest('.media-viewer-whole, #MediaViewer, .MediaViewer')) continue;
+                if (isIgnoredTgVideoNode(node)) continue;
                 if (node.classList && (node.classList.contains('grid-item') || node.classList.contains('Media') || node.classList.contains('shared-media-item'))) {
-                    if (!node.querySelector('.video-time, .video-play, .video-duration, .icon-play, .tgico-play, .message-media-duration, video')) continue;
+                    if (!node.querySelector('.video-time, .video-play, .video-duration, .icon-play, .tgico-play, .message-media-duration, .media-video, .VideoPlayer, video')) continue;
                 }
                 if (node.classList && (node.classList.contains('document-container') || node.classList.contains('Document'))) {
                     var docText = cleanText(node.innerText || node.textContent).toLowerCase();
-                    if (!/\.(mp4|mkv|webm|mov|m4v|avi)\b/.test(docText)) continue;
+                    if (!/\.(mp4|mkv|webm|mov|m4v|avi|flv|3gp|ts)\b/.test(docText)) continue;
+                    if (isNonVideoDocumentText(docText)) continue;
                 }
 
                 var msg = node.closest('[data-mid], [data-message-id], .tgme_widget_message');
@@ -765,7 +978,7 @@ object TelegramWebVideoEngine {
                 if (!msgMid && msg.getAttribute('data-post')) {
                     msgMid = 'post:' + msg.getAttribute('data-post');
                 }
-                var slotKey = msgMid ? (msgMid + '#' + (bMeta.subIdx || 0)) : '';
+                var slotKey = msgMid ? ((bMeta.peerId || curPeerScope) + ':' + msgMid + '#' + (bMeta.subIdx || 0)) : '';
                 if (slotKey && seenMids[slotKey]) continue;
 
                 var dataVid = node.getAttribute ? (node.getAttribute('data-video') || '') : '';
@@ -780,6 +993,7 @@ object TelegramWebVideoEngine {
                     pushVideo({
                         kind: 'http',
                         url: dataVid,
+                        docId: '',
                         mid: msgMid,
                         peerId: bMeta.peerId,
                         subIdx: bMeta.subIdx,
@@ -799,7 +1013,7 @@ object TelegramWebVideoEngine {
 
                 if (!msgMid) continue;
                 bubbleIndex++;
-                if (bubbleIndex > 28) break;
+                if (bubbleIndex > 32) break;
 
                 var rect = msg.getBoundingClientRect ? msg.getBoundingClientRect() : null;
                 var inView = rect ? (rect.bottom >= -400 && rect.top <= (window.innerHeight || 900) + 400) : false;
@@ -807,6 +1021,7 @@ object TelegramWebVideoEngine {
                 pushVideo({
                     kind: 'activate',
                     url: '',
+                    docId: '',
                     mid: msgMid,
                     peerId: bMeta.peerId,
                     subIdx: bMeta.subIdx,
@@ -828,14 +1043,14 @@ object TelegramWebVideoEngine {
             // Sort: active streams & in-view chat bubbles first
             results.sort(function(a, b) {
                 var score = function(x) {
-                    if (x.kind === 'stream' || x.kind === 'http') return 4;
+                    if (x.kind === 'stream' || x.kind === 'http') return x.mid ? 5 : 4;
                     if (x.kind === 'blob' || x.kind === 'mse') return 3;
                     return x.inView ? 2 : 1;
                 };
                 return score(b) - score(a);
             });
 
-            return JSON.stringify({ videos: results.slice(0, 28) });
+            return JSON.stringify({ videos: results.slice(0, 32) });
         })();
     """.trimIndent()
 
@@ -1065,10 +1280,13 @@ object TelegramWebVideoEngine {
         val audioFile: File,
         val writeLock: Any = Any(),
         var videoOut: BufferedOutputStream? = null,
+        var videoRaf: RandomAccessFile? = null,
         var audioOut: BufferedOutputStream? = null,
         val videoBytes: AtomicLong = AtomicLong(0L),
         val audioBytes: AtomicLong = AtomicLong(0L),
         val totalBytes: AtomicLong = AtomicLong(-1L),
+        val maxWrittenEnd: AtomicLong = AtomicLong(0L),
+        val useRandomAccess: AtomicBoolean = AtomicBoolean(false),
         val lastActivityMs: AtomicLong = AtomicLong(System.currentTimeMillis()),
         var currentStatus: String = "Conectando con Telegram Web…",
         var videoMime: String = "video/mp4",
@@ -1087,6 +1305,8 @@ object TelegramWebVideoEngine {
                 runCatching { videoOut?.flush() }
                 runCatching { videoOut?.close() }
                 videoOut = null
+                runCatching { videoRaf?.close() }
+                videoRaf = null
                 runCatching { audioOut?.flush() }
                 runCatching { audioOut?.close() }
                 audioOut = null
@@ -1174,6 +1394,65 @@ object TelegramWebVideoEngine {
                 t.lastSpeedSampleBytes = doneNow
             }
             if (now - t.lastEmitMs >= 140L || (t.totalBytes.get() in 1L..doneNow)) {
+                t.lastEmitMs = now
+                t.onProgress(
+                    TransferProgress(
+                        downloadedBytes = doneNow,
+                        totalBytes = t.totalBytes.get(),
+                        speedBytesPerSec = t.smoothedSpeedBps,
+                        statusText = t.currentStatus
+                    )
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun onChunkAtOffset(transferId: String, offsetBytes: Long, base64Data: String, totalHintBytes: Long) {
+            val t = activeTransfers[transferId] ?: return
+            if (t.finished.get() || t.isCancelled()) return
+            if (offsetBytes < 0L || offsetBytes > 8L * 1024L * 1024L * 1024L) return
+            t.lastActivityMs.set(System.currentTimeMillis())
+            if (totalHintBytes > 0L) {
+                t.totalBytes.set(totalHintBytes)
+            }
+            val decoded = runCatching { Base64.decode(base64Data, Base64.NO_WRAP) }.getOrNull() ?: return
+            if (decoded.isEmpty()) return
+
+            var doneNow = 0L
+            synchronized(t.writeLock) {
+                if (t.finished.get() || t.isCancelled()) return
+                if (t.videoRaf == null) {
+                    t.videoFile.parentFile?.mkdirs()
+                    t.useRandomAccess.set(true)
+                    val raf = RandomAccessFile(t.videoFile, "rw")
+                    if (totalHintBytes > 0L && totalHintBytes <= 4L * 1024L * 1024L * 1024L && raf.length() < totalHintBytes) {
+                        runCatching { raf.setLength(totalHintBytes) }
+                    }
+                    t.videoRaf = raf
+                }
+                val raf = t.videoRaf ?: return
+                raf.seek(offsetBytes)
+                raf.write(decoded)
+                val endPos = offsetBytes + decoded.size.toLong()
+                var prevMax = t.maxWrittenEnd.get()
+                while (endPos > prevMax && !t.maxWrittenEnd.compareAndSet(prevMax, endPos)) {
+                    prevMax = t.maxWrittenEnd.get()
+                }
+                val totalCap = t.totalBytes.get()
+                val nextBytes = t.videoBytes.addAndGet(decoded.size.toLong())
+                doneNow = if (totalCap > 0L) nextBytes.coerceAtMost(totalCap) else nextBytes
+            }
+
+            val now = System.currentTimeMillis()
+            val dt = now - t.lastSpeedSampleMs
+            if (dt >= 300L) {
+                val deltaBytes = (doneNow - t.lastSpeedSampleBytes).coerceAtLeast(0L)
+                val instSpeed = (deltaBytes * 1000L) / dt.coerceAtLeast(1L)
+                t.smoothedSpeedBps = if (t.smoothedSpeedBps <= 0L) instSpeed else (t.smoothedSpeedBps * 5 + instSpeed * 5) / 10
+                t.lastSpeedSampleMs = now
+                t.lastSpeedSampleBytes = doneNow
+            }
+            if (now - t.lastEmitMs >= 120L || (t.totalBytes.get() in 1L..doneNow)) {
                 t.lastEmitMs = now
                 t.onProgress(
                     TransferProgress(
@@ -1296,7 +1575,8 @@ object TelegramWebVideoEngine {
                 peerId = peerParam,
                 scrollTop = scrollTopParam,
                 distFromBottom = distFromBottomParam,
-                shared = sharedParam == 1
+                shared = sharedParam == 1,
+                expectedSize = expectedSize
             )
             withContext(Dispatchers.Main) {
                 wv.evaluateJavascript(TELEGRAM_EARLY_HOOK_JS) {
@@ -1311,6 +1591,17 @@ object TelegramWebVideoEngine {
             if (isCancelled()) throw CancellationException("Descarga cancelada")
             if (!stageVideoFile.exists() || stageVideoFile.length() <= 0L) {
                 throw IOException("Telegram Web no devolvió datos de vídeo reproducibles. Toca el vídeo para iniciarlo e inténtalo de nuevo.")
+            }
+            if (transfer.useRandomAccess.get()) {
+                val maxEnd = transfer.maxWrittenEnd.get()
+                if (maxEnd <= 0L) {
+                    throw IOException("Telegram Web no devolvió bytes válidos del vídeo.")
+                }
+                if (stageVideoFile.length() > maxEnd) {
+                    runCatching {
+                        RandomAccessFile(stageVideoFile, "rw").use { it.setLength(maxEnd) }
+                    }
+                }
             }
 
             val finalFile: File
@@ -1397,7 +1688,8 @@ object TelegramWebVideoEngine {
         peerId: String = "",
         scrollTop: Int = -1,
         distFromBottom: Int = -1,
-        shared: Boolean = false
+        shared: Boolean = false,
+        expectedSize: Long = -1L
     ): String {
         val cfgJson = JSONObject().apply {
             put("transferId", transferId)
@@ -1411,6 +1703,7 @@ object TelegramWebVideoEngine {
             put("scrollTop", scrollTop)
             put("distFromBottom", distFromBottom)
             put("shared", shared)
+            put("expectedSize", expectedSize)
             put("chunkBytes", STREAM_CHUNK_BYTES)
         }.toString()
 
@@ -1435,7 +1728,7 @@ object TelegramWebVideoEngine {
                 }
 
                 var B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-                function uint8ToBase64(u8) {
+                function uint8ToBase64Sync(u8) {
                     var len = u8.length;
                     var out = '';
                     var i = 0;
@@ -1457,13 +1750,52 @@ object TelegramWebVideoEngine {
                     return out;
                 }
 
-                function sendUint8InPieces(kind, u8, totalHint) {
-                    var piece = cfg.chunkBytes || 524288;
+                function uint8ToBase64Fast(u8) {
+                    if (typeof FileReader !== 'function' || typeof Blob !== 'function' || u8.byteLength < 16384) {
+                        return Promise.resolve(uint8ToBase64Sync(u8));
+                    }
+                    return new Promise(function(resolve) {
+                        try {
+                            var fr = new FileReader();
+                            fr.onloadend = function() {
+                                var res = fr.result || '';
+                                var comma = res.indexOf(',');
+                                resolve(comma >= 0 ? res.slice(comma + 1) : uint8ToBase64Sync(u8));
+                            };
+                            fr.onerror = function() { resolve(uint8ToBase64Sync(u8)); };
+                            fr.readAsDataURL(new Blob([u8]));
+                        } catch (_) {
+                            resolve(uint8ToBase64Sync(u8));
+                        }
+                    });
+                }
+
+                async function sendUint8InPieces(kind, u8, totalHint) {
+                    var piece = cfg.chunkBytes || 1048576;
                     for (var off = 0; off < u8.byteLength; off += piece) {
                         if (isAborted()) return false;
                         var end = Math.min(u8.byteLength, off + piece);
                         var sub = u8.subarray(off, end);
-                        bridge.onChunk(cfg.transferId, kind, uint8ToBase64(sub), totalHint || -1);
+                        var b64 = await uint8ToBase64Fast(sub);
+                        if (isAborted()) return false;
+                        bridge.onChunk(cfg.transferId, kind, b64, totalHint || -1);
+                    }
+                    return true;
+                }
+
+                async function sendUint8AtOffset(offsetBase, u8, totalHint) {
+                    var piece = cfg.chunkBytes || 1048576;
+                    for (var off = 0; off < u8.byteLength; off += piece) {
+                        if (isAborted()) return false;
+                        var end = Math.min(u8.byteLength, off + piece);
+                        var sub = u8.subarray(off, end);
+                        var b64 = await uint8ToBase64Fast(sub);
+                        if (isAborted()) return false;
+                        if (bridge.onChunkAtOffset) {
+                            bridge.onChunkAtOffset(cfg.transferId, offsetBase + off, b64, totalHint || -1);
+                        } else {
+                            bridge.onChunk(cfg.transferId, 'video', b64, totalHint || -1);
+                        }
                     }
                     return true;
                 }
@@ -1555,9 +1887,10 @@ object TelegramWebVideoEngine {
                     var sig = controller ? controller.signal : undefined;
 
                     var knownTotal = parseStreamTotalFromUrl(url);
+                    if (knownTotal <= 0 && cfg.expectedSize > 0) knownTotal = Number(cfg.expectedSize) || -1;
                     if (knownTotal > 0) bridge.onMeta(cfg.transferId, knownTotal, 'video/mp4', '');
 
-                    var RANGE_STEP = 524288; // 512 KB MTProto-aligned block
+                    var RANGE_STEP = 524288; // 512 KB MTProto-aligned first probe for fast TTFF
                     var firstResp = null;
                     try {
                         firstResp = await fetch(url, {
@@ -1585,6 +1918,7 @@ object TelegramWebVideoEngine {
                     }
 
                     if (firstResp.status === 206) {
+                        var canUseOffset = !!bridge.onChunkAtOffset;
                         var cr = firstResp.headers.get('Content-Range') || '';
                         var crTotal = parseContentRangeTotal(cr);
                         if (crTotal > 0) knownTotal = crTotal;
@@ -1593,14 +1927,20 @@ object TelegramWebVideoEngine {
 
                         var firstBuf = new Uint8Array(await firstResp.arrayBuffer());
                         if (firstBuf.byteLength === 0) throw new Error('Primer bloque de vídeo vacío.');
-                        if (!sendUint8InPieces('video', firstBuf, knownTotal)) return;
+                        if (canUseOffset) {
+                            if (!(await sendUint8AtOffset(0, firstBuf, knownTotal))) return;
+                        } else {
+                            if (!(await sendUint8InPieces('video', firstBuf, knownTotal))) return;
+                        }
 
                         var rangeEnd = parseContentRangeEnd(cr);
                         var firstEndOffset = (rangeEnd >= 0) ? (rangeEnd + 1) : firstBuf.byteLength;
 
                         if (knownTotal > firstEndOffset) {
                             var totalRemaining = knownTotal - firstEndOffset;
-                            var blockSize = 524288;
+                            var isTgSw = (url.indexOf('/stream/') !== -1 || url.indexOf('/progressive/') !== -1);
+                            // Use 512 KB for smaller files or when SW caps responses; 1 MB MTProto-aligned for big files (> 6 MB)
+                            var blockSize = (totalRemaining > 6 * 1024 * 1024) ? 1048576 : 524288;
                             var ranges = [];
                             for (var off = firstEndOffset; off < knownTotal; off += blockSize) {
                                 ranges.push({
@@ -1608,28 +1948,64 @@ object TelegramWebVideoEngine {
                                     end: Math.min(knownTotal - 1, off + blockSize - 1)
                                 });
                             }
-                            var isTgSw = (url.indexOf('/stream/') !== -1 || url.indexOf('/progressive/') !== -1);
-                            var concurrency = isTgSw ? (totalRemaining > 4 * 1024 * 1024 ? 3 : 2) : 4;
+                            var concurrency = isTgSw
+                                ? (totalRemaining > 2 * 1024 * 1024 ? 6 : 4)
+                                : 8;
                             var nextToFetch = 0;
+                            var fatalErr = null;
                             var nextToFlush = 0;
                             var completedSlots = Object.create(null);
-                            var fatalErr = null;
 
-                            var flushOrdered = function() {
+                            var flushOrdered = async function() {
                                 while (completedSlots[nextToFlush]) {
                                     var entry = completedSlots[nextToFlush];
                                     delete completedSlots[nextToFlush];
                                     nextToFlush++;
-                                    if (entry.eof) {
-                                        return true;
-                                    }
+                                    if (entry.eof) return true;
                                     if (entry.bytes && entry.bytes.byteLength > 0) {
-                                        if (!sendUint8InPieces('video', entry.bytes, knownTotal)) {
+                                        if (!(await sendUint8InPieces('video', entry.bytes, knownTotal))) {
                                             return false;
                                         }
                                     }
                                 }
                                 return true;
+                            };
+
+                            var fetchFullSlot = async function(rg) {
+                                var cursor = rg.start;
+                                var pieces = [];
+                                var emptyTries = 0;
+                                while (cursor <= rg.end && !isAborted()) {
+                                    var res = await fetchRangeWithRetry(url, cursor, rg.end, sig);
+                                    if (!res || isAborted()) return null;
+                                    if (res.eof || res.bytes.byteLength === 0) {
+                                        emptyTries++;
+                                        if (emptyTries >= 2) break;
+                                        continue;
+                                    }
+                                    emptyTries = 0;
+                                    if (canUseOffset) {
+                                        if (!(await sendUint8AtOffset(cursor, res.bytes, knownTotal))) return null;
+                                    } else {
+                                        pieces.push(res.bytes);
+                                    }
+                                    var subEnd = parseContentRangeEnd(res.cr);
+                                    var nextCursor = (subEnd >= cursor) ? (subEnd + 1) : (cursor + res.bytes.byteLength);
+                                    if (nextCursor <= cursor) break;
+                                    cursor = nextCursor;
+                                    if (res.status === 200) break;
+                                }
+                                if (canUseOffset) return { eof: false, bytes: null };
+                                if (pieces.length === 1) return { eof: false, bytes: pieces[0] };
+                                var totalLen = 0;
+                                for (var pi = 0; pi < pieces.length; pi++) totalLen += pieces[pi].byteLength;
+                                var joined = new Uint8Array(totalLen);
+                                var jp = 0;
+                                for (var pj = 0; pj < pieces.length; pj++) {
+                                    joined.set(pieces[pj], jp);
+                                    jp += pieces[pj].byteLength;
+                                }
+                                return { eof: false, bytes: joined };
                             };
 
                             var worker = async function() {
@@ -1638,10 +2014,12 @@ object TelegramWebVideoEngine {
                                     if (slot >= ranges.length) break;
                                     var rg = ranges[slot];
                                     try {
-                                        var res = await fetchRangeWithRetry(url, rg.start, rg.end, sig);
-                                        if (!res || isAborted()) break;
-                                        completedSlots[slot] = res;
-                                        flushOrdered();
+                                        var slotRes = await fetchFullSlot(rg);
+                                        if (!slotRes || isAborted()) break;
+                                        if (!canUseOffset) {
+                                            completedSlots[slot] = slotRes;
+                                            await flushOrdered();
+                                        }
                                     } catch (we) {
                                         fatalErr = we;
                                         break;
@@ -1655,7 +2033,7 @@ object TelegramWebVideoEngine {
                             await Promise.all(workers);
                             if (isAborted()) return;
                             if (fatalErr) throw fatalErr;
-                            flushOrdered();
+                            if (!canUseOffset) await flushOrdered();
                         } else if (knownTotal <= 0) {
                             var seqOffset = firstEndOffset;
                             var emptyRetries = 0;
@@ -1671,7 +2049,11 @@ object TelegramWebVideoEngine {
                                 emptyRetries = 0;
                                 var subTotal = parseContentRangeTotal(seqRes.cr);
                                 if (subTotal > 0) knownTotal = subTotal;
-                                if (!sendUint8InPieces('video', seqRes.bytes, knownTotal)) return;
+                                if (canUseOffset) {
+                                    if (!(await sendUint8AtOffset(seqOffset, seqRes.bytes, knownTotal))) return;
+                                } else {
+                                    if (!(await sendUint8InPieces('video', seqRes.bytes, knownTotal))) return;
+                                }
                                 var subEnd = parseContentRangeEnd(seqRes.cr);
                                 seqOffset = (subEnd >= seqOffset) ? (subEnd + 1) : (seqOffset + seqRes.bytes.byteLength);
                                 if (seqRes.status === 200) break;
@@ -1692,7 +2074,7 @@ object TelegramWebVideoEngine {
                         var reader = firstResp.body.getReader();
                         var acc = [];
                         var accLen = 0;
-                        var TARGET = cfg.chunkBytes || 524288;
+                        var TARGET = cfg.chunkBytes || 1048576;
                         while (true) {
                             if (isAborted()) {
                                 try { await reader.cancel(); } catch (_) {}
@@ -1712,7 +2094,7 @@ object TelegramWebVideoEngine {
                                     }
                                     acc = [];
                                     accLen = 0;
-                                    if (!sendUint8InPieces('video', merged, knownTotal)) return;
+                                    if (!(await sendUint8InPieces('video', merged, knownTotal))) return;
                                 }
                             }
                         }
@@ -1723,12 +2105,12 @@ object TelegramWebVideoEngine {
                                 tail.set(acc[j], tPos);
                                 tPos += acc[j].byteLength;
                             }
-                            sendUint8InPieces('video', tail, knownTotal);
+                            await sendUint8InPieces('video', tail, knownTotal);
                         }
                         bridge.onComplete(cfg.transferId);
                     } else {
                         var fullBuf = new Uint8Array(await firstResp.arrayBuffer());
-                        if (!sendUint8InPieces('video', fullBuf, fullBuf.byteLength)) return;
+                        if (!(await sendUint8InPieces('video', fullBuf, fullBuf.byteLength))) return;
                         bridge.onComplete(cfg.transferId);
                     }
                 }
@@ -1748,7 +2130,7 @@ object TelegramWebVideoEngine {
                     for (var off = 0; off < blob.size; off += step) {
                         if (isAborted()) return;
                         var sliceBuf = new Uint8Array(await blob.slice(off, Math.min(blob.size, off + step)).arrayBuffer());
-                        if (!sendUint8InPieces('video', sliceBuf, blob.size)) return;
+                        if (!(await sendUint8InPieces('video', sliceBuf, blob.size))) return;
                     }
                     bridge.onComplete(cfg.transferId);
                 }
@@ -1764,22 +2146,22 @@ object TelegramWebVideoEngine {
 
                         var sentV = 0;
                         var sentA = 0;
-                        var flushNew = function() {
+                        var flushNew = async function() {
                             var expected = Math.max(rec.bytes || 0, rec.vBytes + rec.aBytes);
                             while (sentV < rec.vChunks.length) {
                                 if (isAborted()) return false;
                                 var c = rec.vChunks[sentV++];
-                                if (!sendUint8InPieces('video', c, expected)) return false;
+                                if (!(await sendUint8InPieces('video', c, expected))) return false;
                             }
                             while (sentA < rec.aChunks.length) {
                                 if (isAborted()) return false;
                                 var ca = rec.aChunks[sentA++];
-                                if (!sendUint8InPieces('audio', ca, expected)) return false;
+                                if (!(await sendUint8InPieces('audio', ca, expected))) return false;
                             }
                             return true;
                         };
 
-                        if (!flushNew()) return;
+                        if (!(await flushNew())) return;
 
                         var vEl = activeVideoEl;
                         if (!vEl) {
@@ -1796,8 +2178,8 @@ object TelegramWebVideoEngine {
                         var lastSeekAt = 0;
                         while (!rec.ended && (Date.now() - startAt) < 90000) {
                             if (isAborted()) return;
-                            await new Promise(function(r) { setTimeout(r, 250); });
-                            if (!flushNew()) return;
+                            await new Promise(function(r) { setTimeout(r, 180); });
+                            if (!(await flushNew())) return;
 
                             var idle = Date.now() - (rec.lastAppendAt || 0);
                             var dur = (vEl && isFinite(vEl.duration) && vEl.duration > 0) ? vEl.duration : 0;
@@ -1805,8 +2187,8 @@ object TelegramWebVideoEngine {
                             if (vEl && vEl.buffered && vEl.buffered.length > 0) {
                                 bufEnd = vEl.buffered.end(vEl.buffered.length - 1);
                             }
-                            if (dur > 0 && bufEnd >= (dur - 0.6) && idle > 950) break;
-                            if (vEl && dur > 0 && bufEnd < (dur - 0.6) && idle > 650 && (Date.now() - lastSeekAt) > 900) {
+                            if (dur > 0 && bufEnd >= (dur - 0.6) && idle > 700) break;
+                            if (vEl && dur > 0 && bufEnd < (dur - 0.6) && idle > 550 && (Date.now() - lastSeekAt) > 750) {
                                 try {
                                     vEl.muted = true;
                                     vEl.currentTime = Math.min(dur - 0.25, bufEnd + 0.5);
@@ -1814,10 +2196,10 @@ object TelegramWebVideoEngine {
                                     lastSeekAt = Date.now();
                                 } catch (_) {}
                             }
-                            if (sentV > 0 && idle > 4500) break;
+                            if (sentV > 0 && idle > 2600) break;
                         }
 
-                        flushNew();
+                        await flushNew();
                         if (sentV === 0 && rec.vBytes === 0) {
                             throw new Error('Telegram Web todavía no ha cargado segmentos del vídeo. Reproduce unos segundos y reintenta.');
                         }
@@ -1940,28 +2322,28 @@ object TelegramWebVideoEngine {
                         var approxTop = Math.max(0, (sc.scrollHeight - sc.clientHeight) - cfg.distFromBottom);
                         if (Math.abs((sc.scrollTop || 0) - approxTop) > sc.clientHeight) {
                             sc.scrollTop = approxTop;
-                            await new Promise(function(r) { setTimeout(r, 240); });
+                            await new Promise(function(r) { setTimeout(r, 140); });
                             var hit1 = findMessageNode(mid);
                             if (hit1) return hit1;
                         }
                     } else if (cfg.scrollTop >= 0) {
                         if (Math.abs((sc.scrollTop || 0) - cfg.scrollTop) > sc.clientHeight) {
                             sc.scrollTop = Math.min(Math.max(0, sc.scrollHeight - sc.clientHeight), cfg.scrollTop);
-                            await new Promise(function(r) { setTimeout(r, 240); });
+                            await new Promise(function(r) { setTimeout(r, 140); });
                             var hit2 = findMessageNode(mid);
                             if (hit2) return hit2;
                         }
                     }
 
                     var lastTop = -1;
-                    for (var step = 0; step < 36; step++) {
+                    for (var step = 0; step < 28; step++) {
                         if (isAborted()) return null;
                         if (bridge.onHeartbeat) bridge.onHeartbeat(cfg.transferId);
                         var node = findMessageNode(mid);
                         if (node) return node;
 
                         var bounds = measureMountedMidBounds(sc);
-                        var delta = Math.max(260, Math.round((sc.clientHeight || 600) * 0.72));
+                        var delta = Math.max(260, Math.round((sc.clientHeight || 600) * 0.78));
                         var dir = 0;
                         if (bounds && isFinite(targetNum)) {
                             if (targetNum < bounds.min) {
@@ -1978,14 +2360,14 @@ object TelegramWebVideoEngine {
                         var curTop = sc.scrollTop || 0;
                         var nextTop = Math.max(0, Math.min(maxScroll, curTop + dir * delta));
                         if (Math.abs(nextTop - curTop) < 4 || nextTop === lastTop) {
-                            await new Promise(function(r) { setTimeout(r, 260); });
+                            await new Promise(function(r) { setTimeout(r, 180); });
                             if ((sc.scrollHeight - sc.clientHeight) <= maxScroll && Math.abs((sc.scrollTop || 0) - curTop) < 4) {
                                 break;
                             }
                         }
                         lastTop = curTop;
                         sc.scrollTop = nextTop;
-                        await new Promise(function(r) { setTimeout(r, 180); });
+                        await new Promise(function(r) { setTimeout(r, 110); });
                     }
                     return findMessageNode(mid);
                 }
@@ -1996,8 +2378,8 @@ object TelegramWebVideoEngine {
                     var rootEl = (list && list.length > 0) ? (list[Math.min(subIdx || 0, list.length - 1)] || msgEl) : msgEl;
                     return {
                         root: rootEl,
-                        primary: rootEl.querySelector('.btn-icon.video-play, .video-play, .media-video, .VideoPlayer, .media-round, .media-gif, .media-inner, .tgme_widget_message_video_player, .attachment, .document-container, .Document, .grid-item-media, img') || rootEl,
-                        secondary: rootEl.querySelector('.media-photo, .grid-item-media, .media-container, img') || rootEl
+                        primary: rootEl.querySelector('.btn-icon.video-play, .video-play, .media-video, .video-player, .VideoPlayer, .media-round, .media-gif, .media-inner, .tgme_widget_message_video_player, .attachment, .document-container, .Document, .grid-item-media, img.media-photo, img') || rootEl,
+                        secondary: rootEl.querySelector('.media-photo, .grid-item-media, .media-container, img.media-photo, img') || rootEl
                     };
                 }
 
@@ -2018,6 +2400,15 @@ object TelegramWebVideoEngine {
                     }
                 }
 
+                function getActiveViewerVideoSrc() {
+                    var viewer = document.querySelector('.media-viewer-whole, #MediaViewer, .MediaViewer');
+                    if (!viewer) return '';
+                    var activeSlide = viewer.querySelector('.MediaViewerSlide--active, .media-viewer-mover.active') || viewer;
+                    var v = activeSlide.querySelector('video');
+                    if (!v) return '';
+                    return v.currentSrc || v.src || '';
+                }
+
                 async function activateAndResolve(mid) {
                     bridge.onStatus(cfg.transferId, 'Activando vídeo en Telegram Web…');
                     var msgEl = await scrollUntilMessageMounted(mid);
@@ -2031,6 +2422,7 @@ object TelegramWebVideoEngine {
                     var prevBlobKeys = Object.keys(hooks.blobMap || {});
                     var prevMseKeys = Object.keys(hooks.msByUrl || {});
                     var hadViewerBefore = !!document.querySelector('.media-viewer-whole, #MediaViewer, .MediaViewer');
+                    var prevViewerSrc = hadViewerBefore ? getActiveViewerVideoSrc() : '';
                     var openedViewerByUs = false;
 
                     // Temporarily mute any videos created during activation
@@ -2046,11 +2438,11 @@ object TelegramWebVideoEngine {
                                 }
                             }
                         } catch (_) {}
-                    }, 60);
+                    }, 50);
 
                     try {
                         try { msgEl.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
-                        await new Promise(function(r) { setTimeout(r, 110); });
+                        await new Promise(function(r) { setTimeout(r, 50); });
 
                         var targets = resolveSubMediaTarget(msgEl, cfg.subIdx || 0);
                         fullClick(targets.primary);
@@ -2059,17 +2451,17 @@ object TelegramWebVideoEngine {
                         var detectedUrl = '';
                         var detectedVideoEl = null;
 
-                        for (var step = 0; step < 65; step++) {
+                        for (var step = 0; step < 120; step++) {
                             if (isAborted()) return;
-                            await new Promise(function(r) { setTimeout(r, 150); });
-                            if (step % 4 === 0 && bridge.onHeartbeat) bridge.onHeartbeat(cfg.transferId);
+                            await new Promise(function(r) { setTimeout(r, 75); });
+                            if (step % 8 === 0 && bridge.onHeartbeat) bridge.onHeartbeat(cfg.transferId);
                             if (hooks.syncPerfStreams) hooks.syncPerfStreams();
 
                             var viewerNow = document.querySelector('.media-viewer-whole, #MediaViewer, .MediaViewer');
                             if (viewerNow && !hadViewerBefore) openedViewerByUs = true;
 
                             // Retry secondary click once if viewer didn't open yet and no stream arrived
-                            if (step === 4 && !viewerNow && hooks.streams && hooks.streams.length === prevStreams.length) {
+                            if (step === 7 && !viewerNow && hooks.streams && hooks.streams.length === prevStreams.length) {
                                 if (targets.secondary && targets.secondary !== targets.primary) {
                                     fullClick(targets.secondary);
                                 } else {
@@ -2077,37 +2469,29 @@ object TelegramWebVideoEngine {
                                 }
                             }
 
-                            // 1) Check newly arrived stream URLs (/stream/ or /progressive/)
-                            if (Array.isArray(hooks.streams)) {
-                                for (var si = hooks.streams.length - 1; si >= 0; si--) {
-                                    var su = hooks.streams[si];
-                                    if (prevStreams.indexOf(su) === -1) {
-                                        detectedKind = 'stream';
-                                        detectedUrl = su;
-                                        break;
-                                    }
-                                }
-                            }
-                            if (detectedUrl) break;
-
-                            // 2) Check <video> inside MediaViewer or target message
+                            // 1) Prioritize <video> explicitly inside ACTIVE MediaViewer slide or target message (zero false positives!)
                             var vidCandidates = [];
                             if (viewerNow) {
-                                var vv = viewerNow.querySelectorAll('video');
-                                for (var vi = 0; vi < vv.length; vi++) vidCandidates.push(vv[vi]);
+                                var activeSlide = viewerNow.querySelector('.MediaViewerSlide--active, .media-viewer-mover.active') || viewerNow;
+                                var vv = activeSlide.querySelectorAll('video');
+                                for (var vi = 0; vi < vv.length; vi++) vidCandidates.push({ el: vv[vi], fromViewer: true });
                             }
-                            var mv = msgEl.querySelectorAll('video');
-                            for (var mvi = 0; mvi < mv.length; mvi++) vidCandidates.push(mv[mvi]);
+                            var mv = targets.root.querySelectorAll('video');
+                            for (var mvi = 0; mvi < mv.length; mvi++) vidCandidates.push({ el: mv[mvi], fromViewer: false });
 
                             for (var ci = 0; ci < vidCandidates.length; ci++) {
-                                var vc = vidCandidates[ci];
+                                var vc = vidCandidates[ci].el;
+                                var fromViewer = vidCandidates[ci].fromViewer;
                                 var vSrc = vc.currentSrc || vc.src || '';
                                 if (!vSrc) {
                                     var sn = vc.querySelector('source[src]');
                                     if (sn) vSrc = sn.getAttribute('src') || '';
                                 }
                                 if (!vSrc) continue;
+                                // Never recapture the exact stale video from a previously open MediaViewer
+                                if (fromViewer && hadViewerBefore && prevViewerSrc && vSrc === prevViewerSrc && step < 18) continue;
                                 if (vSrc.indexOf('/stream/') !== -1 || vSrc.indexOf('/progressive/') !== -1) {
+                                    if (hooks.isStreamUrlVideo && !hooks.isStreamUrlVideo(vSrc)) continue;
                                     detectedKind = 'stream';
                                     detectedUrl = vSrc;
                                     detectedVideoEl = vc;
@@ -2115,6 +2499,8 @@ object TelegramWebVideoEngine {
                                 }
                                 if (vSrc.indexOf('blob:') === 0) {
                                     if (hooks.blobMap && hooks.blobMap[vSrc]) {
+                                        var bMime = String(hooks.blobMap[vSrc].mime || '').toLowerCase();
+                                        if (bMime.indexOf('audio/') === 0 || bMime.indexOf('image/') === 0) continue;
                                         detectedKind = 'blob';
                                         detectedUrl = vSrc;
                                         detectedVideoEl = vc;
@@ -2136,23 +2522,41 @@ object TelegramWebVideoEngine {
                             }
                             if (detectedUrl) break;
 
-                            // 3) Check new Blob or MSE entries
-                            if (hooks.blobMap) {
-                                var bKeys = Object.keys(hooks.blobMap);
-                                for (var bk = 0; bk < bKeys.length; bk++) {
-                                    if (prevBlobKeys.indexOf(bKeys[bk]) === -1 && hooks.blobMap[bKeys[bk]].size > 65536) {
-                                        detectedKind = 'blob';
-                                        detectedUrl = bKeys[bk];
+                            // 2) Only after brief grace period (~750ms) for DOM <video> to attach, accept newly arrived valid video streams
+                            if (step >= 10 && Array.isArray(hooks.streams)) {
+                                for (var si = hooks.streams.length - 1; si >= 0; si--) {
+                                    var su = hooks.streams[si];
+                                    if (prevStreams.indexOf(su) === -1 && (!hooks.isStreamUrlVideo || hooks.isStreamUrlVideo(su))) {
+                                        detectedKind = 'stream';
+                                        detectedUrl = su;
                                         break;
                                     }
                                 }
                             }
                             if (detectedUrl) break;
 
-                            if (hooks.msByUrl) {
+                            // 3) Check strictly-typed new video Blob or MSE entries (never grab image/audio blobs!)
+                            if (step >= 12 && hooks.blobMap) {
+                                var bKeys = Object.keys(hooks.blobMap);
+                                for (var bk = 0; bk < bKeys.length; bk++) {
+                                    var entryB = hooks.blobMap[bKeys[bk]];
+                                    if (prevBlobKeys.indexOf(bKeys[bk]) === -1 && entryB) {
+                                        var mB = String(entryB.mime || '').toLowerCase();
+                                        if ((mB.indexOf('video/') === 0 && entryB.size > 16384) ||
+                                            (mB === 'application/octet-stream' && entryB.size >= 131072)) {
+                                            detectedKind = 'blob';
+                                            detectedUrl = bKeys[bk];
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if (detectedUrl) break;
+
+                            if (step >= 12 && hooks.msByUrl) {
                                 var mKeys = Object.keys(hooks.msByUrl);
                                 for (var mk = 0; mk < mKeys.length; mk++) {
-                                    if (prevMseKeys.indexOf(mKeys[mk]) === -1 && hooks.msByUrl[mKeys[mk]].bytes > 0) {
+                                    if (prevMseKeys.indexOf(mKeys[mk]) === -1 && hooks.msByUrl[mKeys[mk]].vBytes > 32768) {
                                         detectedKind = 'mse';
                                         detectedUrl = mKeys[mk];
                                         break;
@@ -2196,12 +2600,20 @@ object TelegramWebVideoEngine {
                 (async function run() {
                     try {
                         if (cfg.mode === 'stream') {
-                            await streamHttpOrServiceWorker(cfg.streamUrl);
+                            try {
+                                await streamHttpOrServiceWorker(cfg.streamUrl);
+                            } catch (streamErr) {
+                                if (cfg.mid && !isAborted()) {
+                                    await activateAndResolve(cfg.mid);
+                                } else {
+                                    throw streamErr;
+                                }
+                            }
                         } else if (cfg.mode === 'blob') {
                             try {
                                 await streamBlob(cfg.blobUrl);
                             } catch (blobErr) {
-                                if (cfg.mid) {
+                                if (cfg.mid && !isAborted()) {
                                     await activateAndResolve(cfg.mid);
                                 } else {
                                     throw blobErr;
@@ -2211,7 +2623,7 @@ object TelegramWebVideoEngine {
                             try {
                                 await streamMse(cfg.blobUrl, null);
                             } catch (mseErr) {
-                                if (cfg.mid) {
+                                if (cfg.mid && !isAborted()) {
                                     await activateAndResolve(cfg.mid);
                                 } else {
                                     throw mseErr;

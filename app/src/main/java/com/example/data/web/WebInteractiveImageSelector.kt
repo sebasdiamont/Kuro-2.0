@@ -317,10 +317,32 @@ object WebInteractiveImageSelector {
           function isTelegramIgnoredUiImg(el) {
             if (!el || !isTelegramWebApp()) return false;
             try {
-              if (el.closest && el.closest('.media-viewer-whole, #MediaViewer, .MediaViewer')) return true;
-              if (el.closest && el.closest('.Avatar, .avatar-photo, .peer-avatar, .emoji-dropdown, .emoticons-menu, .stickers-padding, .sticker-container, .Emoji')) return true;
+              if (el.closest && el.closest(
+                '.media-viewer-whole, #MediaViewer, .MediaViewer, ' +
+                '.Avatar, .avatar-photo, .peer-avatar, .avatar-like, ' +
+                '.chatlist, .ChatList, .LeftColumn, .folders-tabs, .sidebar-header, .ChatInfo, .chat-info, ' +
+                '.chat-background, .chat-background-item, .wallpaper, .MiddleColumn__bg, ' +
+                '.emoji-dropdown, .emoticons-menu, .stickers-padding, .sticker-container, .stickers-container, ' +
+                '.Sticker, .sticker, .media-sticker, .AnimatedSticker, [data-sticker-set-id], ' +
+                '.Emoji, .custom-emoji, .Reaction, .reaction, ' +
+                '.reply, .Reply, .embedded-message, .btn-icon, .menu-item, .ContextMenu'
+              )) return true;
               var cls = (el.className || '').toString().toLowerCase();
-              if (cls.indexOf('avatar') !== -1 || cls.indexOf('emoji') !== -1) return true;
+              if (cls.indexOf('avatar') !== -1 || cls.indexOf('emoji') !== -1 ||
+                  cls.indexOf('sticker') !== -1 || cls.indexOf('reaction') !== -1 ||
+                  cls.indexOf('wallpaper') !== -1 || cls.indexOf('rlottie') !== -1) return true;
+              if (el.tagName === 'IMG' || el.tagName === 'CANVAS') {
+                if (cls.indexOf('blurred') !== -1 || cls.indexOf('blur') !== -1) return true;
+                try {
+                  var csTg = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                  if (csTg && csTg.filter && csTg.filter.indexOf('blur(') !== -1) {
+                    var hostBox = el.closest ? el.closest('.media-container, .attachment, .album-item, .grouped-item, .Media, .grid-item') : null;
+                    if (hostBox && hostBox.querySelector('img.media-photo:not(.thumbnail):not(.blurred), img.full-media')) {
+                      return true;
+                    }
+                  }
+                } catch (eCs) {}
+              }
             } catch (e) {}
             return false;
           }
@@ -995,7 +1017,7 @@ object WebInteractiveImageSelector {
             // 3. Large CSS background-image / data-bg readers (and Telegram Shared Media background-image tiles)
             var bgNodes = document.querySelectorAll(
               tgSite
-                ? '[data-bg], [data-background-image], [data-background], [style*="background-image"], [style*="background:"], .grid-item-media, .media-photo'
+                ? '[data-mid] .grid-item-media, [data-mid] .media-photo, [data-message-id] .media-photo, .grid-item[data-mid] [style*="background-image"], .Media[data-message-id] [style*="background-image"], [data-mid] [style*="background-image"], [data-message-id] [style*="background-image"]'
                 : '[data-bg], [data-background-image], [data-background], [style*="background-image"], [style*="background:"]'
             );
             var bgCap = Math.min(bgNodes.length, tgSite ? 220 : 120);
@@ -1052,6 +1074,47 @@ object WebInteractiveImageSelector {
               };
               nextList.push(bcand);
               nextBySid[bsid] = bcand;
+            }
+
+            // On Telegram, deduplicate overlapping blurred/canvas/bg elements sharing the exact same tg:peer:mid#subIdx slot
+            if (tgSite && nextList.length > 1) {
+              var tgBestByKey = {};
+              var dedupList = [];
+              var tgRank = function(c) {
+                var r = 0;
+                if (c.el && c.el.tagName === 'IMG') r += 300;
+                else if (c.isCanvas) r += 150;
+                else r += 50;
+                if (c.el && c.el.className) {
+                  var ec = (c.el.className || '').toString().toLowerCase();
+                  if (ec.indexOf('media-photo') !== -1 || ec.indexOf('full-media') !== -1) r += 80;
+                  if (ec.indexOf('thumbnail') !== -1 || ec.indexOf('thumb') !== -1) r -= 120;
+                }
+                r += Math.min(50, Math.floor(((c.width || 0) * (c.height || 0)) / 50000));
+                return r;
+              };
+              for (var ti = 0; ti < nextList.length; ti++) {
+                var tc = nextList[ti];
+                if (tc.key && tc.key.indexOf('tg:') === 0) {
+                  var prevTc = tgBestByKey[tc.key];
+                  if (!prevTc) {
+                    tgBestByKey[tc.key] = tc;
+                  } else if (tgRank(tc) > tgRank(prevTc)) {
+                    delete nextBySid[prevTc.sid];
+                    tgBestByKey[tc.key] = tc;
+                  } else {
+                    delete nextBySid[tc.sid];
+                  }
+                } else {
+                  dedupList.push(tc);
+                }
+              }
+              for (var tk in tgBestByKey) {
+                if (Object.prototype.hasOwnProperty.call(tgBestByKey, tk)) {
+                  dedupList.push(tgBestByKey[tk]);
+                }
+              }
+              nextList = dedupList;
             }
 
             // Reading order: top-to-bottom, left-to-right
@@ -1400,7 +1463,7 @@ object WebInteractiveImageSelector {
             else if (meta.indexOf('image/webp') !== -1) mime = 'image/webp';
             var tid = 'sel_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
             BLOB_BRIDGE.extractStart(tid, mime);
-            var chunkSize = 180000;
+            var chunkSize = 524288;
             for (var pos = 0; pos < b64.length; pos += chunkSize) {
               BLOB_BRIDGE.extractChunk(tid, b64.slice(pos, pos + chunkSize));
             }
