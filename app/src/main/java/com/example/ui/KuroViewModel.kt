@@ -172,9 +172,12 @@ import com.example.ui.modals.VideoDownloaderUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -188,6 +191,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -8728,14 +8732,17 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         items: List<DetectedWebVideoItem>,
         destination: ExternalDownloadDestination,
         onProgress: (index: Int, total: Int, title: String, status: String, doneBytes: Long, totalBytes: Long, speedBps: Long) -> Unit,
+        onItemCompleted: (itemId: String, success: Boolean, errorMsg: String?) -> Unit,
         onFinished: (savedCount: Int, errorMsg: String?) -> Unit
     ) {
         if (items.isEmpty()) {
             onFinished(0, "No hay vídeos seleccionados.")
             return
         }
-        batchVideoDownloadCancelled = false
-        batchVideoDownloadJob?.cancel()
+        val previousJob = batchVideoDownloadJob
+        if (previousJob?.isActive == true) {
+            batchVideoDownloadCancelled = true
+        }
         val app = getApplication<Application>()
         val totalCount = items.size
 
@@ -8745,16 +8752,22 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             if (batchVideoDownloadJob?.isActive == true) cancelBatchWebVideoDownload()
         }
 
-        batchVideoDownloadJob = viewModelScope.launch {
+        lateinit var newJob: Job
+        newJob = viewModelScope.launch {
+            if (previousJob != null && previousJob !== newJob && previousJob.isActive) {
+                runCatching { previousJob.cancelAndJoin() }
+            }
+            batchVideoDownloadCancelled = false
             val stageDir = File(app.filesDir, "kuro_videos/staging").apply { mkdirs() }
             var savedCount = 0
+            var failedCount = 0
             var lastError: String? = null
             var lastSavedTitle = ""
 
             try {
                 for ((idx, video) in items.withIndex()) {
-                    if (batchVideoDownloadCancelled) break
-                    val option = video.options.firstOrNull() ?: continue
+                    if (batchVideoDownloadCancelled || !currentCoroutineContext().isActive) break
+                    val option = video.options.firstOrNull()
                     val displayIndex = idx + 1
                     val rawTitle = video.title.trim().ifBlank { "Vídeo $displayIndex" }
                     val safeTitle = rawTitle
@@ -8763,6 +8776,15 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         .trim()
                         .take(90)
                         .ifBlank { "video_$displayIndex" }
+                    if (option == null) {
+                        failedCount++
+                        val noOptErr = "No hay enlace descargable para \"$safeTitle\"."
+                        lastError = noOptErr
+                        withContext(Dispatchers.Main) {
+                            onItemCompleted(video.id, false, noOptErr)
+                        }
+                        continue
+                    }
                     val ext = option.ext.trim().lowercase(Locale.ROOT)
                         .takeIf { it in setOf("mp4", "mkv", "webm", "mov", "avi", "m4v") } ?: "mp4"
                     val stamp = System.currentTimeMillis()
@@ -8791,8 +8813,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
                     var lastUiEmitMs = 0L
                     var lastNotifMs = System.currentTimeMillis()
-                    val dlAttempt = runCatching {
-                        withContext(Dispatchers.IO) {
+                    val itemAttempt = runCatching {
+                        val dlRes = withContext(Dispatchers.IO) {
                             when {
                                 TelegramWebVideoEngine.isTelegramSchemeUrl(option.downloadUrl) -> {
                                     TelegramWebVideoEngine.downloadFromLiveWebView(
@@ -8926,9 +8948,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                         }
-                    }
 
-                    dlAttempt.onSuccess { dlRes ->
+                        if (batchVideoDownloadCancelled || !currentCoroutineContext().isActive) {
+                            throw CancellationException("Descarga cancelada")
+                        }
+                        require(dlRes.file.exists() && dlRes.file.length() > 0L) {
+                            "El archivo de vídeo descargado quedó vacío."
+                        }
+
                         val resolvedExt = dlRes.filename.substringAfterLast('.', ext).ifBlank { ext }
                         val finalDisplayName = if (safeTitle.contains('.') && safeTitle.substringAfterLast('.').length in 2..5) {
                             safeTitle
@@ -8967,46 +8994,75 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                 runCatching { dlRes.file.delete() }
                             }
                         }
+                    }
+
+                    itemAttempt.onSuccess {
                         savedCount++
                         lastSavedTitle = safeTitle
+                        HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
+                        currentBatchVideoStageFile = null
+                        withContext(Dispatchers.Main) {
+                            onItemCompleted(video.id, true, null)
+                        }
                     }.onFailure { err ->
                         HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
                         runCatching { stageFile.delete() }
-                        if (err is CancellationException || batchVideoDownloadCancelled) {
+                        currentBatchVideoStageFile = null
+                        if (batchVideoDownloadCancelled || !currentCoroutineContext().isActive) {
                             throw CancellationException("Descarga cancelada")
                         }
-                        lastError = err.message?.takeIf { it.isNotBlank() } ?: "Error al descargar \"$safeTitle\""
+                        failedCount++
+                        val itemErr = err.message?.takeIf { it.isNotBlank() } ?: "Error al descargar \"$safeTitle\""
+                        lastError = itemErr
+                        withContext(Dispatchers.Main) {
+                            onItemCompleted(video.id, false, itemErr)
+                        }
                     }
-                    HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
-                    currentBatchVideoStageFile = null
                 }
             } catch (_: CancellationException) {
                 lastError = "Descarga cancelada."
             } finally {
                 currentBatchVideoStageFile = null
-                VideoDownloadForegroundService.stop(app)
+                if (batchVideoDownloadJob === newJob) {
+                    batchVideoDownloadJob = null
+                    VideoDownloadForegroundService.stop(app)
+                }
             }
 
-            if (savedCount > 0) {
-                refreshStorageStats()
-            }
-            withContext(Dispatchers.Main) {
+            withContext(NonCancellable) {
                 if (savedCount > 0) {
-                    val destLabel = when (destination) {
-                        ExternalDownloadDestination.APP_ONLY -> "en Kuro"
-                        ExternalDownloadDestination.DEVICE_ONLY -> "en Descargas/Kuro"
-                        ExternalDownloadDestination.APP_AND_DEVICE -> "en Kuro y Descargas/Kuro"
-                    }
-                    val summary = if (savedCount == 1) {
-                        "Vídeo guardado $destLabel: \"$lastSavedTitle\""
-                    } else {
-                        "$savedCount vídeos guardados $destLabel"
-                    }
-                    showSnackbar(summary)
+                    refreshStorageStats()
                 }
-                onFinished(savedCount, if (batchVideoDownloadCancelled) "Descarga cancelada." else lastError)
+                withContext(Dispatchers.Main) {
+                    if (savedCount > 0) {
+                        val destLabel = when (destination) {
+                            ExternalDownloadDestination.APP_ONLY -> "en Kuro"
+                            ExternalDownloadDestination.DEVICE_ONLY -> "en Descargas/Kuro"
+                            ExternalDownloadDestination.APP_AND_DEVICE -> "en Kuro y Descargas/Kuro"
+                        }
+                        val summary = if (savedCount == 1) {
+                            "Vídeo guardado $destLabel: \"$lastSavedTitle\""
+                        } else {
+                            "$savedCount vídeos guardados $destLabel"
+                        }
+                        showSnackbar(summary)
+                    }
+                    val finalError = when {
+                        batchVideoDownloadCancelled && savedCount > 0 ->
+                            "Descarga detenida: $savedCount guardados; puedes continuar con los pendientes."
+                        batchVideoDownloadCancelled ->
+                            "Descarga cancelada."
+                        failedCount > 0 && savedCount > 0 ->
+                            "$savedCount guardados y $failedCount fallaron (${lastError ?: "error"}). Pulsa Continuar para reintentar."
+                        failedCount > 0 ->
+                            lastError ?: "No se pudieron descargar los vídeos seleccionados."
+                        else -> null
+                    }
+                    onFinished(savedCount, finalError)
+                }
             }
         }
+        batchVideoDownloadJob = newJob
     }
 
     fun exportVideoToDevice(video: VideoItem) {

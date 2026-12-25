@@ -36,7 +36,12 @@ data class InteractiveVideoSelectionState(
     val downloadStatusText: String = "",
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = -1L,
-    val speedBytesPerSec: Long = 0L
+    val speedBytesPerSec: Long = 0L,
+    val batchTotalCount: Int = 0,
+    val batchSucceededCount: Int = 0,
+    val batchFailedCount: Int = 0,
+    val failedItemKeys: Set<String> = emptySet(),
+    val lastBatchError: String? = null
 ) {
     val selectedCount: Int
         get() = items.size

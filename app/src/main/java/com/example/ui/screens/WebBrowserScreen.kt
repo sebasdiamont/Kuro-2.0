@@ -2247,8 +2247,9 @@ fun WebBrowserScreen(
         items: List<DetectedWebVideoItem>,
         destination: ExternalDownloadDestination,
         onProgress: (index: Int, total: Int, title: String, status: String, doneBytes: Long, totalBytes: Long, speedBps: Long) -> Unit,
+        onItemCompleted: (itemId: String, success: Boolean, errorMsg: String?) -> Unit,
         onFinished: (savedCount: Int, errorMsg: String?) -> Unit
-    ) -> Unit = { _, _, _, cb -> cb(0, null) },
+    ) -> Unit = { _, _, _, _, cb -> cb(0, null) },
     onCancelSelectedWebVideos: () -> Unit = {},
     onImportDownloadedFile: suspend (file: File, displayFilename: String, mimeType: String?) -> Result<String> = { _, _, _ ->
         Result.failure(UnsupportedOperationException("Import unavailable"))
@@ -2772,6 +2773,7 @@ fun WebBrowserScreen(
                 listOf(item),
                 dest,
                 { _, _, _, _, _, _, _ -> },
+                { _, _, _ -> },
                 { savedCount, errorMsg ->
                     if (savedCount == 0 && !errorMsg.isNullOrBlank()) {
                         val isNonTgHttp = !candidate.isTelegram &&
@@ -4434,7 +4436,12 @@ fun WebBrowserScreen(
                     } else {
                         cur.items + item
                     }
-                    val nextState = cur.copy(items = nextItems)
+                    val nextFailedKeys = if (exists) cur.failedItemKeys - item.key else cur.failedItemKeys
+                    val nextState = cur.copy(
+                        items = nextItems,
+                        failedItemKeys = nextFailedKeys,
+                        batchFailedCount = nextFailedKeys.size
+                    )
                     videoSelection = nextState
                     syncVideoSelectionToWebView(nextState, activateIfNeeded = false)
                 }
@@ -4460,7 +4467,14 @@ fun WebBrowserScreen(
         webHolder.onInteractiveDeselectAllVideos = {
             val cur = videoSelectionLatest
             if (cur.isActive && !cur.isDownloading) {
-                val nextState = cur.copy(items = emptyList())
+                val nextState = cur.copy(
+                    items = emptyList(),
+                    batchTotalCount = 0,
+                    batchSucceededCount = 0,
+                    batchFailedCount = 0,
+                    failedItemKeys = emptySet(),
+                    lastBatchError = null
+                )
                 videoSelection = nextState
                 syncVideoSelectionToWebView(nextState, activateIfNeeded = false)
             }
@@ -5578,10 +5592,31 @@ fun WebBrowserScreen(
     }
 
     BackHandler(enabled = videoSelection.isActive) {
-        if (videoSelectionLatest.isDownloading) {
+        val st = videoSelection
+        if (st.isDownloading) {
             onCancelSelectedWebVideos()
+            videoSelection = st.copy(
+                isDownloading = false,
+                downloadStatusText = "",
+                speedBytesPerSec = 0L,
+                lastBatchError = st.lastBatchError ?: if (st.batchSucceededCount > 0) {
+                    s.t(
+                        "Descarga detenida. ${st.batchSucceededCount} guardados; faltan ${st.selectedCount}.",
+                        "Download stopped. ${st.batchSucceededCount} saved; ${st.selectedCount} remaining."
+                    )
+                } else {
+                    s.t("Descarga detenida.", "Download stopped.")
+                }
+            )
+            webView.post {
+                webView.evaluateJavascript(
+                    "window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.setSuspended && window.__kuroVideoSelectMode.setSuspended(false);",
+                    null
+                )
+            }
+        } else {
+            closeVideoSelection(cleanWebView = true)
         }
-        closeVideoSelection(cleanWebView = true)
     }
 
     BackHandler(enabled = currentUrl != null && !interactiveSelection.isActive && !videoSelection.isActive) {
@@ -6919,7 +6954,7 @@ fun WebBrowserScreen(
                     WebVideoSelectionHud(
                         state = videoSelection,
                         onSelectAll = {
-                            if (!videoSelectionLatest.isDownloading) {
+                            if (!videoSelection.isDownloading) {
                                 webView.post {
                                     webView.evaluateJavascript(
                                         "window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.selectAll();",
@@ -6929,24 +6964,42 @@ fun WebBrowserScreen(
                             }
                         },
                         onDeselectAll = {
-                            if (!videoSelectionLatest.isDownloading) {
-                                val nextState = videoSelectionLatest.copy(items = emptyList())
+                            val cur = videoSelection
+                            if (!cur.isDownloading) {
+                                val nextState = cur.copy(
+                                    items = emptyList(),
+                                    batchTotalCount = 0,
+                                    batchSucceededCount = 0,
+                                    batchFailedCount = 0,
+                                    failedItemKeys = emptySet(),
+                                    lastBatchError = null
+                                )
                                 videoSelection = nextState
                                 syncVideoSelectionToWebView(nextState, activateIfNeeded = false)
                             }
                         },
                         onSelectDestination = { dest ->
-                            if (!videoSelectionLatest.isDownloading) {
-                                videoSelection = videoSelectionLatest.copy(destination = dest)
+                            val cur = videoSelection
+                            if (!cur.isDownloading) {
+                                videoSelection = cur.copy(destination = dest)
                             }
                         },
                         onSaveSelected = {
-                            val cur = videoSelectionLatest
+                            val cur = videoSelection
                             if (cur.isActive && !cur.isDownloading && cur.items.isNotEmpty()) {
                                 val detected = WebInteractiveVideoSelector.toDetectedVideoItems(cur.items)
                                 if (detected.isEmpty()) {
                                     showMessageState(s.t("No hay vídeos válidos seleccionados.", "No valid videos selected."))
                                 } else {
+                                    val keyByDetectedId = detected.indices.associate { idx ->
+                                        detected[idx].id to cur.items[idx].key
+                                    }
+                                    val priorSucceeded = cur.batchSucceededCount
+                                    val plannedTotal = if (priorSucceeded > 0) {
+                                        priorSucceeded + detected.size
+                                    } else {
+                                        detected.size
+                                    }
                                     if (detected.any { item -> item.options.any { opt -> TelegramWebVideoEngine.isTelegramSchemeUrl(opt.downloadUrl) } }) {
                                         TelegramWebVideoEngine.registerWebView(activeWebTabId, webView)
                                     }
@@ -6964,16 +7017,19 @@ fun WebBrowserScreen(
                                         downloadStatusText = s.t("Preparando descarga de vídeo…", "Preparing video download…"),
                                         downloadedBytes = 0L,
                                         totalBytes = detected.first().options.firstOrNull()?.fileSizeBytes ?: -1L,
-                                        speedBytesPerSec = 0L
+                                        speedBytesPerSec = 0L,
+                                        batchTotalCount = plannedTotal,
+                                        batchSucceededCount = priorSucceeded,
+                                        batchFailedCount = 0,
+                                        lastBatchError = null
                                     )
                                     onDownloadSelectedWebVideos(
                                         detected,
                                         cur.destination,
                                         { idx, total, title, status, doneBytes, totalBytes, speedBps ->
-                                            val st = videoSelectionLatest
-                                            if (st.isActive) {
+                                            val st = videoSelection
+                                            if (st.isActive && st.isDownloading) {
                                                 videoSelection = st.copy(
-                                                    isDownloading = true,
                                                     downloadCurrentIndex = idx,
                                                     downloadTotalCount = total,
                                                     downloadCurrentTitle = title,
@@ -6984,23 +7040,48 @@ fun WebBrowserScreen(
                                                 )
                                             }
                                         },
-                                        { savedCount, errorMsg ->
-                                            if (savedCount > 0 && errorMsg.isNullOrBlank()) {
+                                        { itemId, success, errMsg ->
+                                            val st = videoSelection
+                                            val itemKey = keyByDetectedId[itemId]
+                                            if (st.isActive && itemKey != null) {
+                                                if (success) {
+                                                    val remainingItems = st.items.filterNot { it.key == itemKey }
+                                                    val nextFailedKeys = st.failedItemKeys - itemKey
+                                                    val nextState = st.copy(
+                                                        items = remainingItems,
+                                                        failedItemKeys = nextFailedKeys,
+                                                        batchSucceededCount = st.batchSucceededCount + 1,
+                                                        batchFailedCount = nextFailedKeys.size
+                                                    )
+                                                    videoSelection = nextState
+                                                    syncVideoSelectionToWebView(nextState, activateIfNeeded = false)
+                                                } else {
+                                                    val nextFailedKeys = st.failedItemKeys + itemKey
+                                                    videoSelection = st.copy(
+                                                        failedItemKeys = nextFailedKeys,
+                                                        batchFailedCount = nextFailedKeys.size,
+                                                        lastBatchError = errMsg ?: st.lastBatchError
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        { _, errorMsg ->
+                                            val st = videoSelection
+                                            if (!st.isActive) return@onDownloadSelectedWebVideos
+                                            if (st.items.isEmpty() && errorMsg.isNullOrBlank()) {
                                                 closeVideoSelection(cleanWebView = true)
                                             } else {
-                                                val st = videoSelectionLatest
-                                                if (st.isActive) {
-                                                    videoSelection = st.copy(
-                                                        isDownloading = false,
-                                                        downloadStatusText = "",
-                                                        speedBytesPerSec = 0L
+                                                videoSelection = st.copy(
+                                                    isDownloading = false,
+                                                    downloadStatusText = "",
+                                                    speedBytesPerSec = 0L,
+                                                    lastBatchError = errorMsg ?: st.lastBatchError
+                                                )
+                                                webView.post {
+                                                    webView.evaluateJavascript(
+                                                        "window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.setSuspended && window.__kuroVideoSelectMode.setSuspended(false);",
+                                                        null
                                                     )
-                                                    webView.post {
-                                                        webView.evaluateJavascript(
-                                                            "window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.setSuspended && window.__kuroVideoSelectMode.setSuspended(false);",
-                                                            null
-                                                        )
-                                                    }
                                                 }
                                                 if (!errorMsg.isNullOrBlank()) {
                                                     showMessageState(errorMsg)
@@ -7013,12 +7094,20 @@ fun WebBrowserScreen(
                         },
                         onCancelDownload = {
                             onCancelSelectedWebVideos()
-                            val st = videoSelectionLatest
+                            val st = videoSelection
                             if (st.isActive) {
                                 videoSelection = st.copy(
                                     isDownloading = false,
                                     downloadStatusText = "",
-                                    speedBytesPerSec = 0L
+                                    speedBytesPerSec = 0L,
+                                    lastBatchError = if (st.batchSucceededCount > 0) {
+                                        s.t(
+                                            "Descarga detenida. ${st.batchSucceededCount} guardados; faltan ${st.selectedCount}.",
+                                            "Download stopped. ${st.batchSucceededCount} saved; ${st.selectedCount} remaining."
+                                        )
+                                    } else {
+                                        s.t("Descarga detenida.", "Download stopped.")
+                                    }
                                 )
                                 webView.post {
                                     webView.evaluateJavascript(
@@ -7029,7 +7118,7 @@ fun WebBrowserScreen(
                             }
                         },
                         onClose = {
-                            if (videoSelectionLatest.isDownloading) {
+                            if (videoSelection.isDownloading) {
                                 onCancelSelectedWebVideos()
                             }
                             closeVideoSelection(cleanWebView = true)

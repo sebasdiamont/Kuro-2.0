@@ -300,6 +300,61 @@ fun BoxScope.WebVideoSelectionHud(
                     )
                 }
             } else {
+                val hasPartialBatch = state.batchSucceededCount > 0 || state.batchFailedCount > 0 || !state.lastBatchError.isNullOrBlank()
+                if (hasPartialBatch) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(kuro.bgElevated)
+                            .border(
+                                0.8.dp,
+                                if (state.batchFailedCount > 0) kuro.danger.copy(alpha = 0.45f) else kuro.accent.copy(alpha = 0.40f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                    ) {
+                        val summaryLine = buildString {
+                            if (state.batchTotalCount > 0) {
+                                append(
+                                    s.t(
+                                        "${state.batchSucceededCount} de ${state.batchTotalCount} descargados · Faltan ${state.selectedCount}",
+                                        "${state.batchSucceededCount} of ${state.batchTotalCount} downloaded · ${state.selectedCount} left"
+                                    )
+                                )
+                            } else {
+                                append(
+                                    s.t(
+                                        "${state.batchSucceededCount} guardados · Faltan ${state.selectedCount}",
+                                        "${state.batchSucceededCount} saved · ${state.selectedCount} left"
+                                    )
+                                )
+                            }
+                            if (state.batchFailedCount > 0) {
+                                append(s.t(" (${state.batchFailedCount} con fallo)", " (${state.batchFailedCount} failed)"))
+                            }
+                        }
+                        Text(
+                            text = summaryLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (state.batchFailedCount > 0) kuro.danger else kuro.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val errText = state.lastBatchError?.trim().orEmpty()
+                        if (errText.isNotBlank()) {
+                            Text(
+                                text = errText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -345,6 +400,7 @@ fun BoxScope.WebVideoSelectionHud(
                     }
 
                     val onAccent = MaterialTheme.colorScheme.onPrimary
+                    val canResume = state.selectedCount > 0 && (state.batchSucceededCount > 0 || state.batchFailedCount > 0)
                     Button(
                         onClick = onSaveSelected,
                         enabled = state.selectedCount > 0,
@@ -360,10 +416,10 @@ fun BoxScope.WebVideoSelectionHud(
                         Icon(Icons.Default.CloudDownload, null, tint = onAccent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = if (state.selectedCount > 0) {
-                                s.t("Guardar (${state.selectedCount})", "Save (${state.selectedCount})")
-                            } else {
-                                s.t("Guardar", "Save")
+                            text = when {
+                                canResume -> s.t("Continuar (${state.selectedCount})", "Continue (${state.selectedCount})")
+                                state.selectedCount > 0 -> s.t("Guardar (${state.selectedCount})", "Save (${state.selectedCount})")
+                                else -> s.t("Guardar", "Save")
                             },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
