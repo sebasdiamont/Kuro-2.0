@@ -465,13 +465,63 @@ object WebInteractiveVideoSelector {
                 }
             }
 
+            function getRectInTopViewport(el) {
+                if (!el || !el.getBoundingClientRect) return null;
+                var r = el.getBoundingClientRect();
+                var left = r.left;
+                var top = r.top;
+                var right = r.right;
+                var bottom = r.bottom;
+                var width = r.width;
+                var height = r.height;
+                try {
+                    var win = el.ownerDocument && el.ownerDocument.defaultView;
+                    var hops = 0;
+                    while (win && win !== window && hops < 5) {
+                        hops++;
+                        var fe = win.frameElement;
+                        if (!fe || !fe.getBoundingClientRect) break;
+                        var fr = fe.getBoundingClientRect();
+                        left += fr.left;
+                        right += fr.left;
+                        top += fr.top;
+                        bottom += fr.top;
+                        win = fe.ownerDocument && fe.ownerDocument.defaultView;
+                    }
+                } catch (_) {}
+                return { left: left, top: top, right: right, bottom: bottom, width: width, height: height };
+            }
+
+            function isElementAlive(el) {
+                if (!el) return false;
+                try {
+                    if (document.contains(el)) return true;
+                    if (el.isConnected) {
+                        var doc = el.ownerDocument;
+                        if (doc === document) return true;
+                        var win = doc && doc.defaultView;
+                        if (win && win.frameElement) return !!win.frameElement.isConnected;
+                    }
+                } catch (_) {}
+                return false;
+            }
+
+            function isDefiniteVideoUrl(u) {
+                if (!u || u.indexOf('http') !== 0) return false;
+                var low = String(u).toLowerCase();
+                if (/\.(mp4|m4v|webm|mov|mkv|flv|3gp|m3u8|mpd)(\?|$|#|&)/.test(low)) return true;
+                if (/\/(videoplayback|get_file|get_video)(\?|$|#|\/|\.)/.test(low)) return true;
+                return false;
+            }
+
             function isVisibleBox(el) {
                 if (!el || !el.getBoundingClientRect) return false;
-                var r = el.getBoundingClientRect();
-                if (r.width < 46 || r.height < 40) return false;
+                var r = getRectInTopViewport(el);
+                if (!r || r.width < 46 || r.height < 40) return false;
                 if (r.bottom < -60 || r.top > (window.innerHeight || 900) + 60) return false;
                 if (r.right < -20 || r.left > (window.innerWidth || 420) + 20) return false;
-                var cs = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                var view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+                var cs = view.getComputedStyle ? view.getComputedStyle(el) : null;
                 if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.05)) return false;
                 return true;
             }
@@ -544,19 +594,27 @@ object WebInteractiveVideoSelector {
                     found.push(c);
                 }
 
-                // 1. All mounted <video> elements (including shadow DOM)
+                // 1. All mounted <video> elements (including open shadow DOM and same-origin iframes)
                 var vids = [];
-                var walkVideos = function(root) {
+                var walkVideos = function(root, depth) {
+                    if (!root || depth > 3) return;
                     try {
                         var list = root.querySelectorAll('video');
                         for (var i = 0; i < list.length; i++) vids.push(list[i]);
                         var all = root.querySelectorAll('*');
-                        for (var j = 0; j < all.length; j++) {
-                            if (all[j].shadowRoot) walkVideos(all[j].shadowRoot);
+                        var lim = Math.min(all.length, 2500);
+                        for (var j = 0; j < lim; j++) {
+                            var node = all[j];
+                            if (node.shadowRoot) walkVideos(node.shadowRoot, depth + 1);
+                            if (node.tagName === 'IFRAME') {
+                                try {
+                                    if (node.contentDocument) walkVideos(node.contentDocument, depth + 1);
+                                } catch (_) {}
+                            }
                         }
                     } catch (_) {}
                 };
-                walkVideos(document);
+                walkVideos(document, 0);
 
                 for (var vi = 0; vi < vids.length; vi++) {
                     var v = vids[vi];
@@ -690,8 +748,8 @@ object WebInteractiveVideoSelector {
 
                         var bMeta = extractMeta(bNode);
                         var dataVid = bNode.getAttribute ? (bNode.getAttribute('data-video') || '') : '';
-                        var bKind = (dataVid && dataVid.indexOf('http') === 0) ? 'http' : 'activate';
-                        var bUrl = (bKind === 'http') ? dataVid : '';
+                        var bKind = (dataVid && isDefiniteVideoUrl(dataVid)) ? 'http' : 'activate';
+                        var bUrl = (bKind === 'http') ? absUrl(dataVid) : '';
                         var bMid = bMeta.mid;
                         if (!bMid && !bUrl) continue;
                         var slotK = bMid ? ((bMeta.peerId || '') + ':' + bMid + '#' + (bMeta.subIdx || 0)) : '';
@@ -764,9 +822,9 @@ object WebInteractiveVideoSelector {
 
                 for (var i = 0; i < candidates.length; i++) {
                     var c = candidates[i];
-                    if (!c.el || !document.contains(c.el) || !c.el.getBoundingClientRect) continue;
-                    var rect = c.el.getBoundingClientRect();
-                    if (rect.width < 46 || rect.height < 40 || rect.bottom < 0 || rect.top > (window.innerHeight || 900)) {
+                    if (!c.el || !isElementAlive(c.el) || !c.el.getBoundingClientRect) continue;
+                    var rect = getRectInTopViewport(c.el);
+                    if (!rect || rect.width < 46 || rect.height < 40 || rect.bottom < 0 || rect.top > (window.innerHeight || 900)) {
                         continue;
                     }
                     alive[c.key] = true;

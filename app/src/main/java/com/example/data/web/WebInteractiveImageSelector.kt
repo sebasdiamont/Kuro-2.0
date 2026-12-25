@@ -547,7 +547,10 @@ object WebInteractiveImageSelector {
             }
             if (el.offsetParent === null && (!el.style || el.style.position !== 'fixed')) {
               var cs = null;
-              try { cs = window.getComputedStyle(el); } catch (e) {}
+              try {
+                var elWin = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+                cs = elWin.getComputedStyle(el);
+              } catch (e) {}
               if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.02)) {
                 return false;
               }
@@ -906,20 +909,80 @@ object WebInteractiveImageSelector {
             }
           }
 
+          function getRectInTopViewport(el) {
+            if (!el || !el.getBoundingClientRect) return null;
+            var r = el.getBoundingClientRect();
+            var left = r.left;
+            var top = r.top;
+            var right = r.right;
+            var bottom = r.bottom;
+            var width = r.width;
+            var height = r.height;
+            try {
+              var win = el.ownerDocument && el.ownerDocument.defaultView;
+              var hops = 0;
+              while (win && win !== window && hops < 5) {
+                hops++;
+                var fe = win.frameElement;
+                if (!fe || !fe.getBoundingClientRect) break;
+                var fr = fe.getBoundingClientRect();
+                left += fr.left;
+                right += fr.left;
+                top += fr.top;
+                bottom += fr.top;
+                win = fe.ownerDocument && fe.ownerDocument.defaultView;
+              }
+            } catch (_) {}
+            return { left: left, top: top, right: right, bottom: bottom, width: width, height: height };
+          }
+
+          function isElementAlive(el) {
+            if (!el) return false;
+            try {
+              if (document.contains(el)) return true;
+              if (el.isConnected) {
+                var doc = el.ownerDocument;
+                if (doc === document) return true;
+                var win = doc && doc.defaultView;
+                if (win && win.frameElement) return !!win.frameElement.isConnected;
+              }
+            } catch (_) {}
+            return false;
+          }
+
           function scanCandidates() {
             if (!active || suspended) return;
             var tgSite = isTelegramWebApp();
             var nextList = [];
             var nextBySid = {};
 
-            // 1. <img> elements
-            var imgs = document.querySelectorAll('img');
+            // 1. <img> elements (including open shadow DOM and same-origin iframes)
+            var imgs = [];
+            function walkImgs(root, depth) {
+              if (!root || depth > 3) return;
+              try {
+                var foundImgs = root.querySelectorAll('img');
+                for (var fi = 0; fi < foundImgs.length; fi++) imgs.push(foundImgs[fi]);
+                var allNodes = root.querySelectorAll('*');
+                var lim = Math.min(allNodes.length, 2000);
+                for (var ni = 0; ni < lim; ni++) {
+                  var n = allNodes[ni];
+                  if (n.shadowRoot) walkImgs(n.shadowRoot, depth + 1);
+                  if (n.tagName === 'IFRAME') {
+                    try {
+                      if (n.contentDocument) walkImgs(n.contentDocument, depth + 1);
+                    } catch (_) {}
+                  }
+                }
+              } catch (_) {}
+            }
+            walkImgs(document, 0);
             for (var i = 0; i < imgs.length; i++) {
               var img = imgs[i];
               if (img.closest && img.closest('#' + ROOT_ID)) continue;
               if (tgSite && isTelegramIgnoredUiImg(img)) continue;
-              var rect = img.getBoundingClientRect();
-              if (!isVisibleRect(img, rect)) continue;
+              var rect = getRectInTopViewport(img);
+              if (!rect || !isVisibleRect(img, rect)) continue;
               var info = extractImgBestAttrs(img, rect);
               if (!info.url && !info.highResUrl) continue;
               var nw = img.naturalWidth || 0;
@@ -1163,9 +1226,9 @@ object WebInteractiveImageSelector {
             var validSids = {};
             for (var i = 0; i < candidates.length; i++) {
               var c = candidates[i];
-              if (!c.el || !document.contains(c.el)) continue;
-              var rect = c.el.getBoundingClientRect();
-              if (rect.width <= 1 || rect.height <= 1) continue;
+              if (!c.el || !isElementAlive(c.el)) continue;
+              var rect = getRectInTopViewport(c.el);
+              if (!rect || rect.width <= 1 || rect.height <= 1) continue;
               validSids[c.sid] = true;
 
               var entry = boxesBySid[c.sid];
@@ -1339,8 +1402,8 @@ object WebInteractiveImageSelector {
               for (var j = 0; j < candidates.length; j++) {
                 var c = candidates[j];
                 if (!c.el) continue;
-                var r = c.el.getBoundingClientRect();
-                if (cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) {
+                var r = getRectInTopViewport(c.el);
+                if (r && cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom) {
                   return c;
                 }
               }

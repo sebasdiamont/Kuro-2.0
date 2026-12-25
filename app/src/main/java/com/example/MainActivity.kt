@@ -91,8 +91,11 @@ import com.example.data.model.BackupScope
 import com.example.data.model.CrawlTargetType
 import com.example.data.model.KuroFeatureFlags
 import com.example.data.model.MangaItem
+import com.example.data.model.PrivateContentType
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
+import com.example.data.model.VideoItem
+import com.example.data.model.VideoStorageMode
 import com.example.data.video.VideoDownloadForegroundService
 import com.example.data.web.BraveShieldsEngine
 import com.example.data.web.HiddenWebViewHost
@@ -1077,6 +1080,12 @@ fun KuroLibraryApp(
                                                     onDeleteVideos = viewModel::deleteVideos,
                                                     onRenameVideo = viewModel::renameVideo,
                                                     onExportVideoToDevice = viewModel::exportVideoToDevice,
+                                                    vaultConfigured = vaultConfigured,
+                                                    vaultUnlocked = vaultUnlocked,
+                                                    vaultFolders = vaultFolders,
+                                                    onMoveVideosToVault = viewModel::moveVideosToPrivateVault,
+                                                    onUnlockVault = viewModel::unlockVault,
+                                                    onGoToPrivateVault = { viewModel.navigateToTab(NavTab.PRIVATE) },
                                                     ytmSession = ytmSession,
                                                     ytmLibrary = ytmLibrary,
                                                     ytmChannels = ytmChannels,
@@ -1482,9 +1491,41 @@ fun KuroLibraryApp(
             }
 
             uiState.activeVideo?.let { activeVid ->
-                val nextVid = remember(videos, activeVid.id) {
-                    val idx = videos.indexOfFirst { it.id == activeVid.id }
-                    if (idx >= 0 && idx + 1 < videos.size) videos[idx + 1] else null
+                val isVaultPlayback = uiState.activePrivateItemId != null
+                val vaultItemsForPlayer by viewModel.vaultItems.collectAsStateWithLifecycle()
+                val vaultVideoMetas = remember(isVaultPlayback, vaultItemsForPlayer) {
+                    if (isVaultPlayback) {
+                        vaultItemsForPlayer.filter { it.contentType == PrivateContentType.VIDEO }
+                    } else {
+                        emptyList()
+                    }
+                }
+                val playerPlaylist = remember(isVaultPlayback, vaultVideoMetas, videos, activeVid) {
+                    if (isVaultPlayback) {
+                        vaultVideoMetas.map { meta ->
+                            if (meta.id == activeVid.id) {
+                                activeVid
+                            } else {
+                                VideoItem(
+                                    id = meta.id,
+                                    title = meta.title,
+                                    originalFilename = meta.originalFilename,
+                                    folderId = meta.folderId,
+                                    storageMode = VideoStorageMode.INTERNAL,
+                                    durationMs = meta.durationMs,
+                                    lastPositionMs = meta.lastPositionMs,
+                                    fileSize = meta.originalSizeBytes,
+                                    addedAt = meta.addedAt
+                                )
+                            }
+                        }
+                    } else {
+                        videos
+                    }
+                }
+                val nextVid = remember(playerPlaylist, activeVid.id) {
+                    val idx = playerPlaylist.indexOfFirst { it.id == activeVid.id }
+                    if (idx >= 0 && idx + 1 < playerPlaylist.size) playerPlaylist[idx + 1] else null
                 }
                 Surface(
                     color = kuro.bgBase,
@@ -1502,11 +1543,23 @@ fun KuroLibraryApp(
                             viewModel.attachVideoSubtitle(activeVid.id, subUri)
                         },
                         onNextVideo = {
-                            if (nextVid != null) viewModel.playVideo(nextVid)
+                            if (isVaultPlayback) {
+                                val nextMeta = nextVid?.let { nv -> vaultVideoMetas.firstOrNull { it.id == nv.id } }
+                                if (nextMeta != null) viewModel.openPrivateVaultItem(nextMeta)
+                            } else if (nextVid != null) {
+                                viewModel.playVideo(nextVid)
+                            }
                         },
                         onClose = viewModel::closeVideoPlayer,
-                        playlist = videos,
-                        onSelectVideo = { chosen -> viewModel.playVideo(chosen) }
+                        playlist = playerPlaylist,
+                        onSelectVideo = { chosen ->
+                            if (isVaultPlayback) {
+                                val chosenMeta = vaultVideoMetas.firstOrNull { it.id == chosen.id }
+                                if (chosenMeta != null) viewModel.openPrivateVaultItem(chosenMeta)
+                            } else {
+                                viewModel.playVideo(chosen)
+                            }
+                        }
                     )
                 }
             }

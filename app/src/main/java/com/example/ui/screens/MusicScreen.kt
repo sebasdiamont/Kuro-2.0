@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -69,9 +70,12 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -93,6 +97,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,6 +115,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -118,9 +126,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.VideoItem
 import com.example.data.model.VideoFolder
 import com.example.data.model.VideoStorageMode
+import kotlinx.coroutines.launch
 import com.example.data.music.KuroMusicDetailPage
 import com.example.data.music.KuroMusicHomeChip
 import com.example.data.music.KuroMusicHomeFeed
@@ -256,6 +266,12 @@ fun MusicScreen(
     onDeleteVideos: (Set<String>) -> Unit = {},
     onRenameVideo: (String, String) -> Unit = { _, _ -> },
     onExportVideoToDevice: (VideoItem) -> Unit = {},
+    vaultConfigured: Boolean = false,
+    vaultUnlocked: Boolean = false,
+    vaultFolders: List<PrivateVaultFolder> = emptyList(),
+    onMoveVideosToVault: (Set<String>, String?) -> Unit = { _, _ -> },
+    onUnlockVault: suspend (CharArray) -> Boolean = { false },
+    onGoToPrivateVault: () -> Unit = {},
     ytmSession: YtmAccountSession = YtmAccountSession(),
     ytmLibrary: YtmAccountLibraryState = YtmAccountLibraryState(),
     ytmChannels: List<YtmChannelOption> = emptyList(),
@@ -635,7 +651,13 @@ fun MusicScreen(
                             onOpenUrlDownloader = onOpenUrlDownloader,
                             onDeleteVideos = onDeleteVideos,
                             onRenameVideo = onRenameVideo,
-                            onExportVideoToDevice = onExportVideoToDevice
+                            onExportVideoToDevice = onExportVideoToDevice,
+                            vaultConfigured = vaultConfigured,
+                            vaultUnlocked = vaultUnlocked,
+                            vaultFolders = vaultFolders,
+                            onMoveVideosToVault = onMoveVideosToVault,
+                            onUnlockVault = onUnlockVault,
+                            onGoToPrivateVault = onGoToPrivateVault
                         )
                     }
                 }
@@ -3287,13 +3309,24 @@ private fun KuroMusicVideosTab(
     onOpenUrlDownloader: (String?) -> Unit,
     onDeleteVideos: (Set<String>) -> Unit,
     onRenameVideo: (String, String) -> Unit,
-    onExportVideoToDevice: (VideoItem) -> Unit
+    onExportVideoToDevice: (VideoItem) -> Unit,
+    vaultConfigured: Boolean = false,
+    vaultUnlocked: Boolean = false,
+    vaultFolders: List<PrivateVaultFolder> = emptyList(),
+    onMoveVideosToVault: (Set<String>, String?) -> Unit = { _, _ -> },
+    onUnlockVault: suspend (CharArray) -> Boolean = { false },
+    onGoToPrivateVault: () -> Unit = {}
 ) {
     val s = LocalKuroStrings.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<VideoItem?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var vaultTarget by remember { mutableStateOf<VideoItem?>(null) }
+    var inlineVaultPass by remember { mutableStateOf("") }
+    var inlineVaultError by remember { mutableStateOf(false) }
+    var inlineShowPass by remember { mutableStateOf(false) }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -3539,6 +3572,24 @@ private fun KuroMusicVideosTab(
                                     onClick = { menuOpen = false; onExportVideoToDevice(vid) }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text(s.t("Mover a la bóveda", "Move to Vault")) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.Lock,
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        menuOpen = false
+                                        inlineVaultPass = ""
+                                        inlineVaultError = false
+                                        inlineShowPass = false
+                                        vaultTarget = vid
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text(s.deleteWord, color = colors.accent) },
                                     onClick = { menuOpen = false; onDeleteVideos(setOf(vid.id)) }
                                 )
@@ -3577,6 +3628,202 @@ private fun KuroMusicVideosTab(
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) { Text(s.cancelWord) }
+            }
+        )
+    }
+
+    vaultTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = {
+                vaultTarget = null
+                inlineVaultPass = ""
+                inlineVaultError = false
+            },
+            title = { Text(s.t("Mover a la bóveda", "Move to Vault"), fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        target.title.ifBlank { target.originalFilename },
+                        color = colors.onSurfaceVariant,
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        s.t("Baúl Privado (Cifrado AES-256-GCM)", "Private Vault (AES-256-GCM Encrypted)"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.accent
+                    )
+                    when {
+                        !vaultConfigured -> {
+                            Surface(
+                                color = colors.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, colors.outline, RoundedCornerShape(12.dp))
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Text(
+                                        s.t(
+                                            "El Baúl Privado aún no tiene contraseña configurada. Configúralo en Privado para cifrar y trasladar vídeos aquí.",
+                                            "The Private Vault does not have a password set up yet. Configure it in Private to encrypt and move videos here."
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            vaultTarget = null
+                                            onGoToPrivateVault()
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Lock, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(s.t("Configurar Privado", "Set up Private"))
+                                    }
+                                }
+                            }
+                        }
+
+                        !vaultUnlocked -> {
+                            Surface(
+                                color = colors.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, colors.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Text(
+                                        s.t(
+                                            "Desbloquea el baúl privado para elegir carpeta privada de destino:",
+                                            "Unlock the private vault to choose a destination folder:"
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant
+                                    )
+                                    OutlinedTextField(
+                                        value = inlineVaultPass,
+                                        onValueChange = { inlineVaultPass = it; inlineVaultError = false },
+                                        label = { Text(s.t("Contraseña privada", "Private password")) },
+                                        singleLine = true,
+                                        visualTransformation = if (inlineShowPass) VisualTransformation.None else PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                        trailingIcon = {
+                                            IconButton(onClick = { inlineShowPass = !inlineShowPass }, modifier = Modifier.size(48.dp)) {
+                                                Icon(
+                                                    if (inlineShowPass) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                    s.t("Mostrar/ocultar", "Show/hide")
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (inlineVaultError) {
+                                        Text(
+                                            s.t("Contraseña incorrecta.", "Incorrect password."),
+                                            color = colors.accent,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                    Button(
+                                        onClick = {
+                                            scope.launch {
+                                                val ok = onUnlockVault(inlineVaultPass.toCharArray())
+                                                if (!ok) inlineVaultError = true else inlineVaultPass = ""
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(s.t("Desbloquear baúl", "Unlock vault"))
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            Surface(
+                                color = colors.accent.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .border(1.dp, colors.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onMoveVideosToVault(setOf(target.id), null)
+                                        vaultTarget = null
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Shield, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        s.t("Baúl Privado (Raíz)", "Private Vault (Root)"),
+                                        color = colors.onBackground,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                            vaultFolders.forEach { vf ->
+                                Surface(
+                                    color = colors.accent.copy(alpha = 0.10f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .border(1.dp, colors.accent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onMoveVideosToVault(setOf(target.id), vf.id)
+                                            vaultTarget = null
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Lock, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            "${s.tabPrivate} · ${vf.name}",
+                                            color = colors.onBackground,
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        vaultTarget = null
+                        inlineVaultPass = ""
+                        inlineVaultError = false
+                    }
+                ) { Text(s.cancelWord) }
             }
         )
     }

@@ -260,6 +260,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Collections
@@ -342,6 +344,70 @@ private fun parseLongPressVideoCandidate(obj: JSONObject?): LongPressVideoCandid
     )
 }
 
+data class LongPressImageCandidate(
+    val url: String,
+    val title: String,
+    val width: Int,
+    val height: Int,
+    val mid: String = "",
+    val peerId: String = "",
+    val subIdx: Int = 0,
+    val scrollTop: Int = -1,
+    val distFromBottom: Int = -1,
+    val shared: Boolean = false,
+    val key: String = "",
+    val isTelegram: Boolean = false
+)
+
+private fun parseLongPressImageCandidate(obj: JSONObject?): LongPressImageCandidate? {
+    if (obj == null || !obj.optBoolean("found", false)) return null
+    val url = obj.optString("url", "").trim()
+    val mid = obj.optString("mid", "").trim()
+    val isTelegram = obj.optBoolean("isTelegram", false)
+    if (url.isBlank() && !(isTelegram && mid.isNotBlank())) return null
+    val title = obj.optString("title", "").trim().ifBlank { "imagen_kuro" }
+    return LongPressImageCandidate(
+        url = url,
+        title = title,
+        width = obj.optInt("width", 0).coerceAtLeast(0),
+        height = obj.optInt("height", 0).coerceAtLeast(0),
+        mid = mid,
+        peerId = obj.optString("peerId", "").trim(),
+        subIdx = obj.optInt("subIdx", 0).coerceAtLeast(0),
+        scrollTop = obj.optInt("scrollTop", -1),
+        distFromBottom = obj.optInt("distFromBottom", -1),
+        shared = obj.optInt("shared", 0) == 1,
+        key = obj.optString("key", "").trim(),
+        isTelegram = isTelegram
+    )
+}
+
+private fun isDefiniteHttpVideoUrl(rawUrl: String, mimeHint: String = ""): Boolean {
+    val clean = rawUrl.trim()
+    if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) {
+        return false
+    }
+    val m = mimeHint.trim().lowercase(Locale.ROOT)
+    if (m.startsWith("video/") || m.contains("mpegurl") || m.contains("dash+xml")) return true
+    val low = clean.lowercase(Locale.ROOT)
+    if (Regex("""\.(mp4|m4v|webm|mov|mkv|flv|3gp|m3u8|mpd)(\?|$|#|&)""").containsMatchIn(low)) return true
+    if (Regex("""/(videoplayback|get_file|get_video)(\?|$|#|/|\.)""").containsMatchIn(low)) return true
+    return false
+}
+
+private fun isLikelyHtmlVideoPageError(errorMsg: String?): Boolean {
+    val low = errorMsg?.lowercase(Locale.ROOT).orEmpty()
+    if (low.isBlank()) return false
+    return low.contains("html") ||
+        low.contains("corrupt") ||
+        low.contains("dañad") ||
+        low.contains("no contiene un stream") ||
+        low.contains("no corresponde") ||
+        low.contains("no es un vídeo válido") ||
+        low.contains("no es un video válido") ||
+        low.contains("not a valid video")
+}
+
 class PersistentKuroWebHolder(
     private val context: Context,
     private val scope: CoroutineScope
@@ -388,6 +454,7 @@ class PersistentKuroWebHolder(
     var onLongPressLink: ((url: String, type: Int) -> Unit)? = null
     var onLongPressLinkDetails: ((url: String, text: String, imgUrl: String, type: Int) -> Unit)? = null
     var onLongPressVideoDetails: ((video: LongPressVideoCandidate?, url: String, text: String, imgUrl: String, type: Int) -> Unit)? = null
+    var onLongPressImageDetails: ((image: LongPressImageCandidate?, video: LongPressVideoCandidate?, url: String, text: String, imgUrl: String, type: Int) -> Unit)? = null
 
     fun isWebViewDead(wv: WebView?): Boolean = wv == null || deadWebViews.contains(wv)
 
@@ -973,6 +1040,24 @@ class PersistentKuroWebHolder(
                         if (/(\.ts|\.m4s)(\?|$|#)|\/init\.mp4|init_\d+\.mp4|segment[-_]?\d+\.(?:m4s|ts|mp4)|googlevideo\.com\/.*[?&]range=/.test(low)) return true;
                         return false;
                     }
+                    function isDefiniteVideoExtUrl(u, mime) {
+                        var s = absUrl(u);
+                        if (!s || s.indexOf('http') !== 0) return false;
+                        if (isBadMediaUrl(s)) return false;
+                        var m = String(mime || '').toLowerCase();
+                        if (m.indexOf('video/') === 0 || m.indexOf('mpegurl') !== -1 || m.indexOf('dash+xml') !== -1) return true;
+                        var low = s.toLowerCase();
+                        if (/\.(mp4|m4v|webm|mov|mkv|flv|3gp|m3u8|mpd)(\?|$|#|&)/.test(low)) return true;
+                        if (/\/(videoplayback|get_file|get_video)(\?|$|#|\/|\.)/.test(low)) return true;
+                        return false;
+                    }
+                    function isLikelyHtmlEmbedUrl(u) {
+                        var low = String(u || '').toLowerCase();
+                        if (!low) return true;
+                        if (/\.(mp4|m4v|webm|mov|mkv|flv|3gp|m3u8|mpd)(\?|$|#|&)/.test(low)) return false;
+                        return /\.(html?|php|aspx?|jsp)(\?|$|#)/.test(low) ||
+                            /\/(embed|watch|player|reproductor|movie|pelicula|redirect|go|out|link|dl|download-page)\b/.test(low);
+                    }
                     function looksHttpVideoUrl(u, mime) {
                         var s = absUrl(u);
                         if (!s || s.indexOf('http') !== 0) return false;
@@ -1206,11 +1291,11 @@ class PersistentKuroWebHolder(
                                 if (cur.getAttribute) {
                                     for (var i = 0; i < attrs.length; i++) {
                                         var v = cur.getAttribute(attrs[i]);
-                                        if (v && looksHttpVideoUrl(v, '')) {
+                                        if (v && isDefiniteVideoExtUrl(v, '') && !isLikelyHtmlEmbedUrl(v)) {
                                             return absUrl(v);
                                         }
                                     }
-                                    if (cur.tagName === 'A' && cur.href && looksHttpVideoUrl(cur.href, '')) {
+                                    if (cur.tagName === 'A' && cur.href && isDefiniteVideoExtUrl(cur.href, '') && !isLikelyHtmlEmbedUrl(cur.href)) {
                                         return absUrl(cur.href);
                                     }
                                 }
@@ -1377,6 +1462,192 @@ class PersistentKuroWebHolder(
                             imgUrl: img ? (img.currentSrc || img.src || '') : ''
                         };
                     }
+                    function isBadImageUrl(u) {
+                        var low = String(u || '').toLowerCase().trim();
+                        if (!low) return true;
+                        if (low.indexOf('data:image/svg') === 0 || low.indexOf('data:image/gif;base64,r0lgodlh') === 0) return true;
+                        if (/blank\.(gif|png)|spacer\.(gif|png)|pixel\.(gif|png)|1x1\.(gif|png)/.test(low)) return true;
+                        return false;
+                    }
+                    function pickBestSrcset(srcset) {
+                        if (!srcset) return '';
+                        var bestUrl = '';
+                        var bestW = -1;
+                        var parts = String(srcset).split(',');
+                        for (var i = 0; i < parts.length; i++) {
+                            var seg = parts[i].trim();
+                            if (!seg) continue;
+                            var toks = seg.split(/\s+/);
+                            var u = toks[0] || '';
+                            if (!u || isBadImageUrl(u)) continue;
+                            var w = 1;
+                            if (toks[1]) {
+                                var wm = toks[1].match(/^(\d+(?:\.\d+)?)(w|x)$/i);
+                                if (wm) w = parseFloat(wm[1]) * (wm[2].toLowerCase() === 'x' ? 1000 : 1);
+                            }
+                            if (w >= bestW) {
+                                bestW = w;
+                                bestUrl = u;
+                            }
+                        }
+                        return bestUrl ? absUrl(bestUrl) : '';
+                    }
+                    function extractBestImgUrl(img) {
+                        if (!img) return '';
+                        var attrs = ['data-original', 'data-full-src', 'data-full', 'data-zoom-image', 'data-large', 'data-highres', 'data-hd', 'data-src', 'data-lazy-src'];
+                        for (var i = 0; i < attrs.length; i++) {
+                            var av = img.getAttribute && img.getAttribute(attrs[i]);
+                            if (av && !isBadImageUrl(av)) return absUrl(av);
+                        }
+                        var ss = pickBestSrcset(img.getAttribute && img.getAttribute('srcset'));
+                        if (ss) return ss;
+                        var cur = img.currentSrc || img.src || '';
+                        if (cur && !isBadImageUrl(cur)) return absUrl(cur);
+                        return '';
+                    }
+                    function resolveImageFromEl(imgEl, refEl) {
+                        var el = imgEl || refEl;
+                        if (!el) return null;
+                        if (isTgPage && isTgIgnored(el)) return null;
+                        var r = getRectInTopViewport(el);
+                        var w = (imgEl && imgEl.naturalWidth) || Math.round((r && r.width) || 0);
+                        var h = (imgEl && imgEl.naturalHeight) || Math.round((r && r.height) || 0);
+                        if (r && (r.width < 60 || r.height < 60)) {
+                            if (!isTgPage) return null;
+                            if (r.width < 44 || r.height < 44) return null;
+                        }
+                        var url = '';
+                        if (imgEl && imgEl.tagName === 'IMG') {
+                            url = extractBestImgUrl(imgEl);
+                        } else if (imgEl && imgEl.tagName === 'CANVAS') {
+                            if (!isTgPage && ((imgEl.width || 0) < 180 || (imgEl.height || 0) < 180)) return null;
+                            if (imgEl.closest && imgEl.closest('.video-player, .media-video, .jwplayer, .video-js, .plyr')) return null;
+                            try { url = imgEl.toDataURL('image/png'); } catch (_) { url = ''; }
+                        } else {
+                            var bgRaw = el.getAttribute && (el.getAttribute('data-bg') || el.getAttribute('data-background-image') || el.getAttribute('data-background') || '');
+                            if (bgRaw && !isBadImageUrl(bgRaw)) url = absUrl(bgRaw);
+                            if (!url) {
+                                try {
+                                    var cs = window.getComputedStyle(el);
+                                    if (cs && cs.backgroundImage && cs.backgroundImage !== 'none') {
+                                        var bm = cs.backgroundImage.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
+                                        if (bm && bm[1] && !isBadImageUrl(bm[1])) url = absUrl(bm[1]);
+                                    }
+                                } catch (_) {}
+                            }
+                        }
+                        var meta = isTgPage ? extractTgMeta(el) : null;
+                        if (!url && !(isTgPage && meta && meta.mid)) return null;
+                        var title = cleanText((imgEl && (imgEl.getAttribute('alt') || imgEl.getAttribute('title'))) || (meta && (meta.fileName || meta.caption)) || document.title || 'imagen_kuro');
+                        if (title.length > 80) title = title.slice(0, 80);
+                        var tgKey = (isTgPage && meta && meta.mid) ? ('tg:' + (meta.peerId || 'tg') + ':' + meta.mid + (meta.subIdx > 0 ? ('#' + meta.subIdx) : '')) : '';
+                        return {
+                            found: true,
+                            url: url || '',
+                            title: title || 'imagen_kuro',
+                            width: w || 0,
+                            height: h || 0,
+                            mid: (meta && meta.mid) || '',
+                            peerId: (meta && meta.peerId) || '',
+                            subIdx: (meta && meta.subIdx) || 0,
+                            scrollTop: (meta && typeof meta.scrollTop === 'number') ? meta.scrollTop : -1,
+                            distFromBottom: (meta && typeof meta.distFromBottom === 'number') ? meta.distFromBottom : -1,
+                            shared: (meta && meta.shared) ? 1 : 0,
+                            key: tgKey,
+                            isTelegram: !!(isTgPage && meta && meta.mid)
+                        };
+                    }
+                    function detectImageAtPoint(stack, cx, cy) {
+                        for (var i = 0; i < (stack ? stack.length : 0); i++) {
+                            var el = stack[i];
+                            if (!el) continue;
+                            if (el.tagName === 'IMG') {
+                                var ir = resolveImageFromEl(el, el);
+                                if (ir) return ir;
+                            }
+                            if (el.tagName === 'PICTURE' && el.querySelector) {
+                                var pimg = el.querySelector('img');
+                                if (pimg) {
+                                    var pr = resolveImageFromEl(pimg, el);
+                                    if (pr) return pr;
+                                }
+                            }
+                            if (el.tagName === 'IFRAME') {
+                                try {
+                                    var idoc = el.contentDocument;
+                                    if (idoc && idoc.elementsFromPoint) {
+                                        var ifr = el.getBoundingClientRect();
+                                        var ist = idoc.elementsFromPoint(cx - ifr.left, cy - ifr.top);
+                                        for (var ii = 0; ii < ist.length; ii++) {
+                                            if (ist[ii] && ist[ii].tagName === 'IMG') {
+                                                var iir = resolveImageFromEl(ist[ii], el);
+                                                if (iir) return iir;
+                                            }
+                                        }
+                                    }
+                                } catch (_) {}
+                            }
+                            if (el.shadowRoot && el.shadowRoot.elementsFromPoint) {
+                                try {
+                                    var sst = el.shadowRoot.elementsFromPoint(cx, cy);
+                                    for (var si = 0; si < sst.length; si++) {
+                                        if (sst[si] && sst[si].tagName === 'IMG') {
+                                            var sir = resolveImageFromEl(sst[si], el);
+                                            if (sir) return sir;
+                                        }
+                                    }
+                                } catch (_) {}
+                            }
+                            if (el.tagName === 'CANVAS') {
+                                var cr = resolveImageFromEl(el, el);
+                                if (cr) return cr;
+                            }
+                        }
+                        // Geometry hit-test over all <img> (bypasses overlays & pointer-events: none)
+                        var bestImg = null;
+                        var bestArea = 1e15;
+                        function scanImgRoot(root, depth) {
+                            if (!root || depth > 3) return;
+                            var imgs = [];
+                            try { imgs = root.querySelectorAll('img'); } catch (_) {}
+                            for (var j = 0; j < imgs.length; j++) {
+                                var im = imgs[j];
+                                if (isTgPage && isTgIgnored(im)) continue;
+                                var rc = getRectInTopViewport(im);
+                                if (!rc || rc.width < 60 || rc.height < 60) continue;
+                                if (!pointInRect(rc, cx, cy, 4)) continue;
+                                var area = rc.width * rc.height;
+                                if (area < bestArea) {
+                                    var cand = resolveImageFromEl(im, im);
+                                    if (cand) {
+                                        bestArea = area;
+                                        bestImg = cand;
+                                    }
+                                }
+                            }
+                            try {
+                                var all = root.querySelectorAll('iframe, *');
+                                var lim = Math.min(all.length, 1600);
+                                for (var k = 0; k < lim; k++) {
+                                    var n = all[k];
+                                    if (n.shadowRoot) scanImgRoot(n.shadowRoot, depth + 1);
+                                    if (n.tagName === 'IFRAME') {
+                                        try { if (n.contentDocument) scanImgRoot(n.contentDocument, depth + 1); } catch (_) {}
+                                    }
+                                }
+                            } catch (_) {}
+                        }
+                        scanImgRoot(document, 0);
+                        if (bestImg) return bestImg;
+                        // Background-image fallback for tiles/lightbox wrappers
+                        for (var b = 0; b < (stack ? stack.length : 0); b++) {
+                            var bel = stack[b];
+                            if (!bel || bel.tagName === 'VIDEO' || bel.tagName === 'BODY' || bel.tagName === 'HTML') continue;
+                            var br = resolveImageFromEl(null, bel);
+                            if (br) return br;
+                        }
+                        return null;
+                    }
                     function resolveVideoFromElement(videoEl, wrapperEl) {
                         var title = cleanText((document.querySelector('meta[property="og:title"]') || {}).content || document.title || '');
                         var refEl = videoEl || wrapperEl;
@@ -1465,7 +1736,7 @@ class PersistentKuroWebHolder(
                             }
                         }
                         if (title.length > 90) title = title.slice(0, 90);
-                        if (finalUrl) {
+                        if (finalUrl && isDefiniteVideoExtUrl(finalUrl, finalMime) && !isLikelyHtmlEmbedUrl(finalUrl)) {
                             var hls = isHlsUrl(finalUrl, finalMime);
                             return {
                                 found: true, kind: hls ? 'hls' : 'http', url: finalUrl, rawBlobUrl: vs.blobUrl,
@@ -1659,7 +1930,7 @@ class PersistentKuroWebHolder(
 
                         // Pass 5: Direct movie download link (<a href="...mp4/.mkv/.m3u8"> or button data-url)
                         if (!videoResult && !isTgPage) {
-                            var linkCandidate = linkInfo.linkUrl && looksHttpVideoUrl(linkInfo.linkUrl, '') ? absUrl(linkInfo.linkUrl) : '';
+                            var linkCandidate = linkInfo.linkUrl && isDefiniteVideoExtUrl(linkInfo.linkUrl, '') && !isLikelyHtmlEmbedUrl(linkInfo.linkUrl) ? absUrl(linkInfo.linkUrl) : '';
                             if (!linkCandidate && stack.length > 0) {
                                 linkCandidate = findAttrVideoUrl(stack[0]);
                             }
@@ -1700,23 +1971,26 @@ class PersistentKuroWebHolder(
                             }
                         }
 
-                        return { linkInfo: linkInfo, video: videoResult, overPlayerArea: overPlayerArea, pageTitle: cleanText(document.title || '') };
+                        var imageResult = !videoResult ? detectImageAtPoint(stack, cx, cy) : null;
+                        return { linkInfo: linkInfo, video: videoResult, image: imageResult, overPlayerArea: overPlayerArea, pageTitle: cleanText(document.title || '') };
                     }
 
                     var out = probePoint(pts[0][0], pts[0][1]);
                     for (var pk = 1; pk < pts.length && !out.video; pk++) {
                         var outNext = probePoint(pts[pk][0], pts[pk][1]);
                         if (outNext.video) out.video = outNext.video;
+                        if (!out.image && outNext.image) out.image = outNext.image;
                         if (outNext.overPlayerArea) out.overPlayerArea = true;
                         if (!out.linkInfo.linkUrl && outNext.linkInfo.linkUrl) out.linkInfo = outNext.linkInfo;
                     }
                     return JSON.stringify({
                         linkUrl: out.linkInfo.linkUrl || '',
                         linkText: out.linkInfo.linkText || '',
-                        imgUrl: out.linkInfo.imgUrl || '',
+                        imgUrl: out.linkInfo.imgUrl || (out.image ? out.image.url : '') || '',
                         overPlayerArea: !!out.overPlayerArea,
                         pageTitle: out.pageTitle || '',
-                        video: out.video || null
+                        video: out.video || null,
+                        image: out.image || null
                     });
                 })();
             """.trimIndent()
@@ -1728,6 +2002,7 @@ class PersistentKuroWebHolder(
                 var overPlayerArea = false
                 var pageTitleJs = ""
                 var resolvedVideo: LongPressVideoCandidate? = null
+                var resolvedImage: LongPressImageCandidate? = null
                 runCatching {
                     val decoded = if (res.isNullOrBlank() || res == "null") {
                         "{}"
@@ -1749,6 +2024,7 @@ class PersistentKuroWebHolder(
                     if (t.isNotBlank()) resolvedText = t
                     if (im.isNotBlank()) resolvedImg = im
                     resolvedVideo = parseLongPressVideoCandidate(obj.optJSONObject("video"))
+                    resolvedImage = parseLongPressImageCandidate(obj.optJSONObject("image"))
                 }
                 wv.post {
                     if (isWebViewDead(wv)) return@post
@@ -1818,16 +2094,35 @@ class PersistentKuroWebHolder(
                         }
                     }
 
+                    // Fallback 1 for images: WebView HitTestResult reported an image
+                    if (resolvedVideo == null && resolvedImage == null &&
+                        (type == WebView.HitTestResult.IMAGE_TYPE || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)
+                    ) {
+                        val hitImgUrl = resolvedImg.ifBlank {
+                            if (extra.startsWith("http", ignoreCase = true) || extra.startsWith("data:image", ignoreCase = true)) extra else ""
+                        }
+                        if (hitImgUrl.isNotBlank()) {
+                            resolvedImage = LongPressImageCandidate(
+                                url = hitImgUrl,
+                                title = resolvedText.ifBlank { pageTitleJs.ifBlank { "imagen_kuro" } }.take(80),
+                                width = 0,
+                                height = 0,
+                                isTelegram = TelegramWebVideoEngine.isTelegramPageUrl(wv.url)
+                            )
+                        }
+                    }
+
                     val hasVideo = resolvedVideo != null
-                    val hasAny = hasVideo ||
+                    val hasImage = resolvedImage != null
+                    val hasAny = hasVideo || hasImage ||
                         resolvedUrl.isNotBlank() ||
                         resolvedText.isNotBlank() ||
                         resolvedImg.isNotBlank() ||
                         type != WebView.HitTestResult.UNKNOWN_TYPE
 
                     if (fromFallbackTimer) {
-                        // Only interrupt when we actually detected a video (keeps normal text selection untouched)
-                        if (!hasVideo) return@post
+                        // Only interrupt when we actually detected a video or genuine image (keeps normal text selection untouched)
+                        if (!hasVideo && !hasImage) return@post
                         val now = SystemClock.uptimeMillis()
                         if (now - lastLongPressHandledMs < 700L) return@post
                         lastLongPressHandledMs = now
@@ -1842,16 +2137,22 @@ class PersistentKuroWebHolder(
                     }
 
                     if (hasAny) {
+                        val iHandler = onLongPressImageDetails
                         val vHandler = onLongPressVideoDetails
-                        if (vHandler != null) {
+                        if (iHandler != null) {
+                            iHandler.invoke(resolvedImage, resolvedVideo, resolvedUrl, resolvedText, resolvedImg, type)
+                        } else if (vHandler != null) {
                             vHandler.invoke(resolvedVideo, resolvedUrl, resolvedText, resolvedImg, type)
                         } else {
                             onLongPressLinkDetails?.invoke(resolvedUrl, resolvedText, resolvedImg, type)
                             onLongPressLink?.invoke(resolvedUrl.ifBlank { extra }, type)
                         }
                     } else if (extra.isNotBlank() && !fromFallbackTimer) {
+                        val iHandler = onLongPressImageDetails
                         val vHandler = onLongPressVideoDetails
-                        if (vHandler != null) {
+                        if (iHandler != null) {
+                            iHandler.invoke(null, null, extra, "", "", type)
+                        } else if (vHandler != null) {
                             vHandler.invoke(null, extra, "", "", type)
                         } else {
                             onLongPressLinkDetails?.invoke(extra, "", "", type)
@@ -2118,9 +2419,22 @@ fun WebBrowserScreen(
     var pendingLinkImgUrl by remember { mutableStateOf("") }
     var pendingLinkType by remember { mutableIntStateOf(0) }
     var pendingLongPressVideo by remember { mutableStateOf<LongPressVideoCandidate?>(null) }
+    var pendingLongPressImage by remember { mutableStateOf<LongPressImageCandidate?>(null) }
 
     LaunchedEffect(webHolder) {
+        webHolder.onLongPressImageDetails = { image, video, url, text, img, type ->
+            pendingLongPressImage = image
+            pendingLongPressVideo = video
+            pendingLinkUrl = url
+            pendingLinkText = text
+            pendingLinkImgUrl = img
+            pendingLinkType = type
+            if (image != null || video != null || url.isNotBlank() || text.isNotBlank() || img.isNotBlank()) {
+                showLinkContextModal = true
+            }
+        }
         webHolder.onLongPressVideoDetails = { video, url, text, img, type ->
+            pendingLongPressImage = null
             pendingLongPressVideo = video
             pendingLinkUrl = url
             pendingLinkText = text
@@ -2131,6 +2445,7 @@ fun WebBrowserScreen(
             }
         }
         webHolder.onLongPressLinkDetails = { url, text, img, type ->
+            pendingLongPressImage = null
             pendingLongPressVideo = null
             pendingLinkUrl = url
             pendingLinkText = text
@@ -2141,7 +2456,7 @@ fun WebBrowserScreen(
             }
         }
         webHolder.onLongPressLink = { url, type ->
-            if (url.isNotBlank() && pendingLinkUrl.isBlank() && pendingLongPressVideo == null) {
+            if (url.isNotBlank() && pendingLinkUrl.isBlank() && pendingLongPressVideo == null && pendingLongPressImage == null) {
                 pendingLinkUrl = url
                 pendingLinkType = type
                 showLinkContextModal = true
@@ -2280,12 +2595,178 @@ fun WebBrowserScreen(
             ).filter { it.isNotBlank() }.distinct().joinToString("; ")
         }.getOrDefault("")
 
-        fun startDirectItem(item: DetectedWebVideoItem) {
+        fun fallbackBlobOrFail(msgOverride: String? = null) {
+            if (candidate.rawBlobUrl.startsWith("blob:", ignoreCase = true)) {
+                val safeName = (candidate.title.ifBlank { "video_kuro" } + ".${candidate.ext}")
+                webView.post {
+                    val js = """
+                        (function(){
+                          if (window.__kuroSendBlobToBridge) {
+                            window.__kuroSendBlobToBridge(${JSONObject.quote(candidate.rawBlobUrl)}, ${JSONObject.quote(safeName)}, ${JSONObject.quote(candidate.mimeType)});
+                          } else if (window.__kuroBrowserDl && window.__kuroBrowserDl.onDownloadError) {
+                            window.__kuroBrowserDl.onDownloadError(${JSONObject.quote(s.t("No se pudo descargar este vídeo.", "Could not download this video."))});
+                          }
+                        })();
+                    """.trimIndent()
+                    webView.evaluateJavascript(js, null)
+                }
+            } else {
+                showMessageState(
+                    msgOverride ?: s.t(
+                        "No se pudo obtener el enlace real de vídeo de esta página.",
+                        "Could not get the real video stream from this page."
+                    )
+                )
+            }
+        }
+
+        lateinit var startDirectItem: (DetectedWebVideoItem, Boolean) -> Unit
+
+        fun resolveViaPageEngine(failedUrl: String? = null, allowDirectFallbackUrl: String? = null) {
+            val sniffedSnapshot = webHolder.getSniffedVideos(activeWebTabId)
+            val pageCookies = mergedCookies(currentPageUrl)
+            val failedNorm = failedUrl?.trim()?.lowercase(Locale.ROOT).orEmpty()
+
+            runCatching { webView.evaluateJavascript(UniversalPageVideoEngine.NETWORK_HOOK_JS, null) }
+            webView.evaluateJavascript(UniversalPageVideoEngine.DEEP_SCAN_JS) { raw ->
+                ioScope.launch {
+                    val resolved = runCatching {
+                        UniversalPageVideoEngine.scanAndResolve(
+                            context = context,
+                            rawEvalResult = raw,
+                            pageUrl = currentPageUrl,
+                            pageTitle = candidate.title.ifBlank { currentPageTitle },
+                            sniffedStreams = sniffedSnapshot,
+                            cookies = pageCookies,
+                            userAgent = ua
+                        )
+                    }.getOrDefault(emptyList())
+
+                    val eligibleOpts = resolved.flatMap { item ->
+                        item.options
+                            .filter { opt ->
+                                opt.downloadUrl.isNotBlank() &&
+                                    opt.downloadUrl.trim().lowercase(Locale.ROOT) != failedNorm
+                            }
+                            .map { opt -> item to opt }
+                    }
+                    val bestPair = eligibleOpts.firstOrNull { (_, opt) ->
+                        isDefiniteHttpVideoUrl(opt.downloadUrl, opt.mimeType) || opt.isHls
+                    } ?: eligibleOpts.firstOrNull()
+
+                    if (bestPair != null) {
+                        val (bestResolved, bestOpt) = bestPair
+                        val singleItem = bestResolved.copy(
+                            title = candidate.title.ifBlank { bestResolved.title.ifBlank { currentPageTitle.ifBlank { "Vídeo Web" } } },
+                            thumbnailUrl = candidate.posterUrl.ifBlank { bestResolved.thumbnailUrl },
+                            durationText = candidate.durationText.ifBlank { bestResolved.durationText },
+                            options = listOf(bestOpt)
+                        )
+                        withContext(Dispatchers.Main) {
+                            startDirectItem(singleItem, failedUrl != null)
+                        }
+                        return@launch
+                    }
+
+                    // Fallback to most recent sniffed network stream on this tab (preferring definite media URLs)
+                    val sniffedCandidates = sniffedSnapshot.asReversed().filter { st ->
+                        st.url.startsWith("http", ignoreCase = true) &&
+                            st.url.trim().lowercase(Locale.ROOT) != failedNorm
+                    }
+                    val bestSniffed = sniffedCandidates.firstOrNull { st ->
+                        isDefiniteHttpVideoUrl(st.url, st.mimeHint)
+                    } ?: sniffedCandidates.firstOrNull()
+
+                    if (bestSniffed != null) {
+                        val isHls = bestSniffed.url.contains(".m3u8", ignoreCase = true) ||
+                            bestSniffed.mimeHint.contains("mpegurl", ignoreCase = true)
+                        val ext = if (isHls) "mp4" else WebPageVideoScanner.inferExtAndMime(bestSniffed.url, bestSniffed.mimeHint).first
+                        val mime = bestSniffed.mimeHint.ifBlank { if (isHls) "application/x-mpegURL" else "video/mp4" }
+                        val item = DetectedWebVideoItem(
+                            id = "lp_sniff_${System.currentTimeMillis()}",
+                            title = candidate.title.ifBlank { currentPageTitle.ifBlank { "Vídeo Web" } },
+                            sourcePageUrl = currentPageUrl,
+                            thumbnailUrl = candidate.posterUrl,
+                            durationText = candidate.durationText,
+                            options = listOf(
+                                VideoQualityOption(
+                                    id = "lp_sniff_opt",
+                                    label = (if (isHls) "HLS" else "Original") + " · ${ext.uppercase(Locale.ROOT)}",
+                                    qualityLabel = if (isHls) "HLS" else "Original",
+                                    ext = ext,
+                                    mimeType = mime,
+                                    downloadUrl = bestSniffed.url,
+                                    referer = bestSniffed.referer.ifBlank { currentPageUrl },
+                                    userAgent = bestSniffed.userAgent.ifBlank { ua },
+                                    cookies = mergedCookies(bestSniffed.url),
+                                    isHls = isHls
+                                )
+                            )
+                        )
+                        withContext(Dispatchers.Main) {
+                            startDirectItem(item, failedUrl != null)
+                        }
+                        return@launch
+                    }
+
+                    if (!allowDirectFallbackUrl.isNullOrBlank()) {
+                        val isHls = candidate.isHls ||
+                            allowDirectFallbackUrl.contains(".m3u8", ignoreCase = true) ||
+                            candidate.mimeType.contains("mpegurl", ignoreCase = true)
+                        val ext = if (isHls) "mp4" else candidate.ext
+                        val item = DetectedWebVideoItem(
+                            id = "lp_fb_${System.currentTimeMillis()}",
+                            title = candidate.title.ifBlank { currentPageTitle.ifBlank { "Vídeo Web" } },
+                            sourcePageUrl = currentPageUrl,
+                            thumbnailUrl = candidate.posterUrl,
+                            durationText = candidate.durationText,
+                            options = listOf(
+                                VideoQualityOption(
+                                    id = "lp_fb_opt",
+                                    label = (if (isHls) "HLS" else "Original") + " · ${ext.uppercase(Locale.ROOT)}",
+                                    qualityLabel = if (isHls) "HLS" else "Original",
+                                    ext = ext,
+                                    mimeType = candidate.mimeType,
+                                    downloadUrl = allowDirectFallbackUrl,
+                                    referer = currentPageUrl,
+                                    userAgent = ua,
+                                    cookies = mergedCookies(allowDirectFallbackUrl),
+                                    fileSizeBytes = candidate.sizeBytes,
+                                    isHls = isHls
+                                )
+                            )
+                        )
+                        withContext(Dispatchers.Main) {
+                            startDirectItem(item, true)
+                        }
+                        return@launch
+                    }
+
+                    withContext(Dispatchers.Main) {
+                        fallbackBlobOrFail(
+                            if (failedUrl != null) {
+                                s.t(
+                                    "Esta página protegió el enlace o devolvió HTML; reproduce el vídeo unos segundos e inténtalo de nuevo.",
+                                    "This page returned HTML or protected the link; play the video for a few seconds and try again."
+                                )
+                            } else null
+                        )
+                    }
+                }
+            }
+        }
+
+        startDirectItem = { item, retriedViaEngine ->
             if (item.options.any { TelegramWebVideoEngine.isTelegramSchemeUrl(it.downloadUrl) }) {
                 TelegramWebVideoEngine.registerWebView(activeWebTabId, webView)
             }
+            val attemptedUrl = item.options.firstOrNull()?.downloadUrl
             showMessageState(
-                s.t("Descargando vídeo directamente…", "Downloading video directly…")
+                if (retriedViaEngine) {
+                    s.t("Reintentando con el stream real del reproductor…", "Retrying with the real player stream…")
+                } else {
+                    s.t("Descargando vídeo directamente…", "Downloading video directly…")
+                }
             )
             onDownloadSelectedWebVideos(
                 listOf(item),
@@ -2293,7 +2774,20 @@ fun WebBrowserScreen(
                 { _, _, _, _, _, _, _ -> },
                 { savedCount, errorMsg ->
                     if (savedCount == 0 && !errorMsg.isNullOrBlank()) {
-                        showMessageState(errorMsg)
+                        val isNonTgHttp = !candidate.isTelegram &&
+                            !attemptedUrl.isNullOrBlank() &&
+                            attemptedUrl.startsWith("http", ignoreCase = true)
+                        if (!retriedViaEngine && isNonTgHttp && isLikelyHtmlVideoPageError(errorMsg)) {
+                            showMessageState(
+                                s.t(
+                                    "El enlace devolvió HTML; buscando el stream real de vídeo…",
+                                    "Link returned HTML; searching for the real video stream…"
+                                )
+                            )
+                            webView.post { resolveViaPageEngine(failedUrl = attemptedUrl) }
+                        } else {
+                            showMessageState(errorMsg)
+                        }
                     }
                 }
             )
@@ -2387,12 +2881,19 @@ fun WebBrowserScreen(
                     )
                 )
             )
-            startDirectItem(item)
+            startDirectItem(item, false)
             return
         }
 
         // 2. Direct HTTP(S) or HLS URL already identified on the long-pressed video
         if (candidate.url.startsWith("http://", ignoreCase = true) || candidate.url.startsWith("https://", ignoreCase = true)) {
+            if (!isDefiniteHttpVideoUrl(candidate.url, candidate.mimeType)) {
+                showMessageState(
+                    s.t("Resolviendo vídeo para descarga directa…", "Resolving video for direct download…")
+                )
+                resolveViaPageEngine(failedUrl = null, allowDirectFallbackUrl = candidate.url)
+                return
+            }
             val isHls = candidate.isHls ||
                 candidate.url.contains(".m3u8", ignoreCase = true) ||
                 candidate.mimeType.contains("mpegurl", ignoreCase = true)
@@ -2425,7 +2926,7 @@ fun WebBrowserScreen(
                     )
                 )
             )
-            startDirectItem(item)
+            startDirectItem(item, false)
             return
         }
 
@@ -2433,104 +2934,223 @@ fun WebBrowserScreen(
         showMessageState(
             s.t("Resolviendo vídeo para descarga directa…", "Resolving video for direct download…")
         )
-        val sniffedSnapshot = webHolder.getSniffedVideos(activeWebTabId)
-        val pageCookies = mergedCookies(currentPageUrl)
+        resolveViaPageEngine(failedUrl = null, allowDirectFallbackUrl = null)
+    }
 
-        fun fallbackBlobOrFail() {
-            if (candidate.rawBlobUrl.startsWith("blob:", ignoreCase = true)) {
-                val safeName = (candidate.title.ifBlank { "video_kuro" } + ".${candidate.ext}")
-                webView.post {
-                    val js = """
-                        (function(){
-                          if (window.__kuroSendBlobToBridge) {
-                            window.__kuroSendBlobToBridge(${JSONObject.quote(candidate.rawBlobUrl)}, ${JSONObject.quote(safeName)}, ${JSONObject.quote(candidate.mimeType)});
-                          } else if (window.__kuroBrowserDl && window.__kuroBrowserDl.onDownloadError) {
-                            window.__kuroBrowserDl.onDownloadError(${JSONObject.quote(s.t("No se pudo descargar este vídeo.", "Could not download this video."))});
-                          }
-                        })();
-                    """.trimIndent()
-                    webView.evaluateJavascript(js, null)
-                }
-            } else {
-                showMessageState(
-                    s.t("No se pudo obtener el enlace directo de este vídeo.", "Could not get the direct link for this video.")
-                )
-            }
-        }
+    fun triggerDirectLongPressImageDownload(candidate: LongPressImageCandidate) {
+        val currentPageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrlState
+        val ua = webView.settings.userAgentString.orEmpty()
+        val safeBaseName = DeviceDownloadExporter.sanitizeFilename(
+            candidate.title.ifBlank { "imagen_kuro" },
+            fallback = "imagen_kuro"
+        )
 
-        runCatching { webView.evaluateJavascript(UniversalPageVideoEngine.NETWORK_HOOK_JS, null) }
-        webView.evaluateJavascript(UniversalPageVideoEngine.DEEP_SCAN_JS) { raw ->
-            ioScope.launch {
-                val resolved = runCatching {
-                    UniversalPageVideoEngine.scanAndResolve(
-                        context = context,
-                        rawEvalResult = raw,
-                        pageUrl = currentPageUrl,
-                        pageTitle = candidate.title.ifBlank { currentPageTitle },
-                        sniffedStreams = sniffedSnapshot,
-                        cookies = pageCookies,
-                        userAgent = ua
-                    )
-                }.getOrDefault(emptyList())
+        fun saveDirectHttpOrData(rawUrl: String, folderName: String) {
+            ioScope.launch(Dispatchers.IO) {
+                var tmpFile: File? = null
+                try {
+                    val dir = File(context.cacheDir, "kuro_web_chunks").apply { mkdirs() }
+                    val destTmp = File(dir, "lp_img_${System.currentTimeMillis()}.tmp")
+                    tmpFile = destTmp
+                    var detectedMime: String? = null
 
-                val bestResolved = resolved.firstOrNull { item ->
-                    item.options.any { it.downloadUrl.isNotBlank() }
-                }
-                if (bestResolved != null) {
-                    val bestOpt = bestResolved.options.first { it.downloadUrl.isNotBlank() }
-                    val singleItem = bestResolved.copy(
-                        title = candidate.title.ifBlank { bestResolved.title.ifBlank { currentPageTitle.ifBlank { "Vídeo Web" } } },
-                        thumbnailUrl = candidate.posterUrl.ifBlank { bestResolved.thumbnailUrl },
-                        durationText = candidate.durationText.ifBlank { bestResolved.durationText },
-                        options = listOf(bestOpt)
-                    )
-                    withContext(Dispatchers.Main) {
-                        startDirectItem(singleItem)
-                    }
-                    return@launch
-                }
-
-                // Fallback to most recent sniffed network stream on this tab
-                val bestSniffed = sniffedSnapshot.asReversed().firstOrNull { st ->
-                    st.url.startsWith("http", ignoreCase = true)
-                }
-                if (bestSniffed != null) {
-                    val isHls = bestSniffed.url.contains(".m3u8", ignoreCase = true) ||
-                        bestSniffed.mimeHint.contains("mpegurl", ignoreCase = true)
-                    val ext = if (isHls) "mp4" else WebPageVideoScanner.inferExtAndMime(bestSniffed.url, bestSniffed.mimeHint).first
-                    val mime = bestSniffed.mimeHint.ifBlank { if (isHls) "application/x-mpegURL" else "video/mp4" }
-                    val item = DetectedWebVideoItem(
-                        id = "lp_sniff_${System.currentTimeMillis()}",
-                        title = candidate.title.ifBlank { currentPageTitle.ifBlank { "Vídeo Web" } },
-                        sourcePageUrl = currentPageUrl,
-                        thumbnailUrl = candidate.posterUrl,
-                        durationText = candidate.durationText,
-                        options = listOf(
-                            VideoQualityOption(
-                                id = "lp_sniff_opt",
-                                label = (if (isHls) "HLS" else "Original") + " · ${ext.uppercase(Locale.ROOT)}",
-                                qualityLabel = if (isHls) "HLS" else "Original",
-                                ext = ext,
-                                mimeType = mime,
-                                downloadUrl = bestSniffed.url,
-                                referer = bestSniffed.referer.ifBlank { currentPageUrl },
-                                userAgent = bestSniffed.userAgent.ifBlank { ua },
-                                cookies = mergedCookies(bestSniffed.url),
-                                isHls = isHls
+                    if (rawUrl.startsWith("data:", ignoreCase = true)) {
+                        val comma = rawUrl.indexOf(',')
+                        require(comma > 5) { s.t("Imagen data: inválida.", "Invalid data: image.") }
+                        val meta = rawUrl.substring(5, comma)
+                        val payload = rawUrl.substring(comma + 1)
+                        detectedMime = meta.substringBefore(';').ifBlank { "image/png" }
+                        val bytes = if (meta.contains(";base64", ignoreCase = true)) {
+                            Base64.decode(payload, Base64.DEFAULT)
+                        } else {
+                            Uri.decode(payload).toByteArray(Charsets.UTF_8)
+                        }
+                        FileOutputStream(destTmp).use { it.write(bytes) }
+                    } else if (rawUrl.startsWith("http://", ignoreCase = true) || rawUrl.startsWith("https://", ignoreCase = true)) {
+                        var activeUrl = rawUrl
+                        var hops = 0
+                        while (hops < 6) {
+                            hops++
+                            val c = (URL(activeUrl).openConnection() as HttpURLConnection).apply {
+                                instanceFollowRedirects = true
+                                connectTimeout = 20_000
+                                readTimeout = 30_000
+                                requestMethod = "GET"
+                                setRequestProperty("User-Agent", ua.ifBlank { "Mozilla/5.0" })
+                                if (currentPageUrl.isNotBlank()) setRequestProperty("Referer", currentPageUrl)
+                                val cookieStr = runCatching {
+                                    listOfNotNull(
+                                        CookieManager.getInstance().getCookie(activeUrl),
+                                        currentPageUrl.takeIf { it.isNotBlank() }?.let { CookieManager.getInstance().getCookie(it) }
+                                    ).filter { it.isNotBlank() }.distinct().joinToString("; ")
+                                }.getOrDefault("")
+                                if (cookieStr.isNotBlank()) setRequestProperty("Cookie", cookieStr)
+                                setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                            }
+                            val code = c.responseCode
+                            if (code in 300..399) {
+                                val loc = c.getHeaderField("Location")?.trim().orEmpty()
+                                c.disconnect()
+                                if (loc.isBlank()) throw IOException("Redirección vacía al descargar la imagen.")
+                                activeUrl = URL(URL(activeUrl), loc).toString()
+                                continue
+                            }
+                            if (code !in 200..299) {
+                                c.disconnect()
+                                throw IOException("Error HTTP $code al descargar la imagen.")
+                            }
+                            detectedMime = c.contentType?.substringBefore(';')?.trim()
+                            c.inputStream.use { inp ->
+                                FileOutputStream(destTmp).use { out -> inp.copyTo(out) }
+                            }
+                            c.disconnect()
+                            break
+                        }
+                        if (detectedMime?.contains("text/html", ignoreCase = true) == true) {
+                            throw IOException(
+                                s.t(
+                                    "La URL devolvió una página HTML en lugar de una imagen.",
+                                    "The URL returned an HTML page instead of an image."
+                                )
                             )
-                        )
+                        }
+                    } else {
+                        throw IOException(s.t("Formato de enlace de imagen no compatible.", "Unsupported image URL format."))
+                    }
+
+                    if (!destTmp.exists() || destTmp.length() <= 0L) {
+                        throw IOException(s.t("La imagen descargada está vacía.", "The downloaded image is empty."))
+                    }
+                    val finalName = DeviceDownloadExporter.resolveFilenameWithExtension(
+                        rawName = safeBaseName,
+                        mimeType = detectedMime ?: "image/jpeg",
+                        downloadedFile = destTmp
+                    )
+                    val saved = DeviceDownloadExporter.saveImageToDevicePictures(
+                        context = context,
+                        sourceFile = destTmp,
+                        folderName = folderName,
+                        desiredFilename = finalName,
+                        mimeType = detectedMime
                     )
                     withContext(Dispatchers.Main) {
-                        startDirectItem(item)
+                        showMessageState(
+                            s.t("Imagen guardada: ${saved.finalFilename}", "Image saved: ${saved.finalFilename}")
+                        )
                     }
-                    return@launch
-                }
-
-                withContext(Dispatchers.Main) {
-                    fallbackBlobOrFail()
+                } catch (err: Exception) {
+                    withContext(Dispatchers.Main) {
+                        showMessageState(
+                            err.message ?: s.t("No se pudo descargar la imagen.", "Could not download the image.")
+                        )
+                    }
+                } finally {
+                    runCatching { tmpFile?.delete() }
                 }
             }
         }
+
+        showMessageState(
+            s.t("Descargando imagen…", "Downloading image…")
+        )
+
+        // 1. Telegram Web full-res photo via TelegramWebPhotoEngine
+        if (candidate.isTelegram && candidate.mid.isNotBlank()) {
+            ioScope.launch {
+                val target = TelegramWebPhotoEngine.PhotoTarget(
+                    key = candidate.key.ifBlank { "tg:${candidate.peerId}:${candidate.mid}${if (candidate.subIdx > 0) "#${candidate.subIdx}" else ""}" },
+                    url = candidate.url,
+                    mid = candidate.mid,
+                    subIdx = candidate.subIdx,
+                    scrollTop = candidate.scrollTop,
+                    distFromBottom = candidate.distFromBottom,
+                    shared = candidate.shared
+                )
+                val resolvedMap = runCatching {
+                    TelegramWebPhotoEngine.resolveSelectedPhotosToLocalFiles(
+                        context = context,
+                        webView = webView,
+                        targets = listOf(target),
+                        onProgress = { _, _ -> }
+                    )
+                }.getOrDefault(emptyMap())
+                val resolved = resolvedMap[target.key] ?: resolvedMap.values.firstOrNull()
+                if (resolved != null) {
+                    val file = runCatching {
+                        val u = Uri.parse(resolved.fileUri)
+                        if (u.scheme == "file") File(u.path.orEmpty()) else File(resolved.fileUri)
+                    }.getOrNull()
+                    if (file != null && file.exists() && file.length() > 0L) {
+                        val saved = runCatching {
+                            val finalName = DeviceDownloadExporter.resolveFilenameWithExtension(
+                                rawName = safeBaseName,
+                                mimeType = null,
+                                downloadedFile = file
+                            )
+                            DeviceDownloadExporter.saveImageToDevicePictures(
+                                context = context,
+                                sourceFile = file,
+                                folderName = "Telegram_Kuro",
+                                desiredFilename = finalName,
+                                mimeType = null
+                            )
+                        }.getOrNull()
+                        if (saved != null) {
+                            withContext(Dispatchers.Main) {
+                                showMessageState(
+                                    s.t("Imagen guardada: ${saved.finalFilename}", "Image saved: ${saved.finalFilename}")
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                }
+                // Fallback if Telegram viewer didn't return a local file
+                if (candidate.url.startsWith("http", ignoreCase = true) || candidate.url.startsWith("data:image", ignoreCase = true)) {
+                    saveDirectHttpOrData(candidate.url, "Telegram_Kuro")
+                } else if (candidate.url.startsWith("blob:", ignoreCase = true)) {
+                    withContext(Dispatchers.Main) {
+                        webView.post {
+                            val js = """
+                                (function(){
+                                  if (window.__kuroSendBlobToBridge) {
+                                    window.__kuroSendBlobToBridge(${JSONObject.quote(candidate.url)}, ${JSONObject.quote("$safeBaseName.jpg")}, 'image/jpeg');
+                                  }
+                                })();
+                            """.trimIndent()
+                            webView.evaluateJavascript(js, null)
+                        }
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        showMessageState(
+                            s.t("No se pudo descargar la imagen de Telegram.", "Could not download the Telegram image.")
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        // 2. blob: image URL via JS bridge
+        if (candidate.url.startsWith("blob:", ignoreCase = true)) {
+            webView.post {
+                val js = """
+                    (function(){
+                      if (window.__kuroSendBlobToBridge) {
+                        window.__kuroSendBlobToBridge(${JSONObject.quote(candidate.url)}, ${JSONObject.quote("$safeBaseName.jpg")}, 'image/jpeg');
+                      } else if (window.__kuroBrowserDl && window.__kuroBrowserDl.onDownloadError) {
+                        window.__kuroBrowserDl.onDownloadError(${JSONObject.quote(s.t("No se pudo descargar esta imagen.", "Could not download this image."))});
+                      }
+                    })();
+                """.trimIndent()
+                webView.evaluateJavascript(js, null)
+            }
+            return
+        }
+
+        // 3. Direct http(s) or data:image URL
+        saveDirectHttpOrData(candidate.url, "Imagenes_Kuro")
     }
 
     val verifiedNormalHtmlUrls = remember { Collections.synchronizedSet(HashSet<String>()) }
@@ -7747,10 +8367,12 @@ fun WebBrowserScreen(
     if (showLinkContextModal) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val lpVideo = pendingLongPressVideo
+        val lpImage = pendingLongPressImage
         ModalBottomSheet(
             onDismissRequest = {
                 showLinkContextModal = false
                 pendingLongPressVideo = null
+                pendingLongPressImage = null
             },
             sheetState = sheetState,
             containerColor = kuro.bgCard,
@@ -7763,10 +8385,10 @@ fun WebBrowserScreen(
                     .padding(24.dp)
             ) {
                 Text(
-                    text = if (lpVideo != null) {
-                        if (s.isEnglish) "Video Options" else "Opciones de Vídeo"
-                    } else {
-                        if (s.isEnglish) "Link Options" else "Opciones de Enlace"
+                    text = when {
+                        lpVideo != null -> if (s.isEnglish) "Video Options" else "Opciones de Vídeo"
+                        lpImage != null -> if (s.isEnglish) "Image Options" else "Opciones de Imagen"
+                        else -> if (s.isEnglish) "Link Options" else "Opciones de Enlace"
                     },
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
@@ -7807,6 +8429,7 @@ fun WebBrowserScreen(
                             .clickable {
                                 showLinkContextModal = false
                                 pendingLongPressVideo = null
+                                pendingLongPressImage = null
                                 triggerDirectLongPressVideoDownload(lpVideo)
                             }
                     ) {
@@ -7819,6 +8442,61 @@ fun WebBrowserScreen(
                             Text(
                                 text = if (s.isEnglish) "Download video" else "Descargar vídeo",
                                 color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    if (lpImage != null || pendingLinkUrl.isNotBlank() || pendingLinkText.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                }
+                if (lpImage != null) {
+                    if (lpVideo == null) {
+                        Text(
+                            text = lpImage.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = kuro.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (lpImage.width > 0 && lpImage.height > 0) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "${lpImage.width} × ${lpImage.height}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                    Surface(
+                        color = if (lpVideo == null) kuro.accent else kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showLinkContextModal = false
+                                pendingLongPressVideo = null
+                                pendingLongPressImage = null
+                                triggerDirectLongPressImageDownload(lpImage)
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.CloudDownload,
+                                null,
+                                tint = if (lpVideo == null) Color.White else kuro.accent
+                            )
+                            Text(
+                                text = if (s.isEnglish) "Download image" else "Descargar imagen",
+                                color = if (lpVideo == null) Color.White else kuro.textPrimary,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
