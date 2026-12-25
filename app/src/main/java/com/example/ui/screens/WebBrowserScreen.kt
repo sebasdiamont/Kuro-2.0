@@ -205,6 +205,7 @@ import com.example.data.web.KuroWebTranslatorBridge
 import com.example.data.web.SniffedVideoStream
 import com.example.data.web.TelegramWebPhotoEngine
 import com.example.data.web.TelegramWebVideoEngine
+import com.example.data.web.UniversalPageVideoEngine
 import com.example.data.web.WebBlobChunkAssembler
 import com.example.data.web.WebInteractiveImageSelector
 import com.example.data.web.WebInteractiveVideoSelector
@@ -2688,12 +2689,22 @@ fun WebBrowserScreen(
                     }
                     if (isImageReq) {
                         webHolder.recordSniffedImage(tabIdSnapshot, reqUrl)
-                    } else if (WebPageVideoScanner.isLikelyVideoStreamUrl(reqUrl)) {
+                    } else if (UniversalPageVideoEngine.looksLikeVideoRequest(reqUrl, request.requestHeaders)) {
                         val uaHeader = request.requestHeaders?.get("User-Agent").orEmpty()
                         val refHeader = request.requestHeaders?.get("Referer").orEmpty().ifBlank { currentUrlSnapshot }
+                        val acceptHdr = request.requestHeaders?.entries
+                            ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }?.value.orEmpty()
+                        val fetchDestHdr = request.requestHeaders?.entries
+                            ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }?.value.orEmpty()
+                        val mimeHint = when {
+                            acceptHdr.contains("mpegurl", ignoreCase = true) -> "application/x-mpegURL"
+                            acceptHdr.contains("dash+xml", ignoreCase = true) -> "application/dash+xml"
+                            fetchDestHdr.equals("video", ignoreCase = true) || acceptHdr.contains("video/", ignoreCase = true) -> "video/mp4"
+                            else -> ""
+                        }
                         webHolder.recordSniffedVideo(
                             tabIdSnapshot,
-                            SniffedVideoStream(url = reqUrl, referer = refHeader, userAgent = uaHeader)
+                            SniffedVideoStream(url = reqUrl, referer = refHeader, userAgent = uaHeader, mimeHint = mimeHint)
                         )
                     }
                     null
@@ -2706,7 +2717,7 @@ fun WebBrowserScreen(
                 super.onLoadResource(view, url)
                 if (webHolder.isWebViewDead(view)) return
                 val u = url.orEmpty()
-                if (WebPageVideoScanner.isLikelyVideoStreamUrl(u)) {
+                if (UniversalPageVideoEngine.looksLikeVideoRequest(u, null)) {
                     webHolder.recordSniffedVideo(
                         webHolder.ioActiveTabId,
                         SniffedVideoStream(
@@ -2736,6 +2747,7 @@ fun WebBrowserScreen(
                 canGoBack = runCatching { view?.canGoBack() == true }.getOrDefault(false)
                 canGoForward = runCatching { view?.canGoForward() == true }.getOrDefault(false)
                 runCatching { view?.evaluateJavascript(blobHookJs, null) }
+                runCatching { view?.evaluateJavascript(UniversalPageVideoEngine.NETWORK_HOOK_JS, null) }
                 if (TelegramWebVideoEngine.isTelegramPageUrl(url)) {
                     TelegramWebVideoEngine.registerWebView(activeWebTabId, view)
                     runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
@@ -2747,6 +2759,7 @@ fun WebBrowserScreen(
                 super.onPageCommitVisible(view, url)
                 if (webHolder.isWebViewDead(view)) return
                 runCatching { view?.evaluateJavascript(blobHookJs, null) }
+                runCatching { view?.evaluateJavascript(UniversalPageVideoEngine.NETWORK_HOOK_JS, null) }
                 if (TelegramWebVideoEngine.isTelegramPageUrl(url)) {
                     TelegramWebVideoEngine.registerWebView(activeWebTabId, view)
                     runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
@@ -2757,6 +2770,7 @@ fun WebBrowserScreen(
                 super.doUpdateVisitedHistory(view, url, isReload)
                 if (webHolder.isWebViewDead(view)) return
                 runCatching { view?.evaluateJavascript(blobHookJs, null) }
+                runCatching { view?.evaluateJavascript(UniversalPageVideoEngine.NETWORK_HOOK_JS, null) }
                 if (TelegramWebVideoEngine.isTelegramPageUrl(url)) {
                     TelegramWebVideoEngine.registerWebView(activeWebTabId, view)
                     runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
@@ -2772,6 +2786,7 @@ fun WebBrowserScreen(
                 loadProgress = 100
                 runCatching { view?.evaluateJavascript("window.__kuroPilotPageLoaded = true;", null) }
                 runCatching { view?.evaluateJavascript(blobHookJs, null) }
+                runCatching { view?.evaluateJavascript(UniversalPageVideoEngine.NETWORK_HOOK_JS, null) }
                 if (TelegramWebVideoEngine.isTelegramPageUrl(url)) {
                     TelegramWebVideoEngine.registerWebView(activeWebTabId, view)
                     runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
@@ -5094,7 +5109,8 @@ fun WebBrowserScreen(
                                 if (isTelegramPage) {
                                     TelegramWebVideoEngine.registerWebView(activeWebTabId, webView)
                                 }
-                                webView.evaluateJavascript(WebPageVideoScanner.VIDEO_SCANNER_JS) { raw ->
+                                runCatching { webView.evaluateJavascript(UniversalPageVideoEngine.NETWORK_HOOK_JS, null) }
+                                webView.evaluateJavascript(UniversalPageVideoEngine.DEEP_SCAN_JS) { raw ->
                                     ioScope.launch {
                                         val tgItems = if (isTelegramPage) {
                                             TelegramWebVideoEngine.scanLiveWebView(
@@ -5106,7 +5122,8 @@ fun WebBrowserScreen(
                                                 tabId = activeWebTabId
                                             )
                                         } else emptyList()
-                                        val parsed = WebPageVideoScanner.parseScannedVideosJson(
+                                        val resolvedVideos = UniversalPageVideoEngine.scanAndResolve(
+                                            context = context,
                                             rawEvalResult = raw,
                                             pageUrl = currentPageUrl,
                                             pageTitle = currentPageTitle,
@@ -5114,14 +5131,8 @@ fun WebBrowserScreen(
                                             cookies = cookies,
                                             userAgent = ua
                                         )
-                                        val expanded = WebPageVideoScanner.expandHlsVariants(
-                                            items = parsed,
-                                            referer = currentPageUrl,
-                                            userAgent = ua,
-                                            cookies = cookies
-                                        )
                                         val tgUrls = tgItems.flatMap { it.options.map { opt -> opt.downloadUrl } }.toHashSet()
-                                        val merged = tgItems + expanded.filterNot { item ->
+                                        val merged = tgItems + resolvedVideos.filterNot { item ->
                                             item.options.all { opt -> opt.downloadUrl in tgUrls }
                                         }
                                         withContext(Dispatchers.Main) {
