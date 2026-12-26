@@ -274,6 +274,8 @@ object WebInteractiveImageSelector {
           var rescanTimer = null;
           var scrollScanTimer = null;
           var lastScrollScanAt = 0;
+          var lastShadowWalkAt = 0;
+          var cachedImgShadowRoots = [];
           var rafId = null;
           var touchStartX = 0;
           var touchStartY = 0;
@@ -958,25 +960,42 @@ object WebInteractiveImageSelector {
 
             // 1. <img> elements (including open shadow DOM and same-origin iframes)
             var imgs = [];
+            var nowMs = Date.now();
+            var refreshShadow = (nowMs - lastShadowWalkAt >= 800) || !cachedImgShadowRoots.length;
+            if (refreshShadow) {
+              lastShadowWalkAt = nowMs;
+              cachedImgShadowRoots = [];
+            }
             function walkImgs(root, depth) {
               if (!root || depth > 3) return;
               try {
                 var foundImgs = root.querySelectorAll('img');
                 for (var fi = 0; fi < foundImgs.length; fi++) imgs.push(foundImgs[fi]);
-                var allNodes = root.querySelectorAll('*');
-                var lim = Math.min(allNodes.length, 2000);
-                for (var ni = 0; ni < lim; ni++) {
-                  var n = allNodes[ni];
-                  if (n.shadowRoot) walkImgs(n.shadowRoot, depth + 1);
-                  if (n.tagName === 'IFRAME') {
-                    try {
-                      if (n.contentDocument) walkImgs(n.contentDocument, depth + 1);
-                    } catch (_) {}
+                var iframes = root.querySelectorAll('iframe');
+                for (var ii = 0; ii < iframes.length; ii++) {
+                  try {
+                    if (iframes[ii].contentDocument) walkImgs(iframes[ii].contentDocument, depth + 1);
+                  } catch (_) {}
+                }
+                if (refreshShadow) {
+                  var allNodes = root.querySelectorAll('*');
+                  var lim = Math.min(allNodes.length, 2000);
+                  for (var ni = 0; ni < lim; ni++) {
+                    var n = allNodes[ni];
+                    if (n.shadowRoot) {
+                      cachedImgShadowRoots.push(n.shadowRoot);
+                      walkImgs(n.shadowRoot, depth + 1);
+                    }
                   }
                 }
               } catch (_) {}
             }
             walkImgs(document, 0);
+            if (!refreshShadow && cachedImgShadowRoots.length) {
+              for (var sri = 0; sri < cachedImgShadowRoots.length; sri++) {
+                walkImgs(cachedImgShadowRoots[sri], 1);
+              }
+            }
             for (var i = 0; i < imgs.length; i++) {
               var img = imgs[i];
               if (img.closest && img.closest('#' + ROOT_ID)) continue;
@@ -1610,14 +1629,24 @@ object WebInteractiveImageSelector {
             selectAll: function() {
               scanCandidates();
               var items = [];
+              var keys = [];
               var seenKeys = {};
               for (var i = 0; i < candidates.length; i++) {
                 var c = candidates[i];
                 if (!seenKeys[c.key]) {
                   seenKeys[c.key] = true;
+                  keys.push(c.key);
                   items.push(serializeCandidate(c));
                 }
               }
+              for (var ci = 0; ci < chapterStates.length; ci++) {
+                if (chapterStates[ci].id === activeChapterId) {
+                  chapterStates[ci].keys = keys;
+                  break;
+                }
+              }
+              rebuildStateMaps();
+              syncPositionsAndBadges();
               if (BRIDGE && BRIDGE.onSelectAll) {
                 try { BRIDGE.onSelectAll(JSON.stringify(items)); } catch (e) {}
               }

@@ -220,7 +220,7 @@ object FastGalleryCbzEngine {
             val cancelled = AtomicBoolean(false)
             val finished = AtomicBoolean(false)
             val requestRef = AtomicReference<UrlRequest?>(null)
-            val baos = ByteArrayOutputStream(128 * 1024)
+            var baos = ByteArrayOutputStream(128 * 1024)
             var statusCode = 0
             var contentType: String? = null
             var retryAfter: String? = null
@@ -259,11 +259,15 @@ object FastGalleryCbzEngine {
                     retryAfter = findHeaderIgnoreCase(hdrMap, "retry-after")
                     cfMitigated = findHeaderIgnoreCase(hdrMap, "cf-mitigated")
                     val contentRange = findHeaderIgnoreCase(hdrMap, "content-range")
+                    val contentLen = findHeaderIgnoreCase(hdrMap, "content-length")?.toLongOrNull() ?: 0L
                     if (statusCode in 200..299) {
                         if (!headersNotified) {
                             headersNotified = true
                             onContentRange(statusCode, contentRange)
                             onHeaders200()
+                        }
+                        if (contentLen in (128L * 1024L + 1L)..(4L * 1024L * 1024L) && baos.size() == 0) {
+                            baos = ByteArrayOutputStream(contentLen.toInt())
                         }
                         val buf = ByteBuffer.allocateDirect(QUIC_DIRECT_BUF_BYTES)
                         request.read(buf)

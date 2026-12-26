@@ -566,7 +566,10 @@ object WebInteractiveVideoSelector {
                 return '';
             }
 
-            function scanCandidates() {
+            var lastShadowWalkAt = 0;
+            var cachedShadowRoots = [];
+
+            function scanCandidates(includeOffscreen) {
                 if (!active || suspended) return;
                 var found = [];
                 var seenKeys = Object.create(null);
@@ -601,30 +604,47 @@ object WebInteractiveVideoSelector {
 
                 // 1. All mounted <video> elements (including open shadow DOM and same-origin iframes)
                 var vids = [];
+                var nowMs = Date.now();
+                var refreshShadow = (nowMs - lastShadowWalkAt >= 800) || !cachedShadowRoots.length;
+                if (refreshShadow) {
+                    lastShadowWalkAt = nowMs;
+                    cachedShadowRoots = [];
+                }
                 var walkVideos = function(root, depth) {
                     if (!root || depth > 3) return;
                     try {
                         var list = root.querySelectorAll('video');
                         for (var i = 0; i < list.length; i++) vids.push(list[i]);
-                        var all = root.querySelectorAll('*');
-                        var lim = Math.min(all.length, 2500);
-                        for (var j = 0; j < lim; j++) {
-                            var node = all[j];
-                            if (node.shadowRoot) walkVideos(node.shadowRoot, depth + 1);
-                            if (node.tagName === 'IFRAME') {
-                                try {
-                                    if (node.contentDocument) walkVideos(node.contentDocument, depth + 1);
-                                } catch (_) {}
+                        var iframes = root.querySelectorAll('iframe');
+                        for (var ii = 0; ii < iframes.length; ii++) {
+                            try {
+                                if (iframes[ii].contentDocument) walkVideos(iframes[ii].contentDocument, depth + 1);
+                            } catch (_) {}
+                        }
+                        if (refreshShadow) {
+                            var all = root.querySelectorAll('*');
+                            var lim = Math.min(all.length, 2500);
+                            for (var j = 0; j < lim; j++) {
+                                var node = all[j];
+                                if (node.shadowRoot) {
+                                    cachedShadowRoots.push(node.shadowRoot);
+                                    walkVideos(node.shadowRoot, depth + 1);
+                                }
                             }
                         }
                     } catch (_) {}
                 };
                 walkVideos(document, 0);
+                if (!refreshShadow && cachedShadowRoots.length) {
+                    for (var sri = 0; sri < cachedShadowRoots.length; sri++) {
+                        walkVideos(cachedShadowRoots[sri], 1);
+                    }
+                }
 
                 for (var vi = 0; vi < vids.length; vi++) {
                     var v = vids[vi];
                     if (isTelegramIgnoredVideoEl(v, isTg)) continue;
-                    if (!isVisibleBox(v)) continue;
+                    if (!includeOffscreen && !isVisibleBox(v)) continue;
                     if (isTg) {
                         var vr = v.getBoundingClientRect ? v.getBoundingClientRect() : null;
                         if (vr && vr.width <= 64 && vr.height <= 64) continue;
@@ -639,8 +659,15 @@ object WebInteractiveVideoSelector {
                     }
                     var src = v.currentSrc || v.src || '';
                     if (!src) {
-                        var sn = v.querySelector('source[src]');
-                        if (sn) src = sn.getAttribute('src') || '';
+                        var sn = v.querySelector('source[src], source[data-src]');
+                        if (sn) src = sn.getAttribute('src') || sn.getAttribute('data-src') || '';
+                    }
+                    if (!src && v.getAttribute) {
+                        src = v.getAttribute('data-src') ||
+                            v.getAttribute('data-video') ||
+                            v.getAttribute('data-mp4') ||
+                            v.getAttribute('data-hls') ||
+                            v.getAttribute('data-stream') || '';
                     }
                     var abs = src ? absUrl(src) : '';
                     var meta = extractMeta(v);
@@ -736,7 +763,7 @@ object WebInteractiveVideoSelector {
                         var bNode = bubbles[bi];
                         if (bNode.closest && bNode.closest('.media-viewer-whole, #MediaViewer, .MediaViewer')) continue;
                         if (isTelegramIgnoredVideoEl(bNode, isTg)) continue;
-                        if (!isVisibleBox(bNode)) continue;
+                        if (!includeOffscreen && !isVisibleBox(bNode)) continue;
                         var isVidBubble = false;
                         if (bNode.classList.contains('media-video') || bNode.classList.contains('video-player') ||
                             bNode.classList.contains('media-round') || bNode.classList.contains('media-gif') ||
@@ -857,11 +884,14 @@ object WebInteractiveVideoSelector {
                                     }
                                 }
                             }, { passive: true });
+                            box.addEventListener('touchcancel', function() {
+                                touchMoved = false;
+                            }, { passive: true });
                             box.addEventListener('click', function(ev) {
                                 if (!active || suspended) return;
                                 ev.preventDefault();
                                 ev.stopPropagation();
-                                if (touchMoved) return;
+                                if (touchMoved) { touchMoved = false; return; }
                                 // Optimistic local toggle for immediate badge response across fast scrolling
                                 var idxExisting = selectedKeys.indexOf(cand.key);
                                 if (idxExisting !== -1) {
@@ -893,6 +923,11 @@ object WebInteractiveVideoSelector {
                     } else {
                         box.classList.remove('selected');
                         parts.push('+ Vídeo');
+                    }
+                    if (c.height >= 240) {
+                        parts.push(c.height + 'p');
+                    } else if (c.url && c.url.toLowerCase().indexOf('.m3u8') !== -1) {
+                        parts.push('HLS');
                     }
                     if (c.duration) parts.push(c.duration);
                     var szTxt = formatShortBytes(c.sizeBytes);
@@ -1017,11 +1052,16 @@ object WebInteractiveVideoSelector {
                     }
                 },
                 selectAll: function() {
-                    scanCandidates();
+                    scanCandidates(true);
                     var list = [];
+                    var keys = [];
                     for (var i = 0; i < candidates.length; i++) {
                         list.push(serializeCandidate(candidates[i]));
+                        keys.push(candidates[i].key);
                     }
+                    selectedKeys = keys;
+                    rebuildOrderMap();
+                    syncPositionsAndBadges();
                     if (BRIDGE && BRIDGE.onSelectAllVideos) {
                         try { BRIDGE.onSelectAllVideos(JSON.stringify(list)); } catch (_) {}
                     }
