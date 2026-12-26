@@ -92,6 +92,109 @@ object OnlineVideoDownloaderService {
                 return@withContext Result.failure(IllegalArgumentException("Pega un enlace de vídeo válido."))
             }
             val platform = detectPlatformLabel(cleanUrl)
+            val memoryRecord = VideoSiteStrategyMemory.getRecordForUrl(context, cleanUrl)
+            val rememberedSites = VideoSiteStrategyMemory.getRememberedDownloaderSites(context, cleanUrl)
+            val failedRememberedHosts = mutableSetOf<String>()
+            var alreadyTriedYtdlp = false
+            var alreadyTriedOffscreenWebView = false
+            var alreadyTriedDirectHtml = false
+
+            val siteCookies = HiddenWebViewHost.getCookiesForUrl(cleanUrl).ifBlank {
+                val ckDom = UniversalVideoExtractorEngine.cookieDomainForUrl(cleanUrl).removePrefix(".")
+                HiddenWebViewHost.getCookiesForUrl("https://www.$ckDom/").ifBlank {
+                    HiddenWebViewHost.getCookiesForUrl("https://$ckDom/")
+                }
+            }
+
+            // 0. Try the last working strategy or remembered downloader page FIRST for this host/brand!
+            if (memoryRecord?.preferredStrategy != null && platform != "YouTube") {
+                when (memoryRecord.preferredStrategy) {
+                    VideoExtractionStrategy.WEB_DOWNLOADER_SITE -> {
+                        for (siteRec in rememberedSites) {
+                            onStatus("Usando página recordada (${siteRec.host}) para $platform…")
+                            val manualTry = DynamicWebSearchVideoDownloader.resolveWithManualDownloaderPage(
+                                context = context,
+                                videoUrl = cleanUrl,
+                                downloaderPageUrl = siteRec.url,
+                                adGuardEnabled = adGuardEnabled,
+                                onStatus = onStatus
+                            )
+                            val verified = manualTry?.let { filterPlayableMediaItems(it.videos) }.orEmpty()
+                            if (manualTry != null && verified.isNotEmpty()) {
+                                VideoSiteStrategyMemory.recordStrategySuccess(
+                                    context = context,
+                                    rawVideoUrl = cleanUrl,
+                                    strategy = VideoExtractionStrategy.WEB_DOWNLOADER_SITE,
+                                    downloaderPageUrl = siteRec.url
+                                )
+                                return@withContext Result.success(
+                                    attachYtdlpFallbackSource(
+                                        manualTry.copy(
+                                            videos = verified,
+                                            serviceUsed = "${siteRec.host} (Recordado)"
+                                        ),
+                                        cleanUrl
+                                    )
+                                )
+                            } else {
+                                failedRememberedHosts += siteRec.host.lowercase(Locale.ROOT).removePrefix("www.")
+                                VideoSiteStrategyMemory.recordStrategyFailure(
+                                    context = context,
+                                    rawVideoUrl = cleanUrl,
+                                    strategy = VideoExtractionStrategy.WEB_DOWNLOADER_SITE,
+                                    downloaderHost = siteRec.host
+                                )
+                                onStatus("${siteRec.host} no funcionó esta vez · Probando otras opciones…")
+                            }
+                        }
+                    }
+                    VideoExtractionStrategy.YTDLP -> {
+                        alreadyTriedYtdlp = true
+                        onStatus("Usando motor recordado (yt-dlp) para $platform…")
+                        UniversalVideoExtractorEngine.resolveUniversalWithYtdlp(
+                            context = context,
+                            cleanUrl = cleanUrl,
+                            platform = platform,
+                            cookies = siteCookies,
+                            preferYtdlpDownload = true,
+                            onStatus = onStatus
+                        )?.let { resolved ->
+                            VideoSiteStrategyMemory.recordStrategySuccess(
+                                context = context,
+                                rawVideoUrl = cleanUrl,
+                                strategy = VideoExtractionStrategy.YTDLP,
+                                preferYtdlpDownload = true
+                            )
+                            return@withContext Result.success(resolved)
+                        }
+                        VideoSiteStrategyMemory.recordStrategyFailure(context, cleanUrl, VideoExtractionStrategy.YTDLP)
+                        onStatus("El motor recordado falló · Probando alternativas…")
+                    }
+                    VideoExtractionStrategy.OFFSCREEN_WEBVIEW -> {
+                        alreadyTriedOffscreenWebView = true
+                        onStatus("Usando reproductor recordado para $platform…")
+                        resolveViaOffscreenWebView(context, cleanUrl, platform, adGuardEnabled)?.let { resolved ->
+                            val expanded = runCatching {
+                                WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
+                            }.getOrDefault(resolved.videos)
+                            val verified = filterPlayableMediaItems(expanded)
+                            if (verified.isNotEmpty()) {
+                                VideoSiteStrategyMemory.recordStrategySuccess(
+                                    context = context,
+                                    rawVideoUrl = cleanUrl,
+                                    strategy = VideoExtractionStrategy.OFFSCREEN_WEBVIEW
+                                )
+                                return@withContext Result.success(
+                                    attachYtdlpFallbackSource(resolved.copy(videos = verified), cleanUrl)
+                                )
+                            }
+                        }
+                        VideoSiteStrategyMemory.recordStrategyFailure(context, cleanUrl, VideoExtractionStrategy.OFFSCREEN_WEBVIEW)
+                        onStatus("El reproductor recordado falló · Probando alternativas…")
+                    }
+                    else -> Unit
+                }
+            }
 
             // 1. Direct video file / HLS stream probe (only when URL looks like direct media or generic web link)
             val looksDirect = WebPageVideoScanner.isLikelyVideoStreamUrl(cleanUrl)
@@ -127,6 +230,7 @@ object OnlineVideoDownloaderService {
                         )
                     )
                     val expanded = if (isHls) WebPageVideoScanner.expandHlsVariants(listOf(baseItem), cleanUrl, BROWSER_UA) else listOf(baseItem)
+                    VideoSiteStrategyMemory.recordStrategySuccess(context, cleanUrl, VideoExtractionStrategy.DIRECT_PROBE)
                     return@withContext Result.success(
                         ResolvedVideoSource(
                             pageUrl = cleanUrl,
@@ -176,25 +280,32 @@ object OnlineVideoDownloaderService {
                     }
                 }
             } else {
-                try {
-                    resolveDirectPlatformOrHtml(cleanUrl, platform)?.let { (resolved, softDiagnostic) ->
-                        if (softDiagnostic != null && platformDiagnostic == null) {
-                            platformDiagnostic = softDiagnostic
-                        }
-                        if (resolved != null) {
-                            val expanded = runCatching {
-                                WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, DESKTOP_UA)
-                            }.getOrDefault(resolved.videos)
-                            val verified = filterPlayableMediaItems(expanded)
-                            if (verified.isNotEmpty()) {
-                                return@withContext Result.success(
-                                    attachYtdlpFallbackSource(resolved.copy(videos = verified), cleanUrl)
-                                )
+                if (!alreadyTriedDirectHtml) {
+                    try {
+                        resolveDirectPlatformOrHtml(cleanUrl, platform)?.let { (resolved, softDiagnostic) ->
+                            if (softDiagnostic != null && platformDiagnostic == null) {
+                                platformDiagnostic = softDiagnostic
+                            }
+                            if (resolved != null) {
+                                val expanded = runCatching {
+                                    WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, DESKTOP_UA)
+                                }.getOrDefault(resolved.videos)
+                                val verified = filterPlayableMediaItems(expanded)
+                                if (verified.isNotEmpty()) {
+                                    VideoSiteStrategyMemory.recordStrategySuccess(
+                                        context,
+                                        cleanUrl,
+                                        VideoExtractionStrategy.DIRECT_HTML
+                                    )
+                                    return@withContext Result.success(
+                                        attachYtdlpFallbackSource(resolved.copy(videos = verified), cleanUrl)
+                                    )
+                                }
                             }
                         }
+                    } catch (diag: PlatformDiagnosticException) {
+                        platformDiagnostic = diag.message
                     }
-                } catch (diag: PlatformDiagnosticException) {
-                    platformDiagnostic = diag.message
                 }
 
                 if (platform == "Telegram" && !platformDiagnostic.isNullOrBlank()) {
@@ -202,13 +313,8 @@ object OnlineVideoDownloaderService {
                 }
 
                 // 3. Universal yt-dlp engine (handles Instagram Reels/Posts/Stories, Facebook, Reddit, Twitch, etc.)
-                val siteCookies = HiddenWebViewHost.getCookiesForUrl(cleanUrl).ifBlank {
-                    val ckDom = UniversalVideoExtractorEngine.cookieDomainForUrl(cleanUrl).removePrefix(".")
-                    HiddenWebViewHost.getCookiesForUrl("https://www.$ckDom/").ifBlank {
-                        HiddenWebViewHost.getCookiesForUrl("https://$ckDom/")
-                    }
-                }
-                if (platform == "Instagram") {
+                if (platform == "Instagram" && !alreadyTriedYtdlp) {
+                    alreadyTriedYtdlp = true
                     UniversalVideoExtractorEngine.resolveUniversalWithYtdlp(
                         context = context,
                         cleanUrl = cleanUrl,
@@ -217,26 +323,39 @@ object OnlineVideoDownloaderService {
                         preferYtdlpDownload = true,
                         onStatus = onStatus
                     )?.let { resolved ->
+                        VideoSiteStrategyMemory.recordStrategySuccess(
+                            context,
+                            cleanUrl,
+                            VideoExtractionStrategy.YTDLP,
+                            preferYtdlpDownload = true
+                        )
                         return@withContext Result.success(resolved)
                     }
                 }
 
                 // 4. Offscreen WebView capture directly on the source video URL (catches JS players & XHR streams)
-                onStatus("Capturando stream en el enlace ($platform)…")
-                resolveViaOffscreenWebView(context, cleanUrl, platform, adGuardEnabled)?.let { resolved ->
-                    val expanded = runCatching {
-                        WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
-                    }.getOrDefault(resolved.videos)
-                    val verified = filterPlayableMediaItems(expanded)
-                    if (verified.isNotEmpty()) {
-                        return@withContext Result.success(
-                            attachYtdlpFallbackSource(resolved.copy(videos = verified), cleanUrl)
-                        )
+                if (!alreadyTriedOffscreenWebView) {
+                    onStatus("Capturando stream en el enlace ($platform)…")
+                    resolveViaOffscreenWebView(context, cleanUrl, platform, adGuardEnabled)?.let { resolved ->
+                        val expanded = runCatching {
+                            WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
+                        }.getOrDefault(resolved.videos)
+                        val verified = filterPlayableMediaItems(expanded)
+                        if (verified.isNotEmpty()) {
+                            VideoSiteStrategyMemory.recordStrategySuccess(
+                                context,
+                                cleanUrl,
+                                VideoExtractionStrategy.OFFSCREEN_WEBVIEW
+                            )
+                            return@withContext Result.success(
+                                attachYtdlpFallbackSource(resolved.copy(videos = verified), cleanUrl)
+                            )
+                        }
                     }
                 }
 
                 // 5. Universal yt-dlp rescue for ANY remaining site (Facebook, Reddit, Vimeo, Twitch, Rumble, etc.)
-                if (platform != "Instagram") {
+                if (platform != "Instagram" && !alreadyTriedYtdlp) {
                     UniversalVideoExtractorEngine.resolveUniversalWithYtdlp(
                         context = context,
                         cleanUrl = cleanUrl,
@@ -245,6 +364,12 @@ object OnlineVideoDownloaderService {
                         preferYtdlpDownload = true,
                         onStatus = onStatus
                     )?.let { resolved ->
+                        VideoSiteStrategyMemory.recordStrategySuccess(
+                            context,
+                            cleanUrl,
+                            VideoExtractionStrategy.YTDLP,
+                            preferYtdlpDownload = true
+                        )
                         return@withContext Result.success(resolved)
                     }
                 }
@@ -255,6 +380,7 @@ object OnlineVideoDownloaderService {
                 context = context,
                 videoUrl = cleanUrl,
                 adGuardEnabled = adGuardEnabled,
+                excludedHosts = failedRememberedHosts,
                 onStatus = onStatus
             )?.let { resolved ->
                 val verified = filterPlayableMediaItems(resolved.videos)
@@ -311,8 +437,20 @@ object OnlineVideoDownloaderService {
                 onStatus = onStatus
             )
             if (resolved != null) {
+                VideoSiteStrategyMemory.recordStrategySuccess(
+                    context = context,
+                    rawVideoUrl = cleanVideoUrl,
+                    strategy = VideoExtractionStrategy.WEB_DOWNLOADER_SITE,
+                    downloaderPageUrl = cleanPageUrl
+                )
                 Result.success(resolved)
             } else {
+                VideoSiteStrategyMemory.recordStrategyFailure(
+                    context = context,
+                    rawVideoUrl = cleanVideoUrl,
+                    strategy = VideoExtractionStrategy.WEB_DOWNLOADER_SITE,
+                    downloaderHost = host
+                )
                 Result.failure(
                     IllegalStateException(
                         "No se pudo extraer automáticamente el vídeo desde $host. " +

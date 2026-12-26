@@ -257,22 +257,51 @@ object DynamicWebSearchVideoDownloader {
         context: Context,
         videoUrl: String,
         adGuardEnabled: Boolean,
+        excludedHosts: Set<String> = emptySet(),
         onStatus: (String) -> Unit = {}
     ): ResolvedVideoSource? {
         val platformInfo = recognizePlatform(videoUrl)
-        onStatus("Buscando servicios en línea actualizados para ${platformInfo.label}…")
+        val normalizedExcluded = excludedHosts.map { it.lowercase(Locale.ROOT).removePrefix("www.") }.toSet()
 
+        // 0. Check remembered working third-party downloader sites for this host/brand first
+        val rememberedSites = VideoSiteStrategyMemory.getRememberedDownloaderSites(context, videoUrl)
+            .filter { it.host.lowercase(Locale.ROOT).removePrefix("www.") !in normalizedExcluded }
+
+        onStatus("Buscando servicios en línea actualizados para ${platformInfo.label}…")
         val discoveredSites = discoverDownloaderSites(
             context = context,
             platformInfo = platformInfo,
             adGuardEnabled = adGuardEnabled
         )
-        if (discoveredSites.isEmpty()) return null
 
-        val maxCandidates = discoveredSites.take(4)
+        val rememberedAsDiscovered = rememberedSites.mapIndexed { idx, rec ->
+            DiscoveredDownloaderSite(
+                url = rec.url,
+                host = rec.host,
+                title = "${rec.host} (Recordado)",
+                score = 10_000 - idx
+            )
+        }
+        val mergedCandidates = (rememberedAsDiscovered + discoveredSites)
+            .filter { it.host.lowercase(Locale.ROOT).removePrefix("www.") !in normalizedExcluded }
+            .distinctBy { it.host.lowercase(Locale.ROOT).removePrefix("www.") }
+            .sortedWith(
+                compareByDescending<DiscoveredDownloaderSite> {
+                    it.score >= 9_000
+                }.thenBy {
+                    VideoSiteStrategyMemory.isHostRecentlyFailed(context, videoUrl, it.host)
+                }.thenByDescending {
+                    it.score
+                }
+            )
+
+        if (mergedCandidates.isEmpty()) return null
+
+        val maxCandidates = mergedCandidates.take(6)
         var unverifiedFallback: ResolvedVideoSource? = null
+        var unverifiedSite: DiscoveredDownloaderSite? = null
 
-        val result = withTimeoutOrNull(26_000L) {
+        val result = withTimeoutOrNull(30_000L) {
             for (batchStart in maxCandidates.indices step 2) {
                 val batch = maxCandidates.subList(batchStart, minOf(batchStart + 2, maxCandidates.size))
                 val batchLabel = batch.joinToString(" · ") { it.host }
@@ -289,25 +318,59 @@ object DynamicWebSearchVideoDownloader {
                                     adGuardEnabled = adGuardEnabled,
                                     timeoutMs = 13_500L
                                 )
-                            }.getOrNull() ?: return@async null
+                            }.getOrNull()
+                            if (candidate == null) {
+                                VideoSiteStrategyMemory.recordStrategyFailure(
+                                    context = context,
+                                    rawVideoUrl = videoUrl,
+                                    strategy = VideoExtractionStrategy.WEB_DOWNLOADER_SITE,
+                                    downloaderHost = site.host
+                                )
+                                return@async null
+                            }
 
                             val expanded = runCatching {
                                 WebPageVideoScanner.expandHlsVariants(candidate.videos, site.url, MOBILE_UA)
                             }.getOrDefault(candidate.videos)
                             val updated = candidate.copy(videos = expanded)
-                            updated to verifyAnyOptionReachable(updated)
+                            val reachable = verifyAnyOptionReachable(updated)
+                            if (reachable) {
+                                VideoSiteStrategyMemory.recordStrategySuccess(
+                                    context = context,
+                                    rawVideoUrl = videoUrl,
+                                    strategy = VideoExtractionStrategy.WEB_DOWNLOADER_SITE,
+                                    downloaderPageUrl = site.url
+                                )
+                            } else if (updated.videos.none { it.options.isNotEmpty() }) {
+                                VideoSiteStrategyMemory.recordStrategyFailure(
+                                    context = context,
+                                    rawVideoUrl = videoUrl,
+                                    strategy = VideoExtractionStrategy.WEB_DOWNLOADER_SITE,
+                                    downloaderHost = site.host
+                                )
+                            }
+                            Triple(site, updated, reachable)
                         }
                     }.awaitAll()
                 }
-                for (pair in batchResults) {
-                    val (updated, reachable) = pair ?: continue
+                for (triple in batchResults) {
+                    val (site, updated, reachable) = triple ?: continue
                     if (reachable) return@withTimeoutOrNull updated
                     if (unverifiedFallback == null && updated.videos.any { it.options.isNotEmpty() }) {
                         unverifiedFallback = updated
+                        unverifiedSite = site
                     }
                 }
             }
             unverifiedFallback
+        }
+        if (result == null && unverifiedFallback != null && unverifiedSite != null) {
+            VideoSiteStrategyMemory.recordStrategySuccess(
+                context = context,
+                rawVideoUrl = videoUrl,
+                strategy = VideoExtractionStrategy.WEB_DOWNLOADER_SITE,
+                downloaderPageUrl = unverifiedSite?.url
+            )
         }
         return result ?: unverifiedFallback
     }

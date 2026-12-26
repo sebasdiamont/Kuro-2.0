@@ -96,6 +96,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GppBad
 import androidx.compose.material.icons.filled.History
@@ -148,6 +149,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -201,7 +203,9 @@ import com.example.data.model.WebTabState
 import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.AdGuardDnsBlocker
 import com.example.data.web.BraveShieldsEngine
+import com.example.data.web.ChromeExtensionEngine
 import com.example.data.web.DetectedWebVideoItem
+import com.example.data.web.InstalledChromeExtension
 import com.example.data.web.DeviceDownloadExporter
 import com.example.data.web.DocumentWebTranslatorEngine
 import com.example.data.web.ExternalDownloadDestination
@@ -455,6 +459,10 @@ class PersistentKuroWebHolder(
     var onLongPressLinkDetails: ((url: String, text: String, imgUrl: String, type: Int) -> Unit)? = null
     var onLongPressVideoDetails: ((video: LongPressVideoCandidate?, url: String, text: String, imgUrl: String, type: Int) -> Unit)? = null
     var onLongPressImageDetails: ((image: LongPressImageCandidate?, video: LongPressVideoCandidate?, url: String, text: String, imgUrl: String, type: Int) -> Unit)? = null
+    var onExtensionOpenTab: ((String) -> Unit)? = null
+    var onExtensionNavigateActiveTab: ((String) -> Unit)? = null
+    var onExtensionReloadActiveTab: (() -> Unit)? = null
+    var onExtensionOpenOptions: ((String) -> Unit)? = null
 
     fun isWebViewDead(wv: WebView?): Boolean = wv == null || deadWebViews.contains(wv)
 
@@ -462,6 +470,7 @@ class PersistentKuroWebHolder(
         if (wv == null) return
         if (!deadWebViews.add(wv)) return
         TelegramWebVideoEngine.unregisterWebView(wv)
+        ChromeExtensionEngine.unregisterWebView(wv)
         runCatching {
             wv.removeJavascriptInterface(InPageWebTranslator.JS_BRIDGE_NAME)
             wv.removeJavascriptInterface("__kuroBrowserDl")
@@ -470,6 +479,7 @@ class PersistentKuroWebHolder(
             wv.removeJavascriptInterface(WebInteractiveVideoSelector.JS_BRIDGE_NAME)
             wv.removeJavascriptInterface(TelegramWebVideoEngine.JS_BRIDGE_NAME)
             wv.removeJavascriptInterface(TelegramWebPhotoEngine.JS_BRIDGE_NAME)
+            wv.removeJavascriptInterface(ChromeExtensionEngine.JS_BRIDGE_NAME)
         }
         runCatching { wv.webViewClient = WebViewClient() }
         runCatching { wv.webChromeClient = null }
@@ -607,6 +617,7 @@ class PersistentKuroWebHolder(
         if (existing != null && !isWebViewDead(existing)) {
             activeWebView = existing
             TelegramWebVideoEngine.registerWebView(tabId, existing)
+            ChromeExtensionEngine.registerActiveTabWebView(existing)
             runCatching { existing.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
             tabPool.values.forEach { other ->
                 if (other !== existing && !isWebViewDead(other)) {
@@ -622,6 +633,7 @@ class PersistentKuroWebHolder(
         tabPool[tabId] = created
         activeWebView = created
         TelegramWebVideoEngine.registerWebView(tabId, created)
+        ChromeExtensionEngine.registerActiveTabWebView(created)
 
         // Enforce strict memory bound (max 2 live WebViews to avoid Chromium OOM kills)
         while (tabPool.size > maxLiveTabs) {
@@ -919,6 +931,26 @@ class PersistentKuroWebHolder(
             }
         }
         wv.addJavascriptInterface(videoSelectBridge, WebInteractiveVideoSelector.JS_BRIDGE_NAME)
+        wv.addJavascriptInterface(
+            ChromeExtensionEngine.createJavascriptBridge(
+                context = context,
+                onOpenTab = { url -> onExtensionOpenTab?.invoke(url) },
+                onNavigateActiveTab = { url -> onExtensionNavigateActiveTab?.invoke(url) },
+                onReloadActiveTab = { onExtensionReloadActiveTab?.invoke() },
+                onOpenExtensionOptions = { extId -> onExtensionOpenOptions?.invoke(extId) }
+            ),
+            ChromeExtensionEngine.JS_BRIDGE_NAME
+        )
+        wv.addJavascriptInterface(
+            ChromeExtensionEngine.createJavascriptBridge(
+                context = context,
+                onOpenTab = { url -> onExtensionOpenTab?.invoke(url) },
+                onNavigateActiveTab = { url -> onExtensionNavigateActiveTab?.invoke(url) },
+                onReloadActiveTab = { onExtensionReloadActiveTab?.invoke() },
+                onOpenExtensionOptions = { extId -> onExtensionOpenOptions?.invoke(extId) }
+            ),
+            ChromeExtensionEngine.JS_BRIDGE_NAME
+        )
         var lastTouchX = 0f
         var lastTouchY = 0f
         var downTouchX = 0f
@@ -2372,6 +2404,10 @@ fun WebBrowserScreen(
     var showTabSwitcherSheet by remember { mutableStateOf(false) }
     var showToolsSheet by remember { mutableStateOf(false) }
     var showBraveShieldsSheet by remember { mutableStateOf(false) }
+    var showExtensionsManagerSheet by remember { mutableStateOf(false) }
+    var activeExtensionModal by remember { mutableStateOf<Pair<InstalledChromeExtension, Boolean>?>(null) }
+    var isInstallingStoreExt by remember { mutableStateOf(false) }
+    val installedExtensions by ChromeExtensionEngine.extensionsFlow.collectAsState()
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
     var showBrowserSettingsSheet by remember { mutableStateOf(false) }
@@ -2484,6 +2520,8 @@ fun WebBrowserScreen(
 
     SideEffect {
         BraveShieldsEngine.ensureInitializedFromDisk(context)
+        ChromeExtensionEngine.ensureInitialized(context)
+        ChromeExtensionEngine.registerActiveTabWebView(webView)
         webHolder.ioActiveLoadedUrl = activeLoadedUrl
         webHolder.ioAdGuardEnabled = settings.adGuardDnsEnabled
         webHolder.ioBraveShieldsEnabled = settings.braveShieldsEnabled
@@ -2491,6 +2529,17 @@ fun WebBrowserScreen(
         webHolder.ioBlockPopups = settings.adGuardBlockPopups
         webHolder.ioAllowOnceHost = allowOnceHost
         webHolder.ioActiveTabId = activeWebTabId
+        webHolder.onExtensionOpenTab = { targetUrl -> onNewTab(targetUrl) }
+        webHolder.onExtensionNavigateActiveTab = { targetUrl ->
+            onOpenUrl(targetUrl)
+            webView.loadUrl(targetUrl)
+        }
+        webHolder.onExtensionReloadActiveTab = { webView.reload() }
+        webHolder.onExtensionOpenOptions = { extId ->
+            ChromeExtensionEngine.listExtensions(context).firstOrNull { it.id == extId }?.let { ext ->
+                activeExtensionModal = ext to true
+            }
+        }
     }
 
     fun queueExternalHttpDownload(
@@ -4685,15 +4734,23 @@ fun WebBrowserScreen(
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 return try {
                     val reqUrl = request?.url?.toString().orEmpty()
-                    val host = request?.url?.host?.lowercase(Locale.ROOT) ?: return null
+                    val fetchDestHdr = request?.requestHeaders?.entries
+                        ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }?.value.orEmpty()
                     val currentUrlSnapshot = webHolder.ioActiveLoadedUrl
+                    ChromeExtensionEngine.maybeInterceptRequest(
+                        context = context,
+                        reqUrl = reqUrl,
+                        pageUrl = currentUrlSnapshot,
+                        resourceType = fetchDestHdr
+                    )?.let { extResp -> return extResp }
+                    val host = request?.url?.host?.lowercase(Locale.ROOT) ?: return null
                     val adGuardOn = webHolder.ioAdGuardEnabled
                     val braveOn = webHolder.ioBraveShieldsEnabled
                     val braveAggressive = webHolder.ioBraveShieldsAggressive
                     val allowedOnce = host == webHolder.ioAllowOnceHost
                     val tabIdSnapshot = webHolder.ioActiveTabId
                     val isImageReq = reqUrl.startsWith("http", ignoreCase = true) &&
-                        (request.requestHeaders?.get("Sec-Fetch-Dest").equals("image", ignoreCase = true) ||
+                        (fetchDestHdr.equals("image", ignoreCase = true) ||
                             SNIFFED_IMAGE_EXT_REGEX.containsMatchIn(reqUrl))
 
                     val isShieldOn = adGuardOn || braveOn
@@ -4796,6 +4853,9 @@ fun WebBrowserScreen(
                     runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
                 }
                 injectAdGuardShield(view, url)
+                ChromeExtensionEngine.buildPageInjectionJs(context, url, setOf("document_start"))?.let { extStartJs ->
+                    runCatching { view?.evaluateJavascript(extStartJs, null) }
+                }
             }
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
@@ -4806,6 +4866,9 @@ fun WebBrowserScreen(
                 if (TelegramWebVideoEngine.isTelegramPageUrl(url)) {
                     TelegramWebVideoEngine.registerWebView(activeWebTabId, view)
                     runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
+                }
+                ChromeExtensionEngine.buildPageInjectionJs(context, url, setOf("document_start"))?.let { extStartJs ->
+                    runCatching { view?.evaluateJavascript(extStartJs, null) }
                 }
             }
 
@@ -4835,6 +4898,13 @@ fun WebBrowserScreen(
                     runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
                 }
                 injectAdGuardShield(view, url)
+                ChromeExtensionEngine.buildPageInjectionJs(
+                    context,
+                    url,
+                    setOf("document_start", "document_end", "document_idle")
+                )?.let { extFullJs ->
+                    runCatching { view?.evaluateJavascript(extFullJs, null) }
+                }
                 ioScope.launch(Dispatchers.IO) {
                     HiddenWebViewHost.flushCookies()
                 }
@@ -6227,6 +6297,130 @@ fun WebBrowserScreen(
                                     showBraveShieldsSheet = true
                                 }
                             )
+                            val activeExtCount = installedExtensions.count { it.enabled }
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = s.t("Extensiones Chrome", "Chrome Extensions"),
+                                            color = kuro.textPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        if (activeExtCount > 0) {
+                                            Text(
+                                                text = "$activeExtCount",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kuro.accent,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Extension,
+                                        null,
+                                        tint = if (activeExtCount > 0) kuro.accent else kuro.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    showExtensionsManagerSheet = true
+                                }
+                            )
+                            val quickPopupExts = installedExtensions.filter { it.enabled && it.hasPopup }.take(3)
+                            quickPopupExts.forEach { qExt ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "  ${qExt.name}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.PlayArrow,
+                                            null,
+                                            tint = kuro.accent.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showChromeOverflowMenu = false
+                                        activeExtensionModal = qExt to false
+                                    }
+                                )
+                            }
+                            val activeExtCount = installedExtensions.count { it.enabled }
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = s.t("Extensiones Chrome", "Chrome Extensions"),
+                                            color = kuro.textPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        if (activeExtCount > 0) {
+                                            Text(
+                                                text = "$activeExtCount",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kuro.accent,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Extension,
+                                        null,
+                                        tint = if (activeExtCount > 0) kuro.accent else kuro.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showChromeOverflowMenu = false
+                                    showExtensionsManagerSheet = true
+                                }
+                            )
+                            val quickPopupExts = installedExtensions.filter { it.enabled && it.hasPopup }.take(3)
+                            quickPopupExts.forEach { qExt ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "  ${qExt.name}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.PlayArrow,
+                                            null,
+                                            tint = kuro.accent.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showChromeOverflowMenu = false
+                                        activeExtensionModal = qExt to false
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(s.t("Borrar caché 100% (con sesiones)", "Clear 100% cache (keep logins)"), color = kuro.accent, fontWeight = FontWeight.Medium) },
                                 leadingIcon = { Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(20.dp)) },
@@ -6297,6 +6491,154 @@ fun WebBrowserScreen(
                         modifier = Modifier.size(26.dp)
                     ) {
                         Icon(Icons.Default.Close, null, tint = kuro.textMuted, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+        }
+
+        // One-tap Chrome Web Store install helper bar when browsing an extension detail page
+        val currentStoreUrl = activeLoadedUrl.ifBlank { currentUrl.orEmpty() }
+        val isChromeStoreDetail = currentUrl != null && ChromeExtensionEngine.isChromeWebStoreDetailUrl(currentStoreUrl)
+        val matchedStoreExtId = if (isChromeStoreDetail) ChromeExtensionEngine.extractChromeStoreExtensionId(currentStoreUrl) else null
+        val alreadyInstalledFromStore = matchedStoreExtId != null && installedExtensions.any { it.id == matchedStoreExtId }
+        AnimatedVisibility(visible = isChromeStoreDetail && matchedStoreExtId != null) {
+            Surface(
+                color = kuro.accentSubtle.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.6.dp, kuro.accent.copy(alpha = 0.5f))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Default.Extension, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = if (alreadyInstalledFromStore) {
+                            s.t("Extensión ya instalada en Kuro", "Extension installed in Kuro")
+                        } else {
+                            s.t("¿Instalar esta extensión en Kuro?", "Install this extension in Kuro?")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = kuro.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!alreadyInstalledFromStore) {
+                        Button(
+                            enabled = !isInstallingStoreExt,
+                            onClick = {
+                                if (!isInstallingStoreExt && matchedStoreExtId != null) {
+                                    isInstallingStoreExt = true
+                                    ioScope.launch {
+                                        val res = ChromeExtensionEngine.installFromInput(context, currentStoreUrl)
+                                        isInstallingStoreExt = false
+                                        res.onSuccess { ext ->
+                                            showMessageState(s.t("Instalada: ${ext.name}", "Installed: ${ext.name}"))
+                                            showExtensionsManagerSheet = true
+                                        }.onFailure { err ->
+                                            showMessageState(err.message ?: s.t("No se pudo instalar desde Store", "Could not install from Store"))
+                                        }
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent, contentColor = Color.White),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.heightIn(min = 30.dp)
+                        ) {
+                            Text(
+                                text = if (isInstallingStoreExt) s.t("Instalando...", "Installing...") else s.t("Instalar", "Install"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { showExtensionsManagerSheet = true },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.heightIn(min = 30.dp)
+                        ) {
+                            Text(
+                                text = s.t("Administrar", "Manage"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.accent
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // One-tap Chrome Web Store install helper bar when browsing an extension detail page
+        val currentStoreUrl = activeLoadedUrl.ifBlank { currentUrl.orEmpty() }
+        val isChromeStoreDetail = currentUrl != null && ChromeExtensionEngine.isChromeWebStoreDetailUrl(currentStoreUrl)
+        val matchedStoreExtId = if (isChromeStoreDetail) ChromeExtensionEngine.extractChromeStoreExtensionId(currentStoreUrl) else null
+        val alreadyInstalledFromStore = matchedStoreExtId != null && installedExtensions.any { it.id == matchedStoreExtId }
+        AnimatedVisibility(visible = isChromeStoreDetail && matchedStoreExtId != null) {
+            Surface(
+                color = kuro.accentSubtle.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.6.dp, kuro.accent.copy(alpha = 0.5f))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Default.Extension, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = if (alreadyInstalledFromStore) {
+                            s.t("Extensión ya instalada en Kuro", "Extension installed in Kuro")
+                        } else {
+                            s.t("¿Instalar esta extensión en Kuro?", "Install this extension in Kuro?")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = kuro.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!alreadyInstalledFromStore) {
+                        Button(
+                            enabled = !isInstallingStoreExt,
+                            onClick = {
+                                if (!isInstallingStoreExt && matchedStoreExtId != null) {
+                                    isInstallingStoreExt = true
+                                    ioScope.launch {
+                                        val res = ChromeExtensionEngine.installFromInput(context, currentStoreUrl)
+                                        isInstallingStoreExt = false
+                                        res.onSuccess { ext ->
+                                            showMessageState(s.t("Instalada: ${ext.name}", "Installed: ${ext.name}"))
+                                            showExtensionsManagerSheet = true
+                                        }.onFailure { err ->
+                                            showMessageState(err.message ?: s.t("No se pudo instalar desde Store", "Could not install from Store"))
+                                        }
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent, contentColor = Color.White),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.heightIn(min = 30.dp)
+                        ) {
+                            Text(
+                                text = if (isInstallingStoreExt) s.t("Instalando...", "Installing...") else s.t("Instalar", "Install"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { showExtensionsManagerSheet = true },
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.heightIn(min = 30.dp)
+                        ) {
+                            Text(
+                                text = s.t("Administrar", "Manage"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.accent
+                            )
+                        }
                     }
                 }
             }
@@ -8282,6 +8624,124 @@ fun WebBrowserScreen(
                 }
             }
         }
+    }
+
+    val enabledBgSignature = remember(installedExtensions) {
+        installedExtensions
+            .filter { it.enabled && it.hasBackground }
+            .sortedBy { it.id }
+            .joinToString("|") { "${it.id}:${it.version}" }
+    }
+    if (enabledBgSignature.isNotBlank()) {
+        ChromeExtensionBackgroundHost(
+            enabledBackgroundSignature = enabledBgSignature,
+            onOpenTab = { url -> onNewTab(url) },
+            onNavigateActiveTab = { url ->
+                onOpenUrl(url)
+                webView.loadUrl(url)
+            },
+            onReloadActiveTab = { webView.reload() },
+            onOpenExtensionOptions = { extId ->
+                ChromeExtensionEngine.listExtensions(context).firstOrNull { it.id == extId }?.let { ext ->
+                    activeExtensionModal = ext to true
+                }
+            }
+        )
+    }
+
+    if (showExtensionsManagerSheet) {
+        ChromeExtensionsManagerSheet(
+            onOpenChromeWebStore = {
+                submitInput("https://chromewebstore.google.com")
+            },
+            onOpenExtensionModal = { ext, openOptions ->
+                showExtensionsManagerSheet = false
+                activeExtensionModal = ext to openOptions
+            },
+            onReloadActiveTab = {
+                if (currentUrl != null) webView.reload()
+            },
+            onShowMessage = { msg -> showMessageState(msg) },
+            onDismiss = { showExtensionsManagerSheet = false }
+        )
+    }
+
+    activeExtensionModal?.let { (ext, openOptions) ->
+        ChromeExtensionWebModalDialog(
+            extension = ext,
+            openOptions = openOptions,
+            onOpenTab = { url -> onNewTab(url) },
+            onNavigateActiveTab = { url ->
+                onOpenUrl(url)
+                webView.loadUrl(url)
+            },
+            onReloadActiveTab = {
+                if (currentUrl != null) webView.reload()
+            },
+            onSwitchToOptions = {
+                if (ext.hasOptions) activeExtensionModal = ext to true
+            },
+            onDismiss = { activeExtensionModal = null }
+        )
+    }
+
+    val enabledBgSignature = remember(installedExtensions) {
+        installedExtensions
+            .filter { it.enabled && it.hasBackground }
+            .sortedBy { it.id }
+            .joinToString("|") { "${it.id}:${it.version}" }
+    }
+    if (enabledBgSignature.isNotBlank()) {
+        ChromeExtensionBackgroundHost(
+            enabledBackgroundSignature = enabledBgSignature,
+            onOpenTab = { url -> onNewTab(url) },
+            onNavigateActiveTab = { url ->
+                onOpenUrl(url)
+                webView.loadUrl(url)
+            },
+            onReloadActiveTab = { webView.reload() },
+            onOpenExtensionOptions = { extId ->
+                ChromeExtensionEngine.listExtensions(context).firstOrNull { it.id == extId }?.let { ext ->
+                    activeExtensionModal = ext to true
+                }
+            }
+        )
+    }
+
+    if (showExtensionsManagerSheet) {
+        ChromeExtensionsManagerSheet(
+            onOpenChromeWebStore = {
+                submitInput("https://chromewebstore.google.com")
+            },
+            onOpenExtensionModal = { ext, openOptions ->
+                showExtensionsManagerSheet = false
+                activeExtensionModal = ext to openOptions
+            },
+            onReloadActiveTab = {
+                if (currentUrl != null) webView.reload()
+            },
+            onShowMessage = { msg -> showMessageState(msg) },
+            onDismiss = { showExtensionsManagerSheet = false }
+        )
+    }
+
+    activeExtensionModal?.let { (ext, openOptions) ->
+        ChromeExtensionWebModalDialog(
+            extension = ext,
+            openOptions = openOptions,
+            onOpenTab = { url -> onNewTab(url) },
+            onNavigateActiveTab = { url ->
+                onOpenUrl(url)
+                webView.loadUrl(url)
+            },
+            onReloadActiveTab = {
+                if (currentUrl != null) webView.reload()
+            },
+            onSwitchToOptions = {
+                if (ext.hasOptions) activeExtensionModal = ext to true
+            },
+            onDismiss = { activeExtensionModal = null }
+        )
     }
 
     if (showBookmarksSheet) {

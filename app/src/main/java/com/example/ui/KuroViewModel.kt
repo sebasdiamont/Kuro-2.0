@@ -7419,8 +7419,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             currentVideoStageFile = stageFile
             var lastServiceNotifMs = System.currentTimeMillis()
             var lastUiEmitMs = 0L
+            var finalUsedYtdlp = option.preferYtdlpDownload
 
             suspend fun runYtdlpDownload(statusLabel: String, targetOption: VideoQualityOption = option): FastDownloadResult {
+                finalUsedYtdlp = true
                 _videoDownloaderState.update { st ->
                     st.copy(
                         isPauseSupported = false,
@@ -7979,6 +7981,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             suspend fun executeOptionAttempt(targetOption: VideoQualityOption): FastDownloadResult {
+                finalUsedYtdlp = false
                 return if (TelegramWebVideoEngine.isTelegramSchemeUrl(targetOption.downloadUrl)) {
                     TelegramWebVideoEngine.downloadFromLiveWebView(
                         context = app,
@@ -8206,6 +8209,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             result.onSuccess { outcome ->
                 HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
                 currentVideoStageFile = null
+                com.example.data.web.VideoSiteStrategyMemory.recordDownloadConfirmed(
+                    context = app,
+                    rawVideoUrl = video.sourcePageUrl,
+                    serviceUsedLabel = _videoDownloaderState.value.serviceUsed,
+                    usedYtdlp = finalUsedYtdlp
+                )
                 refreshStorageStats()
                 _videoDownloaderState.update {
                     it.copy(
@@ -8269,6 +8278,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
                     runCatching { stageFile.delete() }
                     currentVideoStageFile = null
+                    com.example.data.web.VideoSiteStrategyMemory.recordDownloadFailed(
+                        context = app,
+                        rawVideoUrl = video.sourcePageUrl,
+                        serviceUsedLabel = _videoDownloaderState.value.serviceUsed,
+                        usedYtdlp = finalUsedYtdlp
+                    )
                     _videoDownloaderState.update {
                         it.copy(
                             isDownloading = false,

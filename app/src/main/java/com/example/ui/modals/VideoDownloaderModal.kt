@@ -94,6 +94,7 @@ import com.example.data.web.ExternalDownloadDestination
 import com.example.data.web.HighSpeedDownloadEngine
 import com.example.data.web.OnlineVideoDownloaderService
 import com.example.data.web.VideoQualityOption
+import com.example.data.web.VideoSiteStrategyMemory
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 
@@ -464,6 +465,120 @@ fun VideoDownloaderModal(
                                             maxLines = 1,
                                             softWrap = false
                                         )
+                                    }
+                                }
+                            }
+
+                            if (!isMusicUi) {
+                                var memoryRefreshTick by remember { mutableStateOf(0) }
+                                val siteMemory = remember(state.inputUrl, state.detectedVideos.size, memoryRefreshTick) {
+                                    VideoSiteStrategyMemory.getRecordForUrl(context, state.inputUrl)
+                                }
+                                val memoryDesc = remember(siteMemory) {
+                                    VideoSiteStrategyMemory.describeRecordShort(siteMemory)
+                                }
+                                if (siteMemory != null && memoryDesc.isNotBlank()) {
+                                    Surface(
+                                        color = kuro.success.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, kuro.success.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                            .testTag("video_site_memory_badge")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                        ) {
+                                            Icon(Icons.Default.Bolt, null, tint = kuro.success, modifier = Modifier.size(16.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "${siteMemory.displayLabel} · $memoryDesc",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = kuro.success,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "Se probará primero y usará alternativas si falla",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.textSecondary
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    VideoSiteStrategyMemory.clearMemoryForUrl(context, state.inputUrl)
+                                                    memoryRefreshTick++
+                                                },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Close,
+                                                    contentDescription = "Olvidar página recordada",
+                                                    tint = kuro.textMuted,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!isMusicUi) {
+                                var memoryRefreshTick by remember { mutableStateOf(0) }
+                                val siteMemory = remember(state.inputUrl, state.detectedVideos.size, memoryRefreshTick) {
+                                    VideoSiteStrategyMemory.getRecordForUrl(context, state.inputUrl)
+                                }
+                                val memoryDesc = remember(siteMemory) {
+                                    VideoSiteStrategyMemory.describeRecordShort(siteMemory)
+                                }
+                                if (siteMemory != null && memoryDesc.isNotBlank()) {
+                                    Surface(
+                                        color = kuro.success.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, kuro.success.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                            .testTag("video_site_memory_badge")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                        ) {
+                                            Icon(Icons.Default.Bolt, null, tint = kuro.success, modifier = Modifier.size(16.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "${siteMemory.displayLabel} · $memoryDesc",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = kuro.success,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "Se probará primero y usará alternativas si falla",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.textSecondary
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    VideoSiteStrategyMemory.clearMemoryForUrl(context, state.inputUrl)
+                                                    memoryRefreshTick++
+                                                },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Close,
+                                                    contentDescription = "Olvidar página recordada",
+                                                    tint = kuro.textMuted,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
