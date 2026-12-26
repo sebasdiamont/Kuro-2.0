@@ -168,6 +168,7 @@ fun ControlledImageWebBridgeDialog(
     }
     var isCapturing by remember { mutableStateOf(false) }
     val candidates = remember { mutableStateListOf<CapturedWebCandidate>() }
+    val sniffedImageUrls = remember { java.util.Collections.synchronizedList(ArrayList<String>()) }
 
     val fullPromptText = remember(request) {
         val styleObj = provider.resolvedStyles().firstOrNull { it.id == request.styleId }
@@ -345,6 +346,40 @@ fun ControlledImageWebBridgeDialog(
         wv.evaluateJavascript(js, null)
     }
 
+    fun mergeAndDecodeCapturedSources(domSources: List<String>) {
+        val sniffedSnapshot = synchronized(sniffedImageUrls) {
+            sniffedImageUrls.reversed().distinct()
+        }
+        val merged = (sniffedSnapshot + domSources)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(16)
+        val referer = currentPageUrl.ifBlank { startUrl }
+        val ua = webViewRef?.settings?.userAgentString.orEmpty()
+        val cookies = runCatching { CookieManager.getInstance().getCookie(referer) }.getOrNull().orEmpty()
+        scope.launch {
+            val decoded = decodeWebCapturedSources(merged, referer, cookies, ua)
+            isCapturing = false
+            if (decoded.isEmpty()) {
+                statusText = "No se encontraron imágenes grandes aún. Genera primero y vuelve a pulsar «Capturar imágenes»."
+            } else {
+                candidates.forEach { old -> runCatching { old.bitmap.recycle() } }
+                candidates.clear()
+                decoded.forEachIndexed { idx, bmp ->
+                    candidates += CapturedWebCandidate(
+                        key = "web_${System.currentTimeMillis()}_$idx",
+                        bitmap = bmp,
+                        width = bmp.width,
+                        height = bmp.height,
+                        selected = idx < request.count.coerceIn(1, 4)
+                    )
+                }
+                statusText = "${decoded.size} imagen(es) capturada(s). Toca para marcar y confirma abajo."
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             candidates.forEach { runCatching { it.bitmap.recycle() } }
@@ -508,42 +543,81 @@ fun ControlledImageWebBridgeDialog(
                                     allowContentAccess = false
                                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                     setSupportMultipleWindows(false)
+                                    val cleanUa = userAgentString.orEmpty()
+                                        .replace("; wv", "")
+                                        .replace(Regex("\\s+Version/\\d+\\.\\d+"), "")
+                                    if (cleanUa.isNotBlank()) userAgentString = cleanUa
                                 }
                                 CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                 val bridge = KuroWebCaptureBridge(
                                     onImagesExtracted = { sources ->
-                                        scope.launch {
-                                            val decoded = decodeWebCapturedSources(sources)
-                                            isCapturing = false
-                                            if (decoded.isEmpty()) {
-                                                statusText = "No se encontraron imágenes grandes aún. Genera primero y vuelve a pulsar «Capturar imágenes»."
-                                            } else {
-                                                candidates.forEach { old -> runCatching { old.bitmap.recycle() } }
-                                                candidates.clear()
-                                                decoded.forEachIndexed { idx, bmp ->
-                                                    candidates += CapturedWebCandidate(
-                                                        key = "web_${System.currentTimeMillis()}_$idx",
-                                                        bitmap = bmp,
-                                                        width = bmp.width,
-                                                        height = bmp.height,
-                                                        selected = idx < request.count.coerceIn(1, 4)
-                                                    )
-                                                }
-                                                statusText = "${decoded.size} imagen(es) capturada(s). Toca para marcar y confirma abajo."
-                                            }
-                                        }
+                                        mergeAndDecodeCapturedSources(sources)
                                     },
                                     onApplyPromptResult = { msg ->
                                         scope.launch { statusText = msg }
                                     }
                                 )
                                 addJavascriptInterface(bridge, "KuroWebCapture")
+                                setDownloadListener { dlUrl, _, _, mime, _ ->
+                                    val lowMime = mime.orEmpty().lowercase()
+                                    if (!dlUrl.isNullOrBlank() &&
+                                        (lowMime.startsWith("image/") ||
+                                            dlUrl.startsWith("data:image/", ignoreCase = true) ||
+                                            dlUrl.contains("downloadTemporaryImage", ignoreCase = true))
+                                    ) {
+                                        synchronized(sniffedImageUrls) {
+                                            if (dlUrl !in sniffedImageUrls) sniffedImageUrls.add(dlUrl)
+                                        }
+                                        mergeAndDecodeCapturedSources(listOf(dlUrl))
+                                    }
+                                }
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                         pageProgress = newProgress
                                     }
                                 }
                                 webViewClient = object : WebViewClient() {
+                                    override fun shouldInterceptRequest(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): android.webkit.WebResourceResponse? {
+                                        val reqUrl = request?.url?.toString().orEmpty()
+                                        if (reqUrl.startsWith("http://", true) || reqUrl.startsWith("https://", true)) {
+                                            val low = reqUrl.lowercase()
+                                            val accept = request?.requestHeaders?.get("Accept")
+                                                ?: request?.requestHeaders?.get("accept")
+                                                ?: ""
+                                            val isPerchanceGen = low.contains("perchance.org") && (
+                                                low.contains("downloadtemporaryimage") ||
+                                                    low.contains("getgeneratedimage") ||
+                                                    low.contains("image-generation.") ||
+                                                    low.contains("user-uploads.")
+                                                )
+                                            val isImgExt = Regex("\\.(png|jpe?g|webp)(\\?|$|#)").containsMatchIn(low)
+                                            val isImgAccept = accept.contains("image/", ignoreCase = true)
+                                            val isNoise = low.contains("favicon") ||
+                                                low.contains("logo") ||
+                                                low.contains("icon") ||
+                                                low.contains("avatar") ||
+                                                low.contains("emoji") ||
+                                                low.contains("doubleclick") ||
+                                                low.contains("googlesyndication") ||
+                                                low.contains("analytics") ||
+                                                low.endsWith(".svg") ||
+                                                low.endsWith(".gif")
+                                            if (!isNoise && (isPerchanceGen || (isImgExt && (isImgAccept || low.contains("cdn") || low.contains("gen"))))) {
+                                                synchronized(sniffedImageUrls) {
+                                                    if (reqUrl !in sniffedImageUrls) {
+                                                        if (sniffedImageUrls.size >= 40) sniffedImageUrls.removeAt(0)
+                                                        sniffedImageUrls.add(reqUrl)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        return super.shouldInterceptRequest(view, request)
+                                    }
+
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView?,
                                         request: WebResourceRequest?
@@ -653,9 +727,14 @@ fun ControlledImageWebBridgeDialog(
     }
 }
 
-private suspend fun decodeWebCapturedSources(sources: List<String>): List<Bitmap> = withContext(Dispatchers.IO) {
+private suspend fun decodeWebCapturedSources(
+    sources: List<String>,
+    referer: String = "",
+    cookies: String = "",
+    userAgent: String = ""
+): List<Bitmap> = withContext(Dispatchers.IO) {
     val out = mutableListOf<Bitmap>()
-    for (src in sources.take(8)) {
+    for (src in sources.take(12)) {
         val bytes = when {
             src.startsWith("data:image/", ignoreCase = true) -> {
                 val payload = src.substringAfter("base64,", "")
@@ -663,8 +742,14 @@ private suspend fun decodeWebCapturedSources(sources: List<String>): List<Bitmap
             }
             src.startsWith("http://", ignoreCase = true) || src.startsWith("https://", ignoreCase = true) -> {
                 runCatching {
-                    val req = Request.Builder().url(src).get().build()
-                    webBridgeHttpClient.newCall(req).execute().use { resp ->
+                    val reqBuilder = Request.Builder()
+                        .url(src)
+                        .get()
+                        .header("Accept", "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.9,*/*;q=0.8")
+                    if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
+                    if (cookies.isNotBlank()) reqBuilder.header("Cookie", cookies)
+                    if (userAgent.isNotBlank()) reqBuilder.header("User-Agent", userAgent)
+                    webBridgeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
                         if (resp.isSuccessful) resp.body?.bytes() else null
                     }
                 }.getOrNull()

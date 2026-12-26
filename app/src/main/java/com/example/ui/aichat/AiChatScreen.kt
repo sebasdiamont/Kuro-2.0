@@ -1940,21 +1940,17 @@ private fun AiChatMessageBubble(
         AiChatPromptBuilder.replacePlaceholders(activeRawText, character.name, userName)
     }
 
-    // Distinct visual identity between User (sleek right-aligned bubble) and Character (editorial full card)
-    val cardShape = if (isUser) {
-        RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
-    } else {
-        RoundedCornerShape(16.dp)
-    }
+    // Janitor AI-inspired layout: full-width sleek dark cards with distinct speaker headers
+    val cardShape = RoundedCornerShape(14.dp)
     val cardColor = when {
-        message.isError -> kuro.danger.copy(alpha = 0.11f)
-        isUser -> parseHexColor(appearance.userBubbleHex, kuro.bgElevated).copy(alpha = 0.92f)
-        else -> parseHexColor(appearance.assistantBubbleHex, kuro.bgSurface).copy(alpha = 0.94f)
+        message.isError -> kuro.danger.copy(alpha = 0.12f)
+        isUser -> parseHexColor(appearance.userBubbleHex, Color(0xFF1A1B26)).copy(alpha = 0.96f)
+        else -> parseHexColor(appearance.assistantBubbleHex, Color(0xFF141221)).copy(alpha = 0.97f)
     }
     val cardBorderColor = when {
-        message.isError -> kuro.danger.copy(alpha = 0.42f)
-        isUser -> kuro.border.copy(alpha = 0.55f)
-        else -> kuro.accent.copy(alpha = 0.34f)
+        message.isError -> kuro.danger.copy(alpha = 0.45f)
+        isUser -> Color(0xFF33374D).copy(alpha = 0.72f)
+        else -> Color(0xFF7C3AED).copy(alpha = 0.40f)
     }
 
     val hasCachedTranslationHeader = translation != null &&
@@ -1974,20 +1970,14 @@ private fun AiChatMessageBubble(
     }
 
     Box(
-        contentAlignment = if (isUser && !message.isError) Alignment.CenterEnd else Alignment.CenterStart,
+        contentAlignment = Alignment.Center,
         modifier = Modifier.fillMaxWidth()
     ) {
         Surface(
             color = cardColor,
             shape = cardShape,
             modifier = Modifier
-                .then(
-                    if (isUser && !message.isError) {
-                        Modifier.fillMaxWidth(0.90f)
-                    } else {
-                        Modifier.fillMaxWidth()
-                    }
-                )
+                .fillMaxWidth()
                 .border(1.dp, cardBorderColor, cardShape)
                 .clip(cardShape)
                 .combinedClickable(
@@ -2000,16 +1990,16 @@ private fun AiChatMessageBubble(
                 )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Card header: Clear speaker separation + contextual action triggers
+                // Card header: Janitor AI speaker bar + contextual action triggers
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
-                            if (isUser) kuro.bgInput.copy(alpha = 0.30f) else kuro.accent.copy(alpha = 0.09f)
+                            if (isUser) Color(0xFF232638).copy(alpha = 0.55f) else Color(0xFF7C3AED).copy(alpha = 0.14f)
                         )
-                        .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp)
+                        .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
                 ) {
                     if (isUser) {
                         Box(
