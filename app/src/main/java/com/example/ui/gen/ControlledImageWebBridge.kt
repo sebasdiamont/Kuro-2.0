@@ -167,6 +167,8 @@ fun ControlledImageWebBridgeDialog(
         )
     }
     var isCapturing by remember { mutableStateOf(false) }
+    var showRawWebView by remember { mutableStateOf(false) }
+    var sniffedCount by remember { mutableIntStateOf(0) }
     val candidates = remember { mutableStateListOf<CapturedWebCandidate>() }
     val sniffedImageUrls = remember { java.util.Collections.synchronizedList(ArrayList<String>()) }
 
@@ -432,6 +434,19 @@ fun ControlledImageWebBridgeDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    OutlinedButton(
+                        onClick = { showRawWebView = !showRawWebView },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, if (showRawWebView) Color(0xFF7C3AED) else Color(0xFF334155))
+                    ) {
+                        Text(
+                            text = if (showRawWebView) "Interfaz" else "Vista web",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                     IconButton(onClick = { webViewRef?.reload() }) {
                         Icon(Icons.Outlined.Refresh, contentDescription = "Recargar", tint = Color(0xFFCBD5E1))
                     }
@@ -607,11 +622,15 @@ fun ControlledImageWebBridgeDialog(
                                                 low.endsWith(".svg") ||
                                                 low.endsWith(".gif")
                                             if (!isNoise && (isPerchanceGen || (isImgExt && (isImgAccept || low.contains("cdn") || low.contains("gen"))))) {
-                                                synchronized(sniffedImageUrls) {
+                                                val newCount = synchronized(sniffedImageUrls) {
                                                     if (reqUrl !in sniffedImageUrls) {
                                                         if (sniffedImageUrls.size >= 40) sniffedImageUrls.removeAt(0)
                                                         sniffedImageUrls.add(reqUrl)
                                                     }
+                                                    sniffedImageUrls.size
+                                                }
+                                                scope.launch {
+                                                    sniffedCount = newCount
                                                 }
                                             }
                                         }
@@ -635,6 +654,219 @@ fun ControlledImageWebBridgeDialog(
                             }
                         }
                     )
+
+                    // Native unified Kuro Studio UI (shown by default over live WebView engine)
+                    if (!showRawWebView) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF0E111A))
+                                .padding(horizontal = 16.dp, vertical = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color(0xFF161A28),
+                                border = BorderStroke(1.dp, Color(0xFF7C3AED).copy(alpha = 0.35f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = provider.name,
+                                            color = Color.White,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (sniffedCount > 0) Color(0xFF10B981).copy(alpha = 0.18f) else Color(0xFF334155).copy(alpha = 0.45f)
+                                        ) {
+                                            Text(
+                                                text = if (sniffedCount > 0) "$sniffedCount detectada(s)" else "Motor activo",
+                                                color = if (sniffedCount > 0) Color(0xFF6EE7B7) else Color(0xFFCBD5E1),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = if (pageProgress in 1..99) {
+                                            "Conectando motor en segundo plano ($pageProgress%)…"
+                                        } else {
+                                            "Motor listo en segundo plano. Usa los controles abajo o abre «Vista web» si el sitio pide pulsar Generar."
+                                        },
+                                        color = Color(0xFF94A3B8),
+                                        fontSize = 12.sp
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                applyPromptToPageDom()
+                                                showRawWebView = true
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Generar en sitio", fontSize = 12.sp, maxLines = 1)
+                                        }
+                                        OutlinedButton(
+                                            onClick = ::scanImagesInPage,
+                                            enabled = !isCapturing,
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        ) {
+                                            if (isCapturing) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(14.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                            } else {
+                                                Icon(Icons.Outlined.PhotoLibrary, null, modifier = Modifier.size(16.dp))
+                                            }
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Capturar", fontSize = 12.sp, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (candidates.isEmpty()) {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f),
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = Color(0xFF131722),
+                                    border = BorderStroke(1.dp, Color(0xFF262D42))
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(20.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.PhotoLibrary,
+                                                contentDescription = null,
+                                                tint = Color(0xFF7C3AED).copy(alpha = 0.75f),
+                                                modifier = Modifier.size(40.dp)
+                                            )
+                                            Text(
+                                                text = if (sniffedCount > 0) {
+                                                    "Hay $sniffedCount imagen(es) detectada(s). Pulsa «Capturar» para verlas aquí."
+                                                } else {
+                                                    "Las imágenes generadas aparecerán aquí"
+                                                },
+                                                color = Color(0xFFE2E8F0),
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = "Funciona con Perchance y cualquier otra página web compatible usando esta misma interfaz.",
+                                                color = Color(0xFF94A3B8),
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Resultados capturados (${candidates.size})",
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        itemsIndexed(candidates, key = { _, item -> "studio_${item.key}" }) { idx, item ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(176.dp)
+                                                    .height(236.dp)
+                                                    .clip(RoundedCornerShape(16.dp))
+                                                    .border(
+                                                        width = if (item.selected) 2.5.dp else 1.dp,
+                                                        color = if (item.selected) Color(0xFF7C3AED) else Color(0xFF334155),
+                                                        shape = RoundedCornerShape(16.dp)
+                                                    )
+                                                    .clickable {
+                                                        candidates[idx] = item.copy(selected = !item.selected)
+                                                    }
+                                            ) {
+                                                Image(
+                                                    bitmap = item.bitmap.asImageBitmap(),
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = Color(0xAA0F172A),
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .padding(8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "${item.width}×${item.height}",
+                                                        color = Color.White,
+                                                        fontSize = 10.sp,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                                if (item.selected) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(8.dp)
+                                                            .size(24.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color(0xFF7C3AED)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Outlined.Check,
+                                                            contentDescription = null,
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Captured results dock
