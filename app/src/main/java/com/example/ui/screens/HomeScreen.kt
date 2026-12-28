@@ -417,11 +417,6 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(kuro.accent.copy(alpha = 0.14f), Color.Transparent)
-                                )
-                            )
                             .padding(horizontal = 14.dp, vertical = 12.dp)
                     ) {
                         Box(
@@ -504,11 +499,7 @@ fun HomeScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(accentColor.copy(alpha = 0.14f), kuro.bgSurface, kuro.bgElevated.copy(alpha = 0.45f))
-                                    )
-                                )
+                                .background(kuro.bgSurface)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,

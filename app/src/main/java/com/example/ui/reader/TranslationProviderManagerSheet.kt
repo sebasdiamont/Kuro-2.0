@@ -189,16 +189,16 @@ fun TranslationProviderManagerSheet(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(kuro.bgElevated)
-                    .border(0.75.dp, Color(0xFF10B981).copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .border(0.75.dp, kuro.success.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                     .padding(10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(16.dp))
                     Text(
                         text = "Límites reales del servicio gratuito integrado",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF10B981)
+                        color = kuro.success
                     )
                 }
                 Text(
@@ -290,14 +290,14 @@ fun TranslationProviderManagerSheet(
                                         text = "GRATIS",
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF10B981)
+                                        color = kuro.success
                                     )
                                 } else if (profile.id == MLKIT_OFFLINE_PROVIDER_ID) {
                                     Text(
                                         text = "SIN RED",
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFF10B981)
+                                        color = kuro.success
                                     )
                                 } else if (profile.id == GEMINI_BUILTIN_PROVIDER_ID) {
                                     Text(
@@ -347,11 +347,11 @@ fun TranslationProviderManagerSheet(
                             }
                             if (profile.requiresApiKey) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Default.Security, null, tint = if (hasKey) Color(0xFF10B981) else kuro.warning, modifier = Modifier.size(13.dp))
+                                    Icon(Icons.Default.Security, null, tint = if (hasKey) kuro.success else kuro.warning, modifier = Modifier.size(13.dp))
                                     Text(
                                         text = if (hasKey) "Clave cifrada: $maskedKey" else "Sin clave API configurada",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (hasKey) Color(0xFF10B981) else kuro.warning
+                                        color = if (hasKey) kuro.success else kuro.warning
                                     )
                                 }
                             }
@@ -441,14 +441,14 @@ fun TranslationProviderManagerSheet(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
-                                    (if (result.success) Color(0xFF10B981) else kuro.danger).copy(alpha = 0.12f)
+                                    (if (result.success) kuro.success else kuro.danger).copy(alpha = 0.12f)
                                 )
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                         ) {
                             Icon(
                                 if (result.success) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
                                 null,
-                                tint = if (result.success) Color(0xFF10B981) else kuro.danger,
+                                tint = if (result.success) kuro.success else kuro.danger,
                                 modifier = Modifier.size(15.dp)
                             )
                             Column {
@@ -456,7 +456,7 @@ fun TranslationProviderManagerSheet(
                                     text = result.titleEs,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (result.success) Color(0xFF10B981) else kuro.danger
+                                    color = if (result.success) kuro.success else kuro.danger
                                 )
                                 Text(
                                     text = result.detailEs,
@@ -750,13 +750,13 @@ internal fun TranslationProviderEditorDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Color(0xFF10B981).copy(alpha = 0.12f))
+                                .background(kuro.success.copy(alpha = 0.12f))
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Text(
                                 text = "Clave guardada cifrada: $maskedStoredKey",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF10B981)
+                                color = kuro.success
                             )
                             TextButton(
                                 onClick = {
@@ -799,11 +799,11 @@ internal fun TranslationProviderEditorDialog(
                 // Authentication explanation and configuration
                 if (format == TranslationApiFormat.GEMINI_API) {
                     Surface(
-                        color = Color(0xFF10B981).copy(alpha = 0.12f),
+                        color = kuro.success.copy(alpha = 0.12f),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, Color(0xFF10B981).copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .border(1.dp, kuro.success.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -813,12 +813,12 @@ internal fun TranslationProviderEditorDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(16.dp))
                                 Text(
                                     text = "Autenticación automática de Google Gemini",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF10B981)
+                                    color = kuro.success
                                 )
                             }
                             Text(
@@ -1004,7 +1004,7 @@ internal fun TranslationProviderEditorDialog(
 
                 testResult?.let { res ->
                     Surface(
-                        color = (if (res.success) Color(0xFF10B981) else kuro.danger).copy(alpha = 0.14f),
+                        color = (if (res.success) kuro.success else kuro.danger).copy(alpha = 0.14f),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1013,7 +1013,7 @@ internal fun TranslationProviderEditorDialog(
                                 text = res.titleEs,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (res.success) Color(0xFF10B981) else kuro.danger
+                                color = if (res.success) kuro.success else kuro.danger
                             )
                             Text(
                                 text = res.detailEs,

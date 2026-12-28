@@ -223,12 +223,12 @@ fun LocalProseModelsSection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(15.dp))
+                    Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(15.dp))
                     Text(
                         text = "Activo",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF10B981),
+                        color = kuro.success,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -257,7 +257,7 @@ fun LocalProseModelsSection(
                 LocalProseModelCatalog.evaluateForDevice(spec, snapshot, alreadyInstalled = isReady)
             }
             val tierColor = when (rating.tier) {
-                LocalProseCompatibilityTier.OPTIMO -> Color(0xFF10B981)
+                LocalProseCompatibilityTier.OPTIMO -> kuro.success
                 LocalProseCompatibilityTier.BUENO -> kuro.accent
                 LocalProseCompatibilityTier.AJUSTADO -> kuro.warning
                 LocalProseCompatibilityTier.NO_RECOMENDADO -> kuro.danger
@@ -317,7 +317,7 @@ fun LocalProseModelsSection(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (spec.isRecommendedDefault) {
-                        LocalProseMetaChip("Recomendado", Color(0xFF10B981))
+                        LocalProseMetaChip("Recomendado", kuro.success)
                     }
                     LocalProseMetaChip(spec.quantizationLabel, kuro.textSecondary)
                     LocalProseMetaChip(spec.speedTier.labelEs, kuro.accent)
@@ -430,12 +430,12 @@ fun LocalProseModelsSection(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(16.dp))
                                     Text(
                                         text = "Instalado y activo",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF10B981)
+                                        color = kuro.success
                                     )
                                 }
                             } else {
@@ -797,7 +797,7 @@ fun OfflineLanguageModelsSection(
                         .border(
                             width = 1.dp,
                             color = when {
-                                status.isDownloaded -> Color(0xFF10B981).copy(alpha = 0.35f)
+                                status.isDownloaded -> kuro.success.copy(alpha = 0.35f)
                                 isRequired -> kuro.warning.copy(alpha = 0.45f)
                                 else -> kuro.border
                             },
@@ -814,7 +814,7 @@ fun OfflineLanguageModelsSection(
                                 Icon(
                                     Icons.Default.CheckCircle,
                                     contentDescription = "Descargado",
-                                    tint = Color(0xFF10B981),
+                                    tint = kuro.success,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -851,7 +851,7 @@ fun OfflineLanguageModelsSection(
                             Text(
                                 text = "Descargado · listo sin internet",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF10B981)
+                                color = kuro.success
                             )
                         } else if (isRequired) {
                             Text(
@@ -1113,7 +1113,7 @@ fun BookChapterTranslationDialog(
                         mlKitHasMissing -> kuro.warning
                         availability == ProviderAvailabilityState.READY_FREE ||
                             availability == ProviderAvailabilityState.READY_EXTERNAL ||
-                            availability == ProviderAvailabilityState.READY_OFFLINE -> Color(0xFF10B981)
+                            availability == ProviderAvailabilityState.READY_OFFLINE -> kuro.success
                         availability == ProviderAvailabilityState.MISSING_KEY ||
                             availability == ProviderAvailabilityState.MISSING_MODEL ||
                             availability == ProviderAvailabilityState.BAD_URL -> kuro.warning
@@ -1163,11 +1163,11 @@ fun BookChapterTranslationDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF10B981).copy(alpha = 0.12f))
-                            .border(1.dp, Color(0xFF10B981).copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .background(kuro.success.copy(alpha = 0.12f))
+                            .border(1.dp, kuro.success.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 10.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(18.dp))
                         Text(
                             text = completedSummary,
                             style = MaterialTheme.typography.labelSmall,
@@ -1178,7 +1178,7 @@ fun BookChapterTranslationDialog(
                             onClick = onDismissCompletedSummary,
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                         ) {
-                            Text("Aceptar", color = Color(0xFF10B981), style = MaterialTheme.typography.labelSmall)
+                            Text("Aceptar", color = kuro.success, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -2161,7 +2161,7 @@ fun BookPostTranslationDecisionDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
         shape = RoundedCornerShape(16.dp),
-        icon = { Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981)) },
+        icon = { Icon(Icons.Default.CheckCircle, null, tint = kuro.success) },
         title = {
             Text(
                 "Traducción completada",

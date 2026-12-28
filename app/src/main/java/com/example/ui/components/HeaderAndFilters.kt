@@ -142,11 +142,7 @@ fun HeaderAndFilters(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(kuro.accent.copy(alpha = 0.08f), kuro.bgBase)
-                    )
-                )
+                .background(kuro.bgBase)
         ) {
             Column(
                 modifier = Modifier
@@ -168,10 +164,10 @@ fun HeaderAndFilters(
                                 IconButton(
                                     onClick = onBack,
                                     modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(RoundedCornerShape(13.dp))
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(kuro.bgSurface)
-                                        .border(0.75.dp, kuro.border.copy(alpha = 0.78f), RoundedCornerShape(13.dp))
+                                        .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
                                         .testTag("header_back_button")
                                 ) {
                                     Icon(
@@ -185,14 +181,10 @@ fun HeaderAndFilters(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(kuro.accent.copy(alpha = 0.24f), kuro.accentSubtle)
-                                            )
-                                        )
-                                        .border(0.85.dp, kuro.accent.copy(alpha = 0.48f), RoundedCornerShape(13.dp))
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(kuro.accentSubtle)
+                                        .border(0.75.dp, kuro.accent.copy(alpha = 0.32f), RoundedCornerShape(11.dp))
                                 ) {
                                     Text(
                                         text = "讀",

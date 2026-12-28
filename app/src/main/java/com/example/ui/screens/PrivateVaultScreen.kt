@@ -223,11 +223,7 @@ fun PrivateVaultScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(kuro.accent.copy(alpha = 0.11f), kuro.bgBase)
-                        )
-                    )
+                    .background(kuro.bgBase)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -246,11 +242,7 @@ fun PrivateVaultScreen(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        colors = listOf(kuro.accent.copy(alpha = 0.22f), kuro.accentSecondary.copy(alpha = 0.14f))
-                                    )
-                                )
+                                .background(kuro.accentSubtle)
                                 .border(0.75.dp, kuro.accent.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
                         ) {
                             Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(19.dp))

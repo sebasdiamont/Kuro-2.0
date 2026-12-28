@@ -162,20 +162,14 @@ private fun DockNavItem(
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "dock_pill_bg"
     )
-    val pillBorder by animateColorAsState(
-        targetValue = if (selected) kuro.accent.copy(alpha = 0.45f) else Color.Transparent,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "dock_pill_border"
-    )
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
-            .heightIn(min = 50.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
             .background(pillBg)
-            .border(0.75.dp, pillBorder, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 6.dp)
     ) {
@@ -190,7 +184,7 @@ private fun DockNavItem(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontSize = 10.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = contentColor,
             maxLines = 1,
             softWrap = false,
@@ -223,21 +217,17 @@ fun KuroNavigationRail(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .padding(top = 14.dp, bottom = 12.dp)
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(kuro.accent.copy(alpha = 0.24f), kuro.accentSubtle)
-                                )
-                            )
-                            .border(1.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(kuro.accentSubtle)
+                            .border(0.75.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                             .clickable { onSelectTab(NavTab.HOME) }
                     ) {
                         Text(
                             text = "讀",
                             color = kuro.accent,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 19.sp
+                            fontSize = 18.sp
                         )
                     }
                 },
