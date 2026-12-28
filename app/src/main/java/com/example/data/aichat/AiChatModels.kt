@@ -1748,6 +1748,11 @@ data class AiChatTextSpan(
 
 sealed class AiChatTextBlock {
     data class Paragraph(val spans: List<AiChatTextSpan>) : AiChatTextBlock()
+    data class Heading(val level: Int, val spans: List<AiChatTextSpan>) : AiChatTextBlock()
+    data class BulletItem(val spans: List<AiChatTextSpan>) : AiChatTextBlock()
+    data class NumberedItem(val marker: String, val spans: List<AiChatTextSpan>) : AiChatTextBlock()
+    data class Blockquote(val spans: List<AiChatTextSpan>) : AiChatTextBlock()
+    data object HorizontalRule : AiChatTextBlock()
     data class CodeBlock(val language: String, val code: String) : AiChatTextBlock()
 }
 
@@ -1759,7 +1764,8 @@ data class AiChatParsedThinking(
 
 /**
  * Pure-JVM markdown & roleplay text parser.
- * Recognizes fenced code blocks (```), inline code (`), bold-italic (***),
+ * Recognizes fenced code blocks (```), headings (#), bullet/numbered lists,
+ * blockquotes (>), horizontal rules (---), inline code (`), bold-italic (***),
  * bold (**), italic (*), quoted dialogues ("...", “...”, «...»), and
  * collapsible reasoning tags (<think>...</think>, <thought>...</thought>, <reasoning>...</reasoning>).
  */
@@ -1773,6 +1779,10 @@ object AiChatTextParser {
         pattern = "<(think|thought|reasoning)>([\\s\\S]*)$",
         option = RegexOption.IGNORE_CASE
     )
+    private val HEADING_REGEX = Regex("^(#{1,4})\\s+(.+)$")
+    private val BULLET_REGEX = Regex("^[-*•]\\s+(.+)$")
+    private val NUMBERED_REGEX = Regex("^(\\d+[.)])\\s+(.+)$")
+    private val HR_REGEX = Regex("^([-*_])\\1{2,}$")
 
     fun splitThinking(raw: String): AiChatParsedThinking {
         if (raw.isEmpty() || !raw.contains('<')) {
@@ -1837,6 +1847,7 @@ object AiChatTextParser {
         while (i < lines.size) {
             val line = lines[i]
             val trimmed = line.trimStart()
+            val fullTrimmed = trimmed.trimEnd()
             if (trimmed.startsWith("```")) {
                 val closeIdx = ((i + 1) until lines.size).firstOrNull {
                     lines[it].trimStart().startsWith("```")
@@ -1849,6 +1860,62 @@ object AiChatTextParser {
                     i = closeIdx + 1
                     continue
                 }
+            }
+            if (fullTrimmed.isEmpty()) {
+                flushParagraph()
+                i++
+                continue
+            }
+            if (HR_REGEX.matches(fullTrimmed)) {
+                flushParagraph()
+                blocks += AiChatTextBlock.HorizontalRule
+                i++
+                continue
+            }
+            val headingMatch = HEADING_REGEX.matchEntire(fullTrimmed)
+            if (headingMatch != null) {
+                flushParagraph()
+                val level = headingMatch.groupValues[1].length
+                blocks += AiChatTextBlock.Heading(level, parseInline(headingMatch.groupValues[2]))
+                i++
+                continue
+            }
+            if (trimmed.startsWith("> ")) {
+                flushParagraph()
+                val quoteLines = mutableListOf<String>()
+                var j = i
+                while (j < lines.size) {
+                    val qt = lines[j].trimStart()
+                    if (qt.startsWith("> ")) {
+                        quoteLines += qt.removePrefix("> ")
+                        j++
+                    } else if (qt.trim() == ">") {
+                        quoteLines += ""
+                        j++
+                    } else {
+                        break
+                    }
+                }
+                blocks += AiChatTextBlock.Blockquote(parseInline(quoteLines.joinToString("\n")))
+                i = j
+                continue
+            }
+            val bulletMatch = BULLET_REGEX.matchEntire(fullTrimmed)
+            if (bulletMatch != null) {
+                flushParagraph()
+                blocks += AiChatTextBlock.BulletItem(parseInline(bulletMatch.groupValues[1]))
+                i++
+                continue
+            }
+            val numberedMatch = NUMBERED_REGEX.matchEntire(fullTrimmed)
+            if (numberedMatch != null) {
+                flushParagraph()
+                blocks += AiChatTextBlock.NumberedItem(
+                    marker = numberedMatch.groupValues[1],
+                    spans = parseInline(numberedMatch.groupValues[2])
+                )
+                i++
+                continue
             }
             if (textBuffer.isNotEmpty()) textBuffer.append('\n')
             textBuffer.append(line)

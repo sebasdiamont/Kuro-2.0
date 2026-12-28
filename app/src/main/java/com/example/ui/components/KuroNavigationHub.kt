@@ -106,19 +106,13 @@ fun KuroBottomNavigationBar(
     ) {
         Surface(
             color = kuro.bgSurface,
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .border(
-                    width = 0.85.dp,
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            kuro.border.copy(alpha = 0.8f),
-                            kuro.accent.copy(alpha = 0.35f),
-                            kuro.border.copy(alpha = 0.8f)
-                        )
-                    ),
-                    shape = RoundedCornerShape(22.dp)
+                    width = 0.75.dp,
+                    color = kuro.border,
+                    shape = RoundedCornerShape(18.dp)
                 )
         ) {
             Row(
@@ -126,11 +120,6 @@ fun KuroBottomNavigationBar(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(kuro.bgElevated.copy(alpha = 0.45f), Color.Transparent)
-                        )
-                    )
                     .padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
                 primaryItems.forEach { (tab, label, icon) ->

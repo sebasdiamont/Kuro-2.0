@@ -210,16 +210,43 @@ fun AiChatScreen(
     val streamingLen = activeStreaming?.partialText?.length ?: 0
     val lastMsgIsError = messages.lastOrNull { !it.isImageMessage }?.isError == true
 
+    val isNearBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total == 0 || !listState.canScrollForward || lastVisible >= total - 2
+        }
+    }
+
     val showScrollToBottom by remember {
         derivedStateOf {
             val total = listState.layoutInfo.totalItemsCount
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && lastVisible < total - 2
+            total > 0 && listState.canScrollForward && lastVisible < total - 1
         }
     }
 
-    LaunchedEffect(activeConversation?.id, messageCount, streamingLen, appearance.autoScroll) {
-        if (appearance.autoScroll) {
+    val lastMessageId = messages.lastOrNull()?.id
+    val lastMessageIsUser = messages.lastOrNull()?.role == "user"
+
+    LaunchedEffect(activeConversation?.id) {
+        val totalItems = messageCount + (if (activeStreaming != null) 1 else 0)
+        if (totalItems > 0) {
+            listState.scrollToItem(totalItems - 1)
+        }
+    }
+
+    LaunchedEffect(lastMessageId) {
+        if (appearance.autoScroll && (isNearBottom || lastMessageIsUser)) {
+            val totalItems = messageCount + (if (activeStreaming != null) 1 else 0)
+            if (totalItems > 0) {
+                listState.scrollToItem(totalItems - 1)
+            }
+        }
+    }
+
+    LaunchedEffect(streamingLen) {
+        if (appearance.autoScroll && streamingLen > 0 && isNearBottom) {
             val totalItems = messageCount + (if (activeStreaming != null) 1 else 0)
             if (totalItems > 0) {
                 listState.scrollToItem(totalItems - 1)
@@ -277,17 +304,7 @@ fun AiChatScreen(
                 color = kuro.bgBase.copy(alpha = if (hasBg) 0.84f else 0.98f),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = if (hasBg) {
-                        Modifier
-                    } else {
-                        Modifier.background(
-                            Brush.verticalGradient(
-                                colors = listOf(kuro.accent.copy(alpha = 0.08f), Color.Transparent)
-                            )
-                        )
-                    }
-                ) {
+                Column {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -731,12 +748,12 @@ fun AiChatScreen(
                             .padding(end = 16.dp, bottom = 12.dp)
                     ) {
                         Surface(
-                            color = kuro.bgElevated.copy(alpha = 0.94f),
+                            color = kuro.bgElevated,
                             shadowElevation = 2.dp,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .size(38.dp)
-                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
+                                .border(0.75.dp, if (isGenerating) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     coroutineScope.launch {
@@ -749,9 +766,19 @@ fun AiChatScreen(
                                 Icon(
                                     imageVector = Icons.Default.KeyboardArrowDown,
                                     contentDescription = "Ir al final",
-                                    tint = kuro.textPrimary,
+                                    tint = if (isGenerating) kuro.accent else kuro.textPrimary,
                                     modifier = Modifier.size(20.dp)
                                 )
+                                if (isGenerating) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(5.dp)
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(kuro.accent)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1993,17 +2020,17 @@ private fun AiChatMessageBubble(
         AiChatPromptBuilder.replacePlaceholders(activeRawText, character.name, userName)
     }
 
-    // Janitor AI-inspired layout: full-width sleek dark cards with distinct speaker headers
-    val cardShape = RoundedCornerShape(14.dp)
+    // Clean editorial message layout: subtle tonal contrast without double-boxed headers
+    val cardShape = RoundedCornerShape(12.dp)
     val cardColor = when {
         message.isError -> kuro.danger.copy(alpha = 0.12f)
-        isUser -> parseHexColor(appearance.userBubbleHex, Color(0xFF1A1B26)).copy(alpha = 0.96f)
-        else -> parseHexColor(appearance.assistantBubbleHex, Color(0xFF141221)).copy(alpha = 0.97f)
+        isUser -> parseHexColor(appearance.userBubbleHex, kuro.bgElevated)
+        else -> parseHexColor(appearance.assistantBubbleHex, kuro.bgSurface)
     }
     val cardBorderColor = when {
         message.isError -> kuro.danger.copy(alpha = 0.45f)
-        isUser -> Color(0xFF33374D).copy(alpha = 0.72f)
-        else -> Color(0xFF7C3AED).copy(alpha = 0.40f)
+        isUser -> kuro.border
+        else -> kuro.borderSubtle
     }
 
     val hasCachedTranslationHeader = translation != null &&
@@ -2043,16 +2070,13 @@ private fun AiChatMessageBubble(
                 )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Card header: Janitor AI speaker bar + contextual action triggers
+                // Clean speaker header row with subtle left rail indicator for assistant
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            if (isUser) Color(0xFF232638).copy(alpha = 0.55f) else Color(0xFF7C3AED).copy(alpha = 0.14f)
-                        )
-                        .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
+                        .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 4.dp)
                 ) {
                     if (isUser) {
                         Box(
@@ -2279,7 +2303,13 @@ private fun AiChatMessageBubble(
                         }
                     }
                 }
-                HorizontalDivider(thickness = 0.75.dp, color = cardBorderColor.copy(alpha = 0.45f))
+                if (!isUser) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = kuro.accent.copy(alpha = 0.22f),
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                }
 
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Box(modifier = Modifier.fillMaxWidth()) {
@@ -2624,13 +2654,13 @@ private fun AiChatStreamingBubble(
             delay(1_000L)
         }
     }
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = RoundedCornerShape(12.dp)
     Surface(
-        color = parseHexColor(appearance.assistantBubbleHex, kuro.bgSurface).copy(alpha = 0.94f),
+        color = parseHexColor(appearance.assistantBubbleHex, kuro.bgSurface),
         shape = cardShape,
         modifier = Modifier
             .fillMaxWidth()
-            .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), cardShape)
+            .border(0.75.dp, kuro.accent.copy(alpha = 0.38f), cardShape)
             .clip(cardShape)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -2639,7 +2669,6 @@ private fun AiChatStreamingBubble(
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(kuro.accent.copy(alpha = 0.10f))
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 CharacterAvatarBadge(
@@ -2657,7 +2686,11 @@ private fun AiChatStreamingBubble(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            HorizontalDivider(thickness = 0.75.dp, color = kuro.accent.copy(alpha = 0.25f))
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = kuro.accent.copy(alpha = 0.22f),
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (streaming.partialText.isEmpty()) {
                     Row(

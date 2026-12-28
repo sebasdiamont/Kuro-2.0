@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,6 +52,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -90,6 +93,7 @@ import com.example.ui.theme.KuroColors
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
+import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -209,11 +213,169 @@ fun AiChatRichMessageContent(
                     )
                 }
 
+                is AiChatTextBlock.Heading -> {
+                    val headingBoost = when (block.level) {
+                        1 -> 4.5f
+                        2 -> 2.8f
+                        3 -> 1.4f
+                        else -> 0.5f
+                    }
+                    val annotated = remember(block.spans, highlight, appearance, isStreaming && isLast) {
+                        buildSpansAnnotatedString(
+                            spans = block.spans,
+                            normalColor = kuro.textPrimary,
+                            italicColor = italicColor,
+                            boldColor = kuro.textPrimary,
+                            codeColor = codeColor,
+                            dialogueColor = dialogueColor,
+                            inlineCodeBg = kuro.bgBase.copy(alpha = 0.72f),
+                            appendCursor = isStreaming && isLast,
+                            cursorColor = kuro.accent
+                        )
+                    }
+                    Text(
+                        text = annotated,
+                        fontSize = (appearance.fontSizeSp + headingBoost).sp,
+                        lineHeight = ((appearance.fontSizeSp + headingBoost) * 1.28f).sp,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        modifier = Modifier.padding(top = if (idx == 0) 0.dp else 4.dp)
+                    )
+                }
+
+                is AiChatTextBlock.BulletItem -> {
+                    val annotated = remember(block.spans, highlight, appearance, isStreaming && isLast) {
+                        buildSpansAnnotatedString(
+                            spans = block.spans,
+                            normalColor = normalColor,
+                            italicColor = italicColor,
+                            boldColor = boldColor,
+                            codeColor = codeColor,
+                            dialogueColor = dialogueColor,
+                            inlineCodeBg = kuro.bgBase.copy(alpha = 0.72f),
+                            appendCursor = isStreaming && isLast,
+                            cursorColor = kuro.accent
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.fillMaxWidth().padding(start = 4.dp)
+                    ) {
+                        Text(
+                            text = "•",
+                            fontSize = fontSize,
+                            lineHeight = lineHeight,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.accentSecondary
+                        )
+                        Text(
+                            text = annotated,
+                            fontSize = fontSize,
+                            lineHeight = lineHeight,
+                            color = normalColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                is AiChatTextBlock.NumberedItem -> {
+                    val annotated = remember(block.spans, highlight, appearance, isStreaming && isLast) {
+                        buildSpansAnnotatedString(
+                            spans = block.spans,
+                            normalColor = normalColor,
+                            italicColor = italicColor,
+                            boldColor = boldColor,
+                            codeColor = codeColor,
+                            dialogueColor = dialogueColor,
+                            inlineCodeBg = kuro.bgBase.copy(alpha = 0.72f),
+                            appendCursor = isStreaming && isLast,
+                            cursorColor = kuro.accent
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.fillMaxWidth().padding(start = 2.dp)
+                    ) {
+                        Text(
+                            text = block.marker,
+                            fontSize = (appearance.fontSizeSp - 0.5f).coerceAtLeast(11f).sp,
+                            lineHeight = lineHeight,
+                            fontFamily = KuroMonoFont,
+                            fontWeight = FontWeight.SemiBold,
+                            color = kuro.accentSecondary
+                        )
+                        Text(
+                            text = annotated,
+                            fontSize = fontSize,
+                            lineHeight = lineHeight,
+                            color = normalColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                is AiChatTextBlock.Blockquote -> {
+                    val annotated = remember(block.spans, highlight, appearance, isStreaming && isLast) {
+                        buildSpansAnnotatedString(
+                            spans = block.spans,
+                            normalColor = kuro.textSecondary,
+                            italicColor = kuro.textSecondary,
+                            boldColor = kuro.textPrimary,
+                            codeColor = codeColor,
+                            dialogueColor = dialogueColor,
+                            inlineCodeBg = kuro.bgBase.copy(alpha = 0.72f),
+                            appendCursor = isStreaming && isLast,
+                            cursorColor = kuro.accent
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .clip(RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp))
+                            .background(kuro.bgBase.copy(alpha = 0.45f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .fillMaxHeight()
+                                .background(kuro.accent)
+                        )
+                        Text(
+                            text = annotated,
+                            fontSize = fontSize,
+                            lineHeight = lineHeight,
+                            fontStyle = FontStyle.Italic,
+                            color = kuro.textSecondary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+
+                AiChatTextBlock.HorizontalRule -> {
+                    HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = kuro.borderSubtle,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
+
                 is AiChatTextBlock.CodeBlock -> {
                     @Suppress("DEPRECATION")
                     val clipboard = LocalClipboardManager.current
+                    var codeCopied by remember(block.code) { mutableStateOf(false) }
+                    LaunchedEffect(codeCopied) {
+                        if (codeCopied) {
+                            delay(1400L)
+                            codeCopied = false
+                        }
+                    }
                     Surface(
-                        color = kuro.bgBase.copy(alpha = 0.85f),
+                        color = kuro.bgBase,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -225,7 +387,7 @@ fun AiChatRichMessageContent(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(kuro.bgSurface.copy(alpha = 0.7f))
+                                    .background(kuro.bgElevated)
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
@@ -234,15 +396,27 @@ fun AiChatRichMessageContent(
                                     fontFamily = KuroMonoFont,
                                     color = kuro.textMuted
                                 )
-                                IconButton(
-                                    onClick = { clipboard.setText(AnnotatedString(block.code)) },
-                                    modifier = Modifier.size(28.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            clipboard.setText(AnnotatedString(block.code))
+                                            codeCopied = true
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.ContentCopy,
+                                        imageVector = if (codeCopied) Icons.Default.Check else Icons.Default.ContentCopy,
                                         contentDescription = "Copiar código",
-                                        tint = kuro.textSecondary,
-                                        modifier = Modifier.size(14.dp)
+                                        tint = if (codeCopied) kuro.success else kuro.textSecondary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = if (codeCopied) "Copiado" else "Copiar",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (codeCopied) kuro.success else kuro.textSecondary
                                     )
                                 }
                             }

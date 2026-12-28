@@ -180,13 +180,15 @@ object ChromeExtensionEngine {
         if (initialized) return
         synchronized(registryLock) {
             if (initialized) return
-            val appCtx = context.applicationContext
-            ensureDirectories(appCtx)
-            val loaded = loadRegistryFromDisk(appCtx)
-            cachedExtensions = loaded
-            _extensionsFlow.value = loaded
-            loaded.filter { it.enabled && it.dnrRuleCount > 0 }.forEach { ext ->
-                loadDnrRulesForExtension(appCtx, ext.id)
+            runCatching {
+                val appCtx = context.applicationContext
+                ensureDirectories(appCtx)
+                val loaded = loadRegistryFromDisk(appCtx)
+                cachedExtensions = loaded
+                _extensionsFlow.value = loaded
+                loaded.filter { it.enabled && it.dnrRuleCount > 0 }.forEach { ext ->
+                    runCatching { loadDnrRulesForExtension(appCtx, ext.id) }
+                }
             }
             initialized = true
         }

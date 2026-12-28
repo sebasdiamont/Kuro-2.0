@@ -608,18 +608,27 @@ class PersistentKuroWebHolder(
     }
 
     private var activeWebView: WebView? = null
+    var lastWebViewError: String? = null
+        private set
 
     fun peekWebView(): WebView? = activeWebView?.takeUnless { isWebViewDead(it) }
 
     val webView: WebView
         get() = peekWebView() ?: getOrCreateWebViewForTab("tab_main")
 
+    fun getOrCreateWebViewForTabOrNull(tabId: String): WebView? = try {
+        getOrCreateWebViewForTab(tabId).also { lastWebViewError = null }
+    } catch (t: Throwable) {
+        lastWebViewError = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
+        null
+    }
+
     fun getOrCreateWebViewForTab(tabId: String): WebView {
         val existing = tabPool[tabId]
         if (existing != null && !isWebViewDead(existing)) {
             activeWebView = existing
-            TelegramWebVideoEngine.registerWebView(tabId, existing)
-            ChromeExtensionEngine.registerActiveTabWebView(existing)
+            runCatching { TelegramWebVideoEngine.registerWebView(tabId, existing) }
+            runCatching { ChromeExtensionEngine.registerActiveTabWebView(existing) }
             runCatching { existing.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
             tabPool.values.forEach { other ->
                 if (other !== existing && !isWebViewDead(other)) {
@@ -634,8 +643,8 @@ class PersistentKuroWebHolder(
         val created = createConfiguredWebView()
         tabPool[tabId] = created
         activeWebView = created
-        TelegramWebVideoEngine.registerWebView(tabId, created)
-        ChromeExtensionEngine.registerActiveTabWebView(created)
+        runCatching { TelegramWebVideoEngine.registerWebView(tabId, created) }
+        runCatching { ChromeExtensionEngine.registerActiveTabWebView(created) }
 
         // Enforce strict memory bound (max 2 live WebViews to avoid Chromium OOM kills)
         while (tabPool.size > maxLiveTabs) {
@@ -711,33 +720,35 @@ class PersistentKuroWebHolder(
             ViewGroup.LayoutParams.MATCH_PARENT
         )
         runCatching { wv.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null) }
-        wv.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            loadsImagesAutomatically = true
-            blockNetworkImage = false
-            cacheMode = WebSettings.LOAD_DEFAULT
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                offscreenPreRaster = true
+        runCatching {
+            wv.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                loadsImagesAutomatically = true
+                blockNetworkImage = false
+                cacheMode = WebSettings.LOAD_DEFAULT
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    runCatching { offscreenPreRaster = true }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    runCatching { safeBrowsingEnabled = false }
+                }
+                builtInZoomControls = true
+                displayZoomControls = false
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                allowFileAccess = false
+                allowContentAccess = true
+                javaScriptCanOpenWindowsAutomatically = true
+                setSupportMultipleWindows(true)
+                val defaultUa = userAgentString.orEmpty()
+                if (defaultUa.isNotBlank()) {
+                    userAgentString = defaultUa.replace("; wv)", ")").replace("; wv", "")
+                }
+                runCatching { HiddenWebViewHost.syncBrowserUserAgent(userAgentString) }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                safeBrowsingEnabled = false
-            }
-            builtInZoomControls = true
-            displayZoomControls = false
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            allowFileAccess = false
-            allowContentAccess = true
-            javaScriptCanOpenWindowsAutomatically = true
-            setSupportMultipleWindows(true)
-            val defaultUa = userAgentString.orEmpty()
-            if (defaultUa.isNotBlank()) {
-                userAgentString = defaultUa.replace("; wv)", ")").replace("; wv", "")
-            }
-            HiddenWebViewHost.syncBrowserUserAgent(userAgentString)
         }
         val bridge = KuroWebTranslatorBridge { reqId, targetLang, payloadJson ->
             scope.launch {
@@ -761,7 +772,7 @@ class PersistentKuroWebHolder(
                 }
             }
         }
-        wv.addJavascriptInterface(bridge, InPageWebTranslator.JS_BRIDGE_NAME)
+        runCatching { wv.addJavascriptInterface(bridge, InPageWebTranslator.JS_BRIDGE_NAME) }
         val dlBridge = object {
             @JavascriptInterface
             fun onDownloadChunkStart(transferId: String, fileName: String, mimeType: String) {
@@ -800,7 +811,7 @@ class PersistentKuroWebHolder(
                 }
             }
         }
-        wv.addJavascriptInterface(dlBridge, "__kuroBrowserDl")
+        runCatching { wv.addJavascriptInterface(dlBridge, "__kuroBrowserDl") }
         val manualBlobBridge = object {
             @JavascriptInterface
             fun resolveDone(updatedJson: String) {
@@ -875,7 +886,7 @@ class PersistentKuroWebHolder(
                 }
             }
         }
-        wv.addJavascriptInterface(manualBlobBridge, "__kuroManualBlobBridge")
+        runCatching { wv.addJavascriptInterface(manualBlobBridge, "__kuroManualBlobBridge") }
         val selectBridge = object {
             @JavascriptInterface
             fun onToggleImage(rawJson: String) {
@@ -902,15 +913,19 @@ class PersistentKuroWebHolder(
                 wv.post { onInteractiveAssetsPrepared?.invoke(resolvedMapJson) }
             }
         }
-        wv.addJavascriptInterface(selectBridge, WebInteractiveImageSelector.JS_BRIDGE_NAME)
-        wv.addJavascriptInterface(
-            TelegramWebVideoEngine.createJavascriptBridge(),
-            TelegramWebVideoEngine.JS_BRIDGE_NAME
-        )
-        wv.addJavascriptInterface(
-            TelegramWebPhotoEngine.createJavascriptBridge(context),
-            TelegramWebPhotoEngine.JS_BRIDGE_NAME
-        )
+        runCatching { wv.addJavascriptInterface(selectBridge, WebInteractiveImageSelector.JS_BRIDGE_NAME) }
+        runCatching {
+            wv.addJavascriptInterface(
+                TelegramWebVideoEngine.createJavascriptBridge(),
+                TelegramWebVideoEngine.JS_BRIDGE_NAME
+            )
+        }
+        runCatching {
+            wv.addJavascriptInterface(
+                TelegramWebPhotoEngine.createJavascriptBridge(context),
+                TelegramWebPhotoEngine.JS_BRIDGE_NAME
+            )
+        }
         val videoSelectBridge = object {
             @JavascriptInterface
             fun onToggleVideo(rawJson: String) {
@@ -932,17 +947,19 @@ class PersistentKuroWebHolder(
                 wv.post { onInteractiveVideoDetectedCount?.invoke(count) }
             }
         }
-        wv.addJavascriptInterface(videoSelectBridge, WebInteractiveVideoSelector.JS_BRIDGE_NAME)
-        wv.addJavascriptInterface(
-            ChromeExtensionEngine.createJavascriptBridge(
-                context = context,
-                onOpenTab = { url -> onExtensionOpenTab?.invoke(url) },
-                onNavigateActiveTab = { url -> onExtensionNavigateActiveTab?.invoke(url) },
-                onReloadActiveTab = { onExtensionReloadActiveTab?.invoke() },
-                onOpenExtensionOptions = { extId -> onExtensionOpenOptions?.invoke(extId) }
-            ),
-            ChromeExtensionEngine.JS_BRIDGE_NAME
-        )
+        runCatching { wv.addJavascriptInterface(videoSelectBridge, WebInteractiveVideoSelector.JS_BRIDGE_NAME) }
+        runCatching {
+            wv.addJavascriptInterface(
+                ChromeExtensionEngine.createJavascriptBridge(
+                    context = context,
+                    onOpenTab = { url -> onExtensionOpenTab?.invoke(url) },
+                    onNavigateActiveTab = { url -> onExtensionNavigateActiveTab?.invoke(url) },
+                    onReloadActiveTab = { onExtensionReloadActiveTab?.invoke() },
+                    onOpenExtensionOptions = { extId -> onExtensionOpenOptions?.invoke(extId) }
+                ),
+                ChromeExtensionEngine.JS_BRIDGE_NAME
+            )
+        }
         var lastTouchX = 0f
         var lastTouchY = 0f
         var downTouchX = 0f
@@ -2331,9 +2348,102 @@ fun WebBrowserScreen(
     var showAddShortcutDialog by remember { mutableStateOf(false) }
     var showChromeOverflowMenu by remember { mutableStateOf(false) }
 
-    val webView = remember(webHolder, activeWebTabId, webViewGeneration) {
-        webHolder.getOrCreateWebViewForTab(activeWebTabId)
+    val webViewOrNull = remember(webHolder, activeWebTabId, webViewGeneration) {
+        webHolder.getOrCreateWebViewForTabOrNull(activeWebTabId)
     }
+    if (webViewOrNull == null) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier
+                .fillMaxSize()
+                .background(kuro.bgBase)
+                .padding(24.dp)
+        ) {
+            Surface(
+                color = kuro.bgSurface,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
+                    .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(kuro.danger.copy(alpha = 0.14f))
+                            .border(0.75.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Public,
+                            contentDescription = null,
+                            tint = kuro.danger,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Text(
+                        text = s.t("Navegador no disponible", "Browser unavailable"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary
+                    )
+                    Text(
+                        text = s.t(
+                            "Android WebView no pudo iniciarse en este dispositivo. Puedes reintentar o volver al inicio.",
+                            "Android WebView could not start on this device. You can retry or return home."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    val errDetail = webHolder.lastWebViewError
+                    if (!errDetail.isNullOrBlank()) {
+                        Text(
+                            text = errDetail,
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textMuted,
+                            textAlign = TextAlign.Center,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onOpenUrl(null) },
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(s.t("Inicio", "Home"))
+                        }
+                        Button(
+                            onClick = { webViewGeneration++ },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(s.t("Reintentar", "Retry"))
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    val webView = webViewOrNull
 
     LaunchedEffect(webTabs) {
         webHolder.destroyRemovedTabs(webTabs.map { it.id }.toSet())
@@ -2360,18 +2470,22 @@ fun WebBrowserScreen(
 
     var omniboxText by remember(activeWebTabId, currentUrl) {
         mutableStateOf(
-            if (currentUrl != null) webView.url ?: currentUrl else ""
+            if (currentUrl != null) runCatching { webView.url }.getOrNull() ?: currentUrl else ""
         )
     }
     var isOmniboxFocused by remember { mutableStateOf(false) }
-    var pageTitle by remember(activeWebTabId) { mutableStateOf(webView.title.orEmpty()) }
+    var pageTitle by remember(activeWebTabId) { mutableStateOf(runCatching { webView.title.orEmpty() }.getOrDefault("")) }
     var activeLoadedUrl by remember(activeWebTabId, currentUrl) {
-        mutableStateOf(if (currentUrl != null) webView.url ?: currentUrl else "")
+        mutableStateOf(if (currentUrl != null) runCatching { webView.url }.getOrNull() ?: currentUrl else "")
     }
-    var loadProgress by remember(activeWebTabId) { mutableIntStateOf(if (webView.progress in 1..99) webView.progress else 0) }
-    var isPageLoading by remember(activeWebTabId) { mutableStateOf(webView.progress in 1..99) }
-    var canGoBack by remember(activeWebTabId) { mutableStateOf(webView.canGoBack()) }
-    var canGoForward by remember(activeWebTabId) { mutableStateOf(webView.canGoForward()) }
+    var loadProgress by remember(activeWebTabId) {
+        mutableIntStateOf(runCatching { webView.progress }.getOrDefault(0).let { if (it in 1..99) it else 0 })
+    }
+    var isPageLoading by remember(activeWebTabId) {
+        mutableStateOf(runCatching { webView.progress in 1..99 }.getOrDefault(false))
+    }
+    var canGoBack by remember(activeWebTabId) { mutableStateOf(runCatching { webView.canGoBack() }.getOrDefault(false)) }
+    var canGoForward by remember(activeWebTabId) { mutableStateOf(runCatching { webView.canGoForward() }.getOrDefault(false)) }
     var isScanning by remember { mutableStateOf(false) }
     var extractionProgressText by remember { mutableStateOf<String?>(null) }
     var activeCaptureJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -2510,10 +2624,15 @@ fun WebBrowserScreen(
     val incognitoModeState by rememberUpdatedState(incognitoMode)
     val showMessageState by rememberUpdatedState(onShowMessage)
 
+    LaunchedEffect(context) {
+        withContext(Dispatchers.IO) {
+            runCatching { BraveShieldsEngine.ensureInitializedFromDisk(context) }
+            runCatching { ChromeExtensionEngine.ensureInitialized(context) }
+        }
+    }
+
     SideEffect {
-        BraveShieldsEngine.ensureInitializedFromDisk(context)
-        ChromeExtensionEngine.ensureInitialized(context)
-        ChromeExtensionEngine.registerActiveTabWebView(webView)
+        runCatching { ChromeExtensionEngine.registerActiveTabWebView(webView) }
         webHolder.ioActiveLoadedUrl = activeLoadedUrl
         webHolder.ioAdGuardEnabled = settings.adGuardDnsEnabled
         webHolder.ioBraveShieldsEnabled = settings.braveShieldsEnabled
@@ -2524,13 +2643,15 @@ fun WebBrowserScreen(
         webHolder.onExtensionOpenTab = { targetUrl -> onNewTab(targetUrl) }
         webHolder.onExtensionNavigateActiveTab = { targetUrl ->
             onOpenUrl(targetUrl)
-            webView.loadUrl(targetUrl)
+            runCatching { webView.loadUrl(targetUrl) }
         }
-        webHolder.onExtensionReloadActiveTab = { webView.reload() }
+        webHolder.onExtensionReloadActiveTab = { runCatching { webView.reload() } }
         webHolder.onExtensionOpenOptions = { extId ->
-            ChromeExtensionEngine.listExtensions(context).firstOrNull { it.id == extId }?.let { ext ->
-                activeExtensionModal = ext to true
-            }
+            runCatching { ChromeExtensionEngine.listExtensions(context) }
+                .getOrDefault(emptyList())
+                .firstOrNull { it.id == extId }?.let { ext ->
+                    activeExtensionModal = ext to true
+                }
         }
     }
 
@@ -5255,12 +5376,14 @@ fun WebBrowserScreen(
         }
 
         onDispose {
-            webView.removeCallbacks(flushBlockedRunnable)
+            runCatching { webView.removeCallbacks(flushBlockedRunnable) }
             val remainingBlocked = pendingBlockedCount.getAndSet(0)
             if (remainingBlocked > 0) {
                 onIncrementBlockedBatch(remainingBlocked)
             }
-            saveWebScrollYState(webView.scrollY)
+            if (!webHolder.isWebViewDead(webView)) {
+                runCatching { saveWebScrollYState(webView.scrollY) }
+            }
             webHolder.onBlobDownloadCaptured = null
             webHolder.onBlobDownloadError = null
             webHolder.onManualBlobImagesResolved = null
@@ -5274,9 +5397,11 @@ fun WebBrowserScreen(
             webHolder.onInteractiveSelectAllVideos = null
             webHolder.onInteractiveDeselectAllVideos = null
             webHolder.onInteractiveVideoDetectedCount = null
-            webView.evaluateJavascript("window.__kuroSelectMode && window.__kuroSelectMode.destroy();", null)
-            webView.evaluateJavascript("window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.destroy();", null)
-            (webView.parent as? ViewGroup)?.removeView(webView)
+            if (!webHolder.isWebViewDead(webView)) {
+                runCatching { webView.evaluateJavascript("window.__kuroSelectMode && window.__kuroSelectMode.destroy();", null) }
+                runCatching { webView.evaluateJavascript("window.__kuroVideoSelectMode && window.__kuroVideoSelectMode.destroy();", null) }
+                runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
+            }
         }
     }
 
@@ -5706,7 +5831,8 @@ fun WebBrowserScreen(
     val langOption = remember(settings.webTranslationTargetLang) {
         SUPPORTED_TRANSLATION_LANGUAGES.firstOrNull {
             it.code.equals(settings.webTranslationTargetLang, ignoreCase = true)
-        } ?: SUPPORTED_TRANSLATION_LANGUAGES.first { it.code == "es" }
+        } ?: SUPPORTED_TRANSLATION_LANGUAGES.firstOrNull { it.code == "es" }
+            ?: SUPPORTED_TRANSLATION_LANGUAGES.first()
     }
     val isTranslatingNow = webHolder.activeTranslationCount.intValue > 0
 
@@ -9617,20 +9743,7 @@ private fun WebStartPortal(
             .fillMaxSize()
             .background(pageBg)
     ) {
-        // Soft atmospheric top ambient wash
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(260.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            (if (incognitoMode) kuro.accentSecondary else kuro.accent).copy(alpha = 0.13f),
-                            Color.Transparent
-                        )
-                    )
-                )
-        )
+        // Clean flat portal backdrop (no ambient gradient wash)
 
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -9789,7 +9902,7 @@ private fun WebStartPortal(
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary)))
+                                    .background(kuro.accent)
                                     .clickable {
                                         val q = searchQuery.trim()
                                         if (q.isNotBlank()) {
@@ -9827,9 +9940,7 @@ private fun WebStartPortal(
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .background(Brush.verticalGradient(listOf(kuro.accentSubtle.copy(alpha = 0.55f), Color.Transparent)))
-                                    .padding(14.dp)
+                                modifier = Modifier.padding(14.dp)
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -9878,9 +9989,7 @@ private fun WebStartPortal(
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .background(Brush.verticalGradient(listOf(kuro.accentSecondary.copy(alpha = 0.12f), Color.Transparent)))
-                                    .padding(14.dp)
+                                modifier = Modifier.padding(14.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -10176,9 +10285,7 @@ private fun WebStartPortal(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier
-                                .background(Brush.horizontalGradient(listOf(kuro.accentSubtle.copy(alpha = 0.5f), Color.Transparent)))
-                                .padding(14.dp)
+                            modifier = Modifier.padding(14.dp)
                         ) {
                             Icon(Icons.Default.Collections, null, tint = kuro.accent, modifier = Modifier.size(22.dp))
                             Column(modifier = Modifier.weight(1f)) {

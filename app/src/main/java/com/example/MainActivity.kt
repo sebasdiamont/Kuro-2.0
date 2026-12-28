@@ -763,7 +763,7 @@ fun KuroLibraryApp(
                                             onSyncActiveUrl = viewModel::syncActiveWebUrl,
                                             onSaveWebScrollY = viewModel::saveWebScrollY,
                                             onConsumeRestoreScrollY = viewModel::consumeWebRestoreScrollY,
-                                            onClearWebCookies = { viewModel.clearWebCookiesAndSession(webHolder.webView) },
+                                            onClearWebCookies = { viewModel.clearWebCookiesAndSession(webHolder.peekWebView()) },
                                             onClearWebCacheOnly = {
                                                 webHolder.clearAllWebCaches(includeDiskFiles = true)
                                                 viewModel.clearWebCacheScheduled(
