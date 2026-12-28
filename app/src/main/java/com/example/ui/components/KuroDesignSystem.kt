@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,21 +17,23 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -50,22 +54,35 @@ fun KuroSectionHeader(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
-    Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f)
         ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(if (subtitle.isNullOrBlank()) 20.dp else 30.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(kuro.accent, kuro.accentSecondary.copy(alpha = 0.7f))
+                        )
+                    )
+            )
             Column(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     color = kuro.textPrimary,
                     maxLines = 1,
@@ -81,37 +98,35 @@ fun KuroSectionHeader(
                     )
                 }
             }
-            if (!actionLabel.isNullOrBlank() && onAction != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier
-                        .heightIn(min = 44.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onAction)
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = actionLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = kuro.accent,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = kuro.accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+        }
+        if (!actionLabel.isNullOrBlank() && onAction != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier
+                    .heightIn(min = 36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(kuro.bgSurface)
+                    .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = kuro.accent,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = kuro.accent,
+                    modifier = Modifier.size(15.dp)
+                )
             }
         }
-        HorizontalDivider(
-            thickness = 0.75.dp,
-            color = kuro.border.copy(alpha = 0.55f)
-        )
     }
 }
 
@@ -121,7 +136,7 @@ fun KuroSurfaceCard(
     onClick: (() -> Unit)? = null,
     highlighted: Boolean = false,
     accentColor: Color? = null,
-    cornerRadius: Dp = 14.dp,
+    cornerRadius: Dp = 18.dp,
     containerColor: Color? = null,
     contentPadding: Dp = 16.dp,
     content: @Composable ColumnScope.() -> Unit
@@ -130,7 +145,7 @@ fun KuroSurfaceCard(
     val resolvedAccent = accentColor ?: kuro.accent
     val shape = RoundedCornerShape(cornerRadius)
     val bg = containerColor ?: if (highlighted) kuro.bgElevated else kuro.bgSurface
-    val borderColor = if (highlighted) resolvedAccent.copy(alpha = 0.5f) else kuro.border.copy(alpha = 0.75f)
+    val borderColor = if (highlighted) resolvedAccent.copy(alpha = 0.52f) else kuro.border.copy(alpha = 0.72f)
 
     Surface(
         color = bg,
@@ -141,12 +156,32 @@ fun KuroSurfaceCard(
             .clip(shape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(contentPadding),
-            content = content
-        )
+                .then(
+                    if (highlighted) {
+                        Modifier.background(
+                            Brush.verticalGradient(
+                                listOf(resolvedAccent.copy(alpha = 0.08f), Color.Transparent)
+                            )
+                        )
+                    } else {
+                        Modifier.background(
+                            Brush.verticalGradient(
+                                listOf(kuro.bgElevated.copy(alpha = 0.25f), Color.Transparent)
+                            )
+                        )
+                    }
+                )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(contentPadding),
+                content = content
+            )
+        }
     }
 }
 
@@ -160,26 +195,44 @@ fun KuroStatMetricTile(
 ) {
     val kuro = LocalKuroColors.current
     val resolvedAccent = accent ?: kuro.accent
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(16.dp)
     Surface(
         color = kuro.bgSurface,
         shape = shape,
         modifier = modifier
-            .border(0.75.dp, kuro.border.copy(alpha = 0.7f), shape)
+            .border(0.75.dp, kuro.border.copy(alpha = 0.72f), shape)
             .clip(shape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier
+                .background(
+                    Brush.verticalGradient(
+                        listOf(resolvedAccent.copy(alpha = 0.09f), Color.Transparent)
+                    )
+                )
+                .padding(horizontal = 12.dp, vertical = 12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .width(20.dp)
-                    .height(2.dp)
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(resolvedAccent)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(18.dp)
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(resolvedAccent)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(resolvedAccent.copy(alpha = 0.55f))
+                )
+            }
             Text(
                 text = value,
                 fontFamily = KuroMonoFont,
@@ -192,7 +245,7 @@ fun KuroStatMetricTile(
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 color = kuro.textMuted,
                 maxLines = 1,
                 softWrap = false,
@@ -216,29 +269,39 @@ fun KuroEmptyStateCard(
 ) {
     val kuro = LocalKuroColors.current
     val resolvedAccent = accent ?: kuro.accent
+    val shape = RoundedCornerShape(22.dp)
     Surface(
         color = kuro.bgSurface,
-        shape = RoundedCornerShape(18.dp),
+        shape = shape,
         modifier = modifier
             .fillMaxWidth()
-            .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+            .border(0.75.dp, kuro.border.copy(alpha = 0.72f), shape)
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 32.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(resolvedAccent.copy(alpha = 0.08f), Color.Transparent)
+                    )
+                )
+                .padding(horizontal = 24.dp, vertical = 34.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(resolvedAccent.copy(alpha = 0.12f))
-                    .border(0.75.dp, resolvedAccent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                    .size(58.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(resolvedAccent.copy(alpha = 0.2f), resolvedAccent.copy(alpha = 0.08f))
+                        )
+                    )
+                    .border(0.75.dp, resolvedAccent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
             ) {
-                Icon(icon, contentDescription = null, tint = resolvedAccent, modifier = Modifier.size(25.dp))
+                Icon(icon, contentDescription = null, tint = resolvedAccent, modifier = Modifier.size(27.dp))
             }
             Text(
                 text = title,
@@ -258,7 +321,7 @@ fun KuroEmptyStateCard(
                 Button(
                     onClick = onPrimary,
                     colors = ButtonDefaults.buttonColors(containerColor = resolvedAccent),
-                    shape = RoundedCornerShape(11.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -269,7 +332,7 @@ fun KuroEmptyStateCard(
             if (!secondaryLabel.isNullOrBlank() && onSecondary != null) {
                 OutlinedButton(
                     onClick = onSecondary,
-                    shape = RoundedCornerShape(11.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -293,31 +356,42 @@ fun KuroActionTile(
 ) {
     val kuro = LocalKuroColors.current
     val resolvedAccent = accent ?: kuro.accent
-    val shape = RoundedCornerShape(13.dp)
+    val shape = RoundedCornerShape(16.dp)
     Surface(
         color = kuro.bgSurface,
         shape = shape,
         modifier = modifier
-            .heightIn(min = 58.dp)
-            .border(0.75.dp, kuro.border.copy(alpha = 0.7f), shape)
+            .heightIn(min = 62.dp)
+            .border(0.75.dp, kuro.border.copy(alpha = 0.72f), shape)
             .clip(shape)
             .clickable(onClick = onClick)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
+            modifier = Modifier
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(resolvedAccent.copy(alpha = 0.06f), Color.Transparent)
+                    )
+                )
+                .padding(horizontal = 13.dp, vertical = 11.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(resolvedAccent.copy(alpha = 0.12f))
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(resolvedAccent.copy(alpha = 0.22f), resolvedAccent.copy(alpha = 0.08f))
+                        )
+                    )
+                    .border(0.5.dp, resolvedAccent.copy(alpha = 0.28f), RoundedCornerShape(11.dp))
             ) {
-                Icon(icon, contentDescription = null, tint = resolvedAccent, modifier = Modifier.size(18.dp))
+                Icon(icon, contentDescription = null, tint = resolvedAccent, modifier = Modifier.size(19.dp))
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelLarge,
@@ -338,15 +412,23 @@ fun KuroActionTile(
                 }
             }
             if (badgeCount > 0) {
-                Text(
-                    text = badgeCount.toString(),
-                    fontFamily = KuroMonoFont,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = resolvedAccent,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(resolvedAccent.copy(alpha = 0.14f))
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = badgeCount.toString(),
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = resolvedAccent,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     }
@@ -363,17 +445,25 @@ fun KuroHairlineChip(
 ) {
     val kuro = LocalKuroColors.current
     val resolvedAccent = accentColor ?: kuro.accent
-    val shape = RoundedCornerShape(8.dp)
-    val bg = when {
-        !enabled -> kuro.bgSurface.copy(alpha = 0.6f)
-        selected -> resolvedAccent.copy(alpha = 0.14f)
-        else -> kuro.bgSurface
-    }
-    val border = when {
-        !enabled -> kuro.border.copy(alpha = 0.35f)
-        selected -> resolvedAccent.copy(alpha = 0.85f)
-        else -> kuro.border.copy(alpha = 0.75f)
-    }
+    val shape = RoundedCornerShape(11.dp)
+    val bg by animateColorAsState(
+        targetValue = when {
+            !enabled -> kuro.bgSurface.copy(alpha = 0.55f)
+            selected -> resolvedAccent.copy(alpha = 0.16f)
+            else -> kuro.bgSurface
+        },
+        animationSpec = tween(160),
+        label = "chip_bg"
+    )
+    val border by animateColorAsState(
+        targetValue = when {
+            !enabled -> kuro.border.copy(alpha = 0.35f)
+            selected -> resolvedAccent.copy(alpha = 0.85f)
+            else -> kuro.border.copy(alpha = 0.72f)
+        },
+        animationSpec = tween(160),
+        label = "chip_border"
+    )
     val textColor = when {
         !enabled -> kuro.textMuted
         selected -> resolvedAccent
@@ -382,17 +472,17 @@ fun KuroHairlineChip(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .heightIn(min = 44.dp)
+            .heightIn(min = 42.dp)
             .clip(shape)
             .background(bg)
             .border(if (selected) 1.dp else 0.75.dp, border, shape)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 13.dp, vertical = 8.dp)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = textColor,
             maxLines = 1,
             softWrap = false,

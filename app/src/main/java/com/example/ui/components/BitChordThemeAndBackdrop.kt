@@ -488,15 +488,25 @@ fun KuroMusicFloatingTabBar(
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .shadow(
-                elevation = if (colors.isDark) 14.dp else 8.dp,
-                shape = RoundedCornerShape(14.dp),
-                ambientColor = Color.Black.copy(alpha = 0.45f),
-                spotColor = Color.Black.copy(alpha = 0.45f)
+                elevation = if (colors.isDark) 18.dp else 10.dp,
+                shape = RoundedCornerShape(22.dp),
+                ambientColor = Color.Black.copy(alpha = 0.50f),
+                spotColor = colors.accent.copy(alpha = 0.22f)
             )
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(colors.floatingPillBg)
-            .border(0.75.dp, colors.floatingPillBorder.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
-            .padding(4.dp)
+            .border(
+                width = 0.85.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        colors.floatingPillBorder.copy(alpha = 0.9f),
+                        colors.accent.copy(alpha = 0.32f),
+                        colors.floatingPillBorder.copy(alpha = 0.9f)
+                    )
+                ),
+                shape = RoundedCornerShape(22.dp)
+            )
+            .padding(5.dp)
     ) {
         val totalWidthPx = with(density) { maxWidth.toPx() }
         val tabWidthPx = totalWidthPx / tabs.size.coerceAtLeast(1)
@@ -511,8 +521,9 @@ fun KuroMusicFloatingTabBar(
                 .offset { IntOffset(indicatorOffsetPx.roundToInt(), 0) }
                 .width(with(density) { tabWidthPx.toDp() })
                 .height(48.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(colors.selectedTabPillBg)
+                .border(0.75.dp, colors.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
         )
 
         Row(

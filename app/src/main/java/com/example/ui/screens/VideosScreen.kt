@@ -212,52 +212,78 @@ fun VideosScreen(
             .fillMaxSize()
             .background(kuro.bgBase)
     ) {
-        // Unified Video Studio Header
+        // Unified Video Studio Header with atmospheric ambient wash
         Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(kuro.accent.copy(alpha = 0.09f), kuro.bgBase)
+                    )
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (selectionMode) s.t("${selectedIds.size} vídeo(s)", "${selectedIds.size} video(s)") else s.tabVideos,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = kuro.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.verticalGradient(listOf(kuro.accent, kuro.accentSecondary))
+                            )
                     )
-                    Text(
-                        text = s.t(
-                            "${filtered.size} archivo(s) · Interno: ${Formatter.formatShortFileSize(context, totalInternalBytes)}",
-                            "${filtered.size} file(s) · Internal: ${Formatter.formatShortFileSize(context, totalInternalBytes)}"
-                        ),
-                        fontFamily = KuroMonoFont,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (selectionMode) s.t("${selectedIds.size} vídeo(s)", "${selectedIds.size} video(s)") else s.tabVideos,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = s.t(
+                                "${filtered.size} ARCHIVO(S) · ${Formatter.formatShortFileSize(context, totalInternalBytes)}",
+                                "${filtered.size} FILE(S) · ${Formatter.formatShortFileSize(context, totalInternalBytes)}"
+                            ),
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = kuro.accent.copy(alpha = 0.86f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 if (!selectionMode) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         var sortMenuOpen by remember { mutableStateOf(false) }
                         Box {
-                            IconButton(
-                                onClick = { sortMenuOpen = true },
-                                modifier = Modifier.size(48.dp)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(kuro.bgSurface)
+                                    .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(13.dp))
+                                    .clickable { sortMenuOpen = true }
                             ) {
-                                Icon(Icons.Default.Sort, s.t("Ordenar vídeos", "Sort videos"), tint = kuro.textSecondary)
+                                Icon(Icons.Default.Sort, s.t("Ordenar vídeos", "Sort videos"), tint = kuro.textSecondary, modifier = Modifier.size(18.dp))
                             }
                             DropdownMenu(
                                 expanded = sortMenuOpen,
@@ -280,34 +306,44 @@ fun VideosScreen(
                         }
 
                         if (videos.isNotEmpty()) {
-                            IconButton(
-                                onClick = { selectionMode = true },
-                                modifier = Modifier.size(48.dp)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(kuro.bgSurface)
+                                    .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(13.dp))
+                                    .clickable { selectionMode = true }
                             ) {
-                                Icon(Icons.Default.CheckBox, s.t("Seleccionar múltiples", "Multi-select"), tint = kuro.textSecondary)
+                                Icon(Icons.Default.CheckBox, s.t("Seleccionar múltiples", "Multi-select"), tint = kuro.textSecondary, modifier = Modifier.size(18.dp))
                             }
                         }
 
-                        IconButton(
-                            onClick = { showNewFolderDialog = true },
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(kuro.bgSurface)
+                                .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(13.dp))
+                                .clickable { showNewFolderDialog = true }
                                 .testTag("videos_new_folder_btn")
                         ) {
-                            Icon(Icons.Default.CreateNewFolder, s.t("Nueva carpeta", "New folder"), tint = kuro.accent)
+                            Icon(Icons.Default.CreateNewFolder, s.t("Nueva carpeta", "New folder"), tint = kuro.accent, modifier = Modifier.size(18.dp))
                         }
 
-                        FilledTonalIconButton(
-                            onClick = { showImportModeDialog = true },
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = kuro.accent,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(
+                                    Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary))
+                                )
+                                .clickable { showImportModeDialog = true }
                                 .testTag("videos_fab_import")
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = s.t("Importar vídeo", "Import video"))
+                            Icon(Icons.Default.Add, contentDescription = s.t("Importar vídeo", "Import video"), tint = Color.White, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -318,10 +354,10 @@ fun VideosScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .heightIn(min = 46.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(kuro.bgInput)
-                        .border(0.75.dp, if (searchQuery.isNotBlank()) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                        .border(0.85.dp, if (searchQuery.isNotBlank()) kuro.accent else kuro.border.copy(alpha = 0.72f), RoundedCornerShape(14.dp))
                         .padding(horizontal = 14.dp)
                 ) {
                     Icon(
@@ -353,7 +389,7 @@ fun VideosScreen(
                         )
                     }
                     if (searchQuery.isNotBlank()) {
-                        IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(40.dp)) {
+                        IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.Close, s.t("Limpiar búsqueda", "Clear search"), tint = kuro.textMuted, modifier = Modifier.size(16.dp))
                         }
                     }
@@ -555,16 +591,16 @@ fun VideosScreen(
                         var itemMenu by remember { mutableStateOf(false) }
 
                         Surface(
-                            color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.28f) else kuro.bgCard,
-                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.28f) else kuro.bgSurface,
+                            shape = RoundedCornerShape(18.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
                                     width = if (isSelected) 1.5.dp else 0.75.dp,
-                                    color = if (isSelected) kuro.accent else kuro.border,
-                                    shape = RoundedCornerShape(14.dp)
+                                    color = if (isSelected) kuro.accent else kuro.border.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(18.dp)
                                 )
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(18.dp))
                                 .combinedClickable(
                                     onClick = {
                                         if (selectionMode) {
@@ -1296,49 +1332,42 @@ fun LibrarySectionSwitcherStrip(
             .background(kuro.bgBase)
     ) {
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
         ) {
             items(tabs, key = { it.first }) { (key, label, icon) ->
                 val selected = activeSection == key
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .heightIn(min = 38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) kuro.accentSubtle else kuro.bgSurface)
+                        .border(
+                            width = if (selected) 1.dp else 0.75.dp,
+                            color = if (selected) kuro.accent.copy(alpha = 0.75f) else kuro.border.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(12.dp)
+                        )
                         .clickable { onSelectSection(key) }
-                        .padding(horizontal = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                         .testTag("shelf_tab_$key")
                 ) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = if (selected) kuro.accent else kuro.textMuted,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) kuro.textPrimary else kuro.textSecondary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(if (selected) 24.dp else 0.dp)
-                            .height(2.5.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) kuro.accent else Color.Transparent)
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (selected) kuro.accent else kuro.textMuted,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) kuro.accent else kuro.textSecondary,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -1347,7 +1376,7 @@ fun LibrarySectionSwitcherStrip(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(0.75.dp)
-                .background(kuro.borderSubtle)
+                .background(kuro.borderSubtle.copy(alpha = 0.6f))
         )
     }
 }

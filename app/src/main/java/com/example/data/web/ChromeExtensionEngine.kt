@@ -91,6 +91,12 @@ object ChromeExtensionEngine {
     private var activeTabWebViewRef: WeakReference<WebView>? = null
 
     @Volatile
+    private var activeTabUrl: String = ""
+
+    @Volatile
+    private var activeTabTitle: String = ""
+
+    @Volatile
     private var backgroundHostWebViewRef: WeakReference<WebView>? = null
 
     private val httpClient: OkHttpClient by lazy {
@@ -100,6 +106,45 @@ object ChromeExtensionEngine {
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+    }
+
+    fun isExtensionHost(host: String?): Boolean {
+        val h = host?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return h == EXT_VIRTUAL_HOST || h.endsWith(".$EXT_VIRTUAL_HOST")
+    }
+
+    fun isExtensionPageUrl(url: String?): Boolean {
+        val raw = url?.trim().orEmpty()
+        if (raw.isEmpty()) return false
+        val uri = runCatching { Uri.parse(raw) }.getOrNull() ?: return false
+        if (uri.scheme.equals("chrome-extension", ignoreCase = true)) return true
+        return isExtensionHost(uri.host)
+    }
+
+    fun extractExtensionIdFromUrl(url: String?): String? {
+        val uri = runCatching { Uri.parse(url.orEmpty()) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        if (uri.scheme.equals("chrome-extension", ignoreCase = true)) {
+            return host.takeIf { it.isNotBlank() }
+        }
+        if (host.endsWith(".$EXT_VIRTUAL_HOST")) {
+            return host.removeSuffix(".$EXT_VIRTUAL_HOST").takeIf { it.isNotBlank() && it != "_kuro_bg_host" }
+        }
+        if (host == EXT_VIRTUAL_HOST) {
+            return uri.pathSegments?.firstOrNull()?.takeIf { it.isNotBlank() && it != "_kuro_bg_host" }
+        }
+        return null
+    }
+
+    fun updateActiveTabInfo(url: String?, title: String? = null) {
+        val cleanUrl = url?.trim().orEmpty()
+        if (cleanUrl.isNotBlank() && !cleanUrl.equals("about:blank", ignoreCase = true) && !isExtensionPageUrl(cleanUrl)) {
+            activeTabUrl = cleanUrl
+        }
+        val cleanTitle = title?.trim().orEmpty()
+        if (cleanTitle.isNotBlank() && !isExtensionPageUrl(cleanUrl)) {
+            activeTabTitle = cleanTitle
+        }
     }
 
     fun registerActiveTabWebView(webView: WebView?) {
@@ -185,15 +230,17 @@ object ChromeExtensionEngine {
 
     fun getExtensionPageUrl(extId: String, relPath: String): String {
         val clean = relPath.trim().trimStart('/').replace('\\', '/')
-        return "https://$EXT_VIRTUAL_HOST/$extId/$clean"
+        val cleanId = extId.trim().lowercase(Locale.ROOT)
+        return "https://$cleanId.$EXT_VIRTUAL_HOST/$clean"
     }
 
     fun getBackgroundRunnerUrl(extId: String): String {
-        return "https://$EXT_VIRTUAL_HOST/$extId/_kuro_background.html"
+        val cleanId = extId.trim().lowercase(Locale.ROOT)
+        return "https://$cleanId.$EXT_VIRTUAL_HOST/_kuro_background.html"
     }
 
     fun getAllBackgroundsHostUrl(): String {
-        return "https://$EXT_VIRTUAL_HOST/_kuro_bg_host/index.html"
+        return "https://_kuro_bg_host.$EXT_VIRTUAL_HOST/index.html"
     }
 
     fun resolveIconFile(context: Context, ext: InstalledChromeExtension): File? {
@@ -502,8 +549,11 @@ object ChromeExtensionEngine {
         val uri = runCatching { Uri.parse(reqUrl) }.getOrNull() ?: return null
         val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
 
-        // 1. Virtual Extension Origin: https://kuro-ext.local/<extId>/<assetPath>
-        if (host == EXT_VIRTUAL_HOST) {
+        // 1. Virtual Extension Origin: https://<extId>.kuro-ext.local/<asset>, legacy path, or chrome-extension://
+        if (uri.scheme.equals("chrome-extension", ignoreCase = true) ||
+            host == EXT_VIRTUAL_HOST ||
+            host.endsWith(".$EXT_VIRTUAL_HOST")
+        ) {
             return serveVirtualExtensionAsset(context.applicationContext, uri)
         }
 
@@ -532,17 +582,25 @@ object ChromeExtensionEngine {
         ensureInitialized(appCtx)
         val segments = uri.pathSegments.orEmpty()
         val isChromeScheme = uri.scheme.equals("chrome-extension", ignoreCase = true)
+        val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
         val extId: String
-        val relPath: String
-        if (isChromeScheme) {
-            extId = uri.host?.lowercase(Locale.ROOT).orEmpty()
-            relPath = segments.joinToString("/").trimStart('/')
-        } else {
-            if (segments.isEmpty()) {
-                return emptyTextResponse(404, "Missing extension id")
+        val rawRelPath: String
+        when {
+            isChromeScheme -> {
+                extId = host
+                rawRelPath = segments.joinToString("/").trimStart('/')
             }
-            extId = segments.first()
-            relPath = segments.drop(1).joinToString("/").trimStart('/')
+            host.endsWith(".$EXT_VIRTUAL_HOST") -> {
+                extId = host.removeSuffix(".$EXT_VIRTUAL_HOST")
+                rawRelPath = segments.joinToString("/").trimStart('/')
+            }
+            else -> {
+                if (segments.isEmpty()) {
+                    return emptyTextResponse(404, "Missing extension id")
+                }
+                extId = segments.first()
+                rawRelPath = segments.drop(1).joinToString("/").trimStart('/')
+            }
         }
         if (extId.isBlank()) {
             return emptyTextResponse(404, "Missing extension id")
@@ -589,9 +647,23 @@ object ChromeExtensionEngine {
                 ByteArrayInputStream(html.toByteArray(Charsets.UTF_8))
             )
         }
-        val ext = cachedExtensions.firstOrNull { it.id == extId }
+        val ext = cachedExtensions.firstOrNull { it.id.equals(extId, ignoreCase = true) }
             ?: return emptyTextResponse(404, "Unknown extension")
 
+        val relPath = Uri.decode(rawRelPath.substringBefore('?').substringBefore('#')).trimStart('/')
+        if (relPath == "_kuro_shim.js") {
+            val ctxKind = uri.getQueryParameter("ctx")?.takeIf { it in setOf("popup", "options", "background", "content_script") }
+                ?: "popup"
+            val shimCode = buildChromeApiShimJs(appCtx, ext, ctxKind)
+            return WebResourceResponse(
+                "application/javascript",
+                "utf-8",
+                200,
+                "OK",
+                virtualCorsHeaders(),
+                ByteArrayInputStream(shimCode.toByteArray(Charsets.UTF_8))
+            )
+        }
         if (relPath == "_kuro_background.html") {
             val html = buildBackgroundHostHtml(appCtx, ext)
             return WebResourceResponse(
@@ -605,20 +677,49 @@ object ChromeExtensionEngine {
         }
 
         val extDir = getExtensionDir(appCtx, ext.installDirName)
-        val targetFile = resolveSafeFile(extDir, relPath)
-            ?: return emptyTextResponse(404, "Asset not found")
+        val candidatePaths = buildList {
+            if (relPath.isNotBlank()) {
+                add(relPath)
+                add(relPath.trimEnd('/') + "/index.html")
+            } else {
+                if (ext.popupRelPath.isNotBlank()) add(ext.popupRelPath.substringBefore('?').substringBefore('#').trimStart('/'))
+                if (ext.optionsRelPath.isNotBlank()) add(ext.optionsRelPath.substringBefore('?').substringBefore('#').trimStart('/'))
+                add("popup.html")
+                add("index.html")
+            }
+        }.distinct()
+        var resolvedRel = relPath
+        var targetFile: File? = null
+        for (cand in candidatePaths) {
+            val f = resolveSafeFile(extDir, cand)
+            if (f != null) {
+                targetFile = f
+                resolvedRel = cand
+                break
+            }
+        }
+        if (targetFile == null) {
+            return emptyTextResponse(404, "Asset not found: $relPath")
+        }
 
         val mime = guessMimeType(targetFile.name)
-        val isHtmlPage = relPath.endsWith(".html", ignoreCase = true) ||
-            relPath.endsWith(".htm", ignoreCase = true) ||
+        val isHtmlPage = resolvedRel.endsWith(".html", ignoreCase = true) ||
+            resolvedRel.endsWith(".htm", ignoreCase = true) ||
             mime == "text/html"
 
         if (isHtmlPage) {
             val rawHtml = runCatching { targetFile.readText(Charsets.UTF_8) }.getOrNull()
                 ?: return emptyTextResponse(404, "Unreadable HTML")
-            val contextType = if (relPath.equals(ext.optionsRelPath.trimStart('/'), ignoreCase = true)) "options" else "popup"
-            val shimTag = "<script>${buildChromeApiShimJs(appCtx, ext, contextType)}</script>"
-            val injectedHtml = injectScriptIntoHtmlHead(rawHtml, shimTag)
+            val contextType = if (ext.optionsRelPath.isNotBlank() &&
+                resolvedRel.equals(ext.optionsRelPath.substringBefore('?').substringBefore('#').trimStart('/'), ignoreCase = true)
+            ) {
+                "options"
+            } else {
+                "popup"
+            }
+            val cleanedHtml = sanitizeAndRewriteExtensionHtml(rawHtml, ext.id)
+            val shimTag = "<script src=\"/_kuro_shim.js?ctx=$contextType\"></script>"
+            val injectedHtml = injectScriptIntoHtmlHead(cleanedHtml, shimTag)
             return WebResourceResponse(
                 "text/html",
                 "utf-8",
@@ -626,6 +727,20 @@ object ChromeExtensionEngine {
                 "OK",
                 virtualCorsHeaders(),
                 ByteArrayInputStream(injectedHtml.toByteArray(Charsets.UTF_8))
+            )
+        }
+
+        if (mime == "application/javascript" || mime == "text/css" || mime == "application/json") {
+            val rawText = runCatching { targetFile.readText(Charsets.UTF_8) }.getOrNull()
+                ?: return emptyTextResponse(404, "Unreadable asset")
+            val rewritten = rewriteChromeExtensionUrls(rawText, ext.id)
+            return WebResourceResponse(
+                mime,
+                "utf-8",
+                200,
+                "OK",
+                virtualCorsHeaders(),
+                ByteArrayInputStream(rewritten.toByteArray(Charsets.UTF_8))
             )
         }
 
@@ -644,6 +759,33 @@ object ChromeExtensionEngine {
             virtualCorsHeaders(),
             ByteArrayInputStream(bytes)
         )
+    }
+
+    private fun rewriteChromeExtensionUrls(text: String, defaultExtId: String): String {
+        if (!text.contains("chrome-extension://", ignoreCase = true)) return text
+        return text.replace(Regex("chrome-extension://([a-p]{32}|__MSG_@@extension_id__|[^/\"'`\\s)]+)/", RegexOption.IGNORE_CASE)) { m ->
+            val captured = m.groupValues.getOrNull(1).orEmpty()
+            val resolvedId = if (captured.length == 32 && captured.all { it in 'a'..'p' || it in 'A'..'P' }) {
+                captured.lowercase(Locale.ROOT)
+            } else {
+                defaultExtId.lowercase(Locale.ROOT)
+            }
+            "https://$resolvedId.$EXT_VIRTUAL_HOST/"
+        }
+    }
+
+    private fun sanitizeAndRewriteExtensionHtml(rawHtml: String, extId: String): String {
+        var html = rewriteChromeExtensionUrls(rawHtml, extId)
+        // Strip extension CSP meta tags that block virtual shim or inline UI scripts
+        html = html.replace(
+            Regex("<meta[^>]*http-equiv\\s*=\\s*[\"']?Content-Security-Policy[\"']?[^>]*>", RegexOption.IGNORE_CASE),
+            ""
+        )
+        // Ensure a mobile-friendly viewport if the popup omitted one
+        if (!html.contains("name=\"viewport\"", ignoreCase = true) && !html.contains("name='viewport'", ignoreCase = true)) {
+            html = injectScriptIntoHtmlHead(html, "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />")
+        }
+        return html
     }
 
     private fun virtualCorsHeaders(): Map<String, String> = mapOf(
@@ -683,6 +825,7 @@ object ChromeExtensionEngine {
         targetRunAtPhases: Set<String>
     ): String? {
         if (pageUrl.isNullOrBlank()) return null
+        if (isExtensionPageUrl(pageUrl)) return null
         if (!pageUrl.startsWith("http://", true) && !pageUrl.startsWith("https://", true)) return null
         val appCtx = context.applicationContext
         ensureInitialized(appCtx)
@@ -790,14 +933,14 @@ object ChromeExtensionEngine {
     // ---------------------------------------------------------------------------------------------
 
     private fun buildBackgroundHostHtml(appCtx: Context, ext: InstalledChromeExtension): String {
-        val shimJs = buildChromeApiShimJs(appCtx, ext, "background")
         val bodyScripts = buildString {
             when {
                 ext.backgroundPagePath.isNotBlank() -> {
                     val f = resolveSafeFile(getExtensionDir(appCtx, ext.installDirName), ext.backgroundPagePath)
                     val html = f?.let { runCatching { it.readText(Charsets.UTF_8) }.getOrNull() }.orEmpty()
                     if (html.isNotBlank()) {
-                        return injectScriptIntoHtmlHead(html, "<script>$shimJs</script>")
+                        val cleaned = sanitizeAndRewriteExtensionHtml(html, ext.id)
+                        return injectScriptIntoHtmlHead(cleaned, "<script src=\"/_kuro_shim.js?ctx=background\"></script>")
                     }
                 }
                 ext.backgroundScriptPath.isNotBlank() -> {
@@ -818,6 +961,7 @@ object ChromeExtensionEngine {
             <html>
             <head>
               <meta charset="utf-8" />
+              <script src="/_kuro_shim.js?ctx=background"></script>
               <script>
                 window.self = window;
                 window.clients = window.clients || { matchAll: function(){ return Promise.resolve([]); }, openWindow: function(u){ return Promise.resolve(null); } };
@@ -837,7 +981,6 @@ object ChromeExtensionEngine {
                     } catch(e) { console.warn('importScripts failed', e); }
                   }
                 };
-                $shimJs
               </script>
             </head>
             <body>
@@ -856,8 +999,10 @@ object ChromeExtensionEngine {
             localeCache[ext.id] = it
         }
         val localesJson = JSONObject(locales).toString()
-        val manifestJson = ext.rawManifestJson.ifBlank { "{}" }
-        val extBaseUrl = "https://$EXT_VIRTUAL_HOST/${ext.id}/"
+        val manifestJson = runCatching {
+            JSONObject(ext.rawManifestJson.ifBlank { "{}" }).toString()
+        }.getOrDefault("{}")
+        val extBaseUrl = "https://${ext.id.lowercase(Locale.ROOT)}.$EXT_VIRTUAL_HOST/"
         val uiLang = Locale.getDefault().toLanguageTag()
 
         return """
@@ -865,7 +1010,7 @@ object ChromeExtensionEngine {
               var EXT_ID = ${JSONObject.quote(ext.id)};
               var EXT_BASE = ${JSONObject.quote(extBaseUrl)};
               var CTX_KIND = ${JSONObject.quote(contextKind)};
-              var MANIFEST = (function(){ try { return $manifestJson; } catch(_){ return {}; } })();
+              var MANIFEST = $manifestJson;
               var LOCALES = $localesJson;
               var BRIDGE = window.${JS_BRIDGE_NAME} || null;
 
@@ -1356,23 +1501,51 @@ object ChromeExtensionEngine {
 
             @JavascriptInterface
             fun getActiveTabJson(): String {
-                val wv = activeTabWebViewRef?.get() ?: return "{}"
                 return runCatching {
-                    val obj = JSONObject()
-                    obj.put("id", 1)
-                    obj.put("index", 0)
-                    obj.put("windowId", 1)
-                    obj.put("active", true)
-                    var u = ""
-                    var t = ""
-                    if (Looper.myLooper() == Looper.getMainLooper()) {
-                        u = wv.url.orEmpty()
-                        t = wv.title.orEmpty()
+                    var u = activeTabUrl
+                    var t = activeTabTitle
+                    if (u.isBlank()) {
+                        val wv = activeTabWebViewRef?.get()
+                        if (wv != null) {
+                            if (Looper.myLooper() == Looper.getMainLooper()) {
+                                val candidate = wv.url.orEmpty()
+                                if (!isExtensionPageUrl(candidate)) {
+                                    u = candidate
+                                    t = wv.title.orEmpty()
+                                }
+                            } else {
+                                val latch = java.util.concurrent.CountDownLatch(1)
+                                mainHandler.post {
+                                    try {
+                                        val candidate = wv.url.orEmpty()
+                                        if (!isExtensionPageUrl(candidate)) {
+                                            u = candidate
+                                            t = wv.title.orEmpty()
+                                        }
+                                    } finally {
+                                        latch.countDown()
+                                    }
+                                }
+                                latch.await(150L, TimeUnit.MILLISECONDS)
+                            }
+                        }
                     }
-                    obj.put("url", u)
-                    obj.put("title", t)
-                    obj.toString()
-                }.getOrDefault("{}")
+                    if (u.isBlank() || u.equals("about:blank", ignoreCase = true)) {
+                        u = "https://kuro.browser/"
+                        if (t.isBlank()) t = "Kuro Browser"
+                    }
+                    JSONObject().apply {
+                        put("id", 1)
+                        put("index", 0)
+                        put("windowId", 1)
+                        put("active", true)
+                        put("highlighted", true)
+                        put("status", "complete")
+                        put("incognito", false)
+                        put("url", u)
+                        put("title", t)
+                    }.toString()
+                }.getOrDefault("{\"id\":1,\"index\":0,\"windowId\":1,\"active\":true,\"url\":\"https://kuro.browser/\",\"title\":\"Kuro Browser\"}")
             }
 
             @JavascriptInterface

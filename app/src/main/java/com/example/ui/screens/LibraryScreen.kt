@@ -170,54 +170,71 @@ fun LibraryScreen(
             onSelectSection = onShelfChange
         )
 
-        // Editorial section title + unboxed tabular count + select toggle
+        // Vibe-coded section header + accent capsule + select toggle
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp)
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Text(
-                    text = when (normalizedShelf) {
-                        "books" -> s.t("Libros", "Books")
-                        "manga" -> "Manga"
-                        else -> s.t("Tu biblioteca", "Your library")
-                    },
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = kuro.textPrimary,
-                    maxLines = 1,
-                    softWrap = false
+                Box(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .height(30.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(kuro.accent, kuro.accentSecondary)
+                            )
+                        )
                 )
-                Text(
-                    text = s.t(
-                        "${displayList.size} ${if (displayList.size == 1) "título" else "títulos"}",
-                        "${displayList.size} ${if (displayList.size == 1) "title" else "titles"}"
-                    ),
-                    fontFamily = KuroMonoFont,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = kuro.textMuted,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = when (normalizedShelf) {
+                            "books" -> s.t("Libros", "Books")
+                            "manga" -> "Manga"
+                            else -> s.t("Tu biblioteca", "Your library")
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = s.t(
+                            "${displayList.size} ${if (displayList.size == 1) "TÍTULO" else "TÍTULOS"}",
+                            "${displayList.size} ${if (displayList.size == 1) "TITLE" else "TITLES"}"
+                        ),
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.accent.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
             if (displayList.isNotEmpty()) {
                 Surface(
                     color = if (selectionMode) kuro.accent else kuro.bgSurface,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(13.dp),
                     modifier = Modifier
                         .heightIn(min = 40.dp)
                         .border(
                             0.75.dp,
-                            if (selectionMode) kuro.accent else kuro.border,
-                            RoundedCornerShape(10.dp)
+                            if (selectionMode) kuro.accent else kuro.border.copy(alpha = 0.72f),
+                            RoundedCornerShape(13.dp)
                         )
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(13.dp))
                         .clickable {
                             selectionMode = !selectionMode
                             if (!selectionMode) selectedIds = emptySet()
@@ -227,7 +244,7 @@ fun LibraryScreen(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Checklist,
@@ -788,23 +805,29 @@ private fun LibraryToolPill(
 ) {
     val kuro = LocalKuroColors.current
     Surface(
-        color = if (highlighted) accent.copy(alpha = 0.12f) else kuro.bgSurface,
-        shape = RoundedCornerShape(10.dp),
+        color = if (highlighted) accent.copy(alpha = 0.14f) else kuro.bgSurface,
+        shape = RoundedCornerShape(13.dp),
         modifier = Modifier
             .heightIn(min = 42.dp)
             .border(
                 0.75.dp,
-                if (highlighted) accent.copy(alpha = 0.48f) else kuro.border,
-                RoundedCornerShape(10.dp)
+                if (highlighted) accent.copy(alpha = 0.52f) else kuro.border.copy(alpha = 0.72f),
+                RoundedCornerShape(13.dp)
             )
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+            modifier = Modifier
+                .background(
+                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                        listOf(accent.copy(alpha = if (highlighted) 0.10f else 0.04f), Color.Transparent)
+                    )
+                )
+                .padding(horizontal = 13.dp, vertical = 9.dp)
         ) {
             Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
             Text(

@@ -49,11 +49,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.model.Collection
 import com.example.data.model.DEFAULT_COLLECTION_IDS
 import com.example.data.model.MangaItem
@@ -126,45 +128,90 @@ fun CollectionsScreen(
                 .fillMaxSize()
                 .background(kuro.bgBase)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(kuro.bgSurface)
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(colColor.copy(alpha = 0.14f), kuro.bgBase)
+                        )
+                    )
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    IconButton(
-                        onClick = { onSelectCollection(null) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("collection_back_button")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, s.t("Volver a colecciones", "Back to collections"), tint = kuro.textPrimary)
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(activeCol.localizedName(s), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(s.t("${matching.size} título(s)", "${matching.size} title(s)"), fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = colColor)
-                    }
-                }
-                if (!DEFAULT_COLLECTION_IDS.contains(activeCol.id)) {
-                    Row {
-                        IconButton(
-                            onClick = {
-                                isCreatingCollection = false
-                                editingCollection = activeCol
-                            },
-                            modifier = Modifier.size(48.dp)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(kuro.bgSurface)
+                                .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(13.dp))
+                                .clickable { onSelectCollection(null) }
+                                .testTag("collection_back_button")
                         ) {
-                            Icon(Icons.Default.Edit, s.t("Editar colección", "Edit collection"), tint = kuro.textSecondary)
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                s.t("Volver a colecciones", "Back to collections"),
+                                tint = kuro.textPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
-                        IconButton(
-                            onClick = { deleteConfirmCol = activeCol },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Default.Delete, s.t("Eliminar colección", "Delete collection"), tint = kuro.danger)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                activeCol.localizedName(s),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                s.t("${matching.size} TÍTULO(S)", "${matching.size} TITLE(S)"),
+                                fontFamily = KuroMonoFont,
+                                fontSize = 10.sp,
+                                letterSpacing = 0.6.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colColor
+                            )
+                        }
+                    }
+                    if (!DEFAULT_COLLECTION_IDS.contains(activeCol.id)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(kuro.bgSurface)
+                                    .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(13.dp))
+                                    .clickable {
+                                        isCreatingCollection = false
+                                        editingCollection = activeCol
+                                    }
+                            ) {
+                                Icon(Icons.Default.Edit, s.t("Editar colección", "Edit collection"), tint = kuro.textSecondary, modifier = Modifier.size(18.dp))
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(kuro.danger.copy(alpha = 0.10f))
+                                    .border(0.75.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(13.dp))
+                                    .clickable { deleteConfirmCol = activeCol }
+                            ) {
+                                Icon(Icons.Default.Delete, s.t("Eliminar colección", "Delete collection"), tint = kuro.danger, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -173,7 +220,7 @@ fun CollectionsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(0.75.dp)
-                    .background(kuro.borderSubtle)
+                    .background(kuro.borderSubtle.copy(alpha = 0.7f))
             )
 
             if (matching.isEmpty()) {
@@ -224,35 +271,70 @@ fun CollectionsScreen(
                 onSelectSection = onSwitchShelf
             )
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(s.collectionsTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
-                    Text(s.t("${collections.size} estanterías activas", "${collections.size} active shelves"), fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
-                }
-                Button(
-                    onClick = {
-                        isCreatingCollection = true
-                        editingCollection = Collection(
-                            id = "col_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
-                            name = "",
-                            color = COLLECTION_COLOR_PALETTE.first()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(kuro.accent.copy(alpha = 0.09f), kuro.bgBase)
                         )
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                    shape = RoundedCornerShape(10.dp),
+                    )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
-                        .testTag("create_collection_button")
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
-                    Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(s.newCollection, maxLines = 1, softWrap = false)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(30.dp)
+                                .clip(CircleShape)
+                                .background(Brush.verticalGradient(listOf(kuro.accent, kuro.accentSecondary)))
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                s.collectionsTitle,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                s.t("${collections.size} ESTANTERÍAS ACTIVAS", "${collections.size} ACTIVE SHELVES"),
+                                fontFamily = KuroMonoFont,
+                                fontSize = 10.sp,
+                                letterSpacing = 0.6.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = kuro.accent.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            isCreatingCollection = true
+                            editingCollection = Collection(
+                                id = "col_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(4)}",
+                                name = "",
+                                color = COLLECTION_COLOR_PALETTE.first()
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        shape = RoundedCornerShape(13.dp),
+                        modifier = Modifier
+                            .heightIn(min = 42.dp)
+                            .testTag("create_collection_button")
+                    ) {
+                        Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(s.newCollection, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    }
                 }
             }
 
@@ -269,22 +351,32 @@ fun CollectionsScreen(
                         val items = mangasForCollection(col)
                         val colColor = parseHexColor(col.color, kuro.accent)
                         Surface(
-                            color = kuro.bgCard,
-                            shape = RoundedCornerShape(14.dp),
+                            color = kuro.bgSurface,
+                            shape = RoundedCornerShape(18.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItem()
-                                .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
-                                .clip(RoundedCornerShape(14.dp))
+                                .border(0.8.dp, colColor.copy(alpha = 0.34f), RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(18.dp))
                                 .clickable { onSelectCollection(col.id) }
                                 .testTag("collection_card_${col.id}")
                         ) {
-                            Column {
+                            Column(
+                                modifier = Modifier.background(
+                                    Brush.linearGradient(
+                                        colors = listOf(colColor.copy(alpha = 0.11f), Color.Transparent)
+                                    )
+                                )
+                            ) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(2.5.dp)
-                                        .background(colColor)
+                                        .height(3.dp)
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                colors = listOf(colColor, colColor.copy(alpha = 0.25f))
+                                            )
+                                        )
                                 )
                                 Column(modifier = Modifier.padding(14.dp)) {
                                     Row(
@@ -302,14 +394,24 @@ fun CollectionsScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                "${items.size} ${if (items.size == 1) s.titleSingular else s.titlePlural}",
+                                                "${items.size} ${if (items.size == 1) s.titleSingular else s.titlePlural}".uppercase(),
                                                 fontFamily = KuroMonoFont,
-                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                letterSpacing = 0.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
                                                 color = colColor
                                             )
                                         }
                                         if (col.isPinned) {
-                                            Icon(Icons.Default.PushPin, s.t("Fijada", "Pinned"), tint = colColor, modifier = Modifier.size(16.dp))
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background(colColor.copy(alpha = 0.14f))
+                                            ) {
+                                                Icon(Icons.Default.PushPin, s.t("Fijada", "Pinned"), tint = colColor, modifier = Modifier.size(14.dp))
+                                            }
                                         }
                                     }
                                     if (col.localizedDescription(s).isNotBlank()) {
@@ -318,7 +420,7 @@ fun CollectionsScreen(
                                     }
                                     if (items.isNotEmpty()) {
                                         Spacer(modifier = Modifier.height(12.dp))
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                             items.take(4).forEach { m ->
                                                 MangaCoverImage(
                                                     coverPath = m.coverPath,
@@ -326,8 +428,8 @@ fun CollectionsScreen(
                                                     modifier = Modifier
                                                         .width(44.dp)
                                                         .height(62.dp)
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .border(0.5.dp, kuro.border, RoundedCornerShape(6.dp))
+                                                        .clip(RoundedCornerShape(9.dp))
+                                                        .border(0.6.dp, kuro.border.copy(alpha = 0.8f), RoundedCornerShape(9.dp))
                                                 )
                                             }
                                         }

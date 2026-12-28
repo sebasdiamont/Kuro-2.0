@@ -806,17 +806,29 @@ private fun KuroMusicPageHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = title,
-            fontSize = 32.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = (-0.6).sp,
-            color = colors.onBackground
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(28.dp)
+                    .clip(CircleShape)
+                    .background(Brush.verticalGradient(listOf(colors.accent, KuroMusicAccentRed)))
+            )
+            Text(
+                text = title,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.6).sp,
+                color = colors.onBackground
+            )
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -825,11 +837,15 @@ private fun KuroMusicPageHeader(
             Box(
                 modifier = Modifier
                     .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.surfaceVariant)
-                    .border(0.75.dp, if (activeDownloadsCount > 0) KuroMusicAccentRed.copy(alpha = 0.65f) else colors.outline.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(if (activeDownloadsCount > 0) KuroMusicAccentRed.copy(alpha = 0.14f) else colors.surfaceVariant)
+                    .border(
+                        0.8.dp,
+                        if (activeDownloadsCount > 0) KuroMusicAccentRed.copy(alpha = 0.65f) else colors.outline.copy(alpha = 0.72f),
+                        RoundedCornerShape(13.dp)
+                    )
                     .clickable { onOpenDownloads() }
-                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Row(
@@ -955,12 +971,12 @@ private fun KuroMusicHomeTab(
                         Box(
                             modifier = Modifier
                                 .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(if (selected) KuroMusicAccentRed.copy(alpha = 0.16f) else colors.surfaceVariant)
                                 .border(
                                     width = if (selected) 1.dp else 0.75.dp,
-                                    color = if (selected) KuroMusicAccentRed else colors.outline.copy(alpha = 0.75f),
-                                    shape = RoundedCornerShape(8.dp)
+                                    color = if (selected) KuroMusicAccentRed else colors.outline.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(12.dp)
                                 )
                                 .clickable {
                                     onSelectChip(if (selected) null else chip)
@@ -1025,20 +1041,35 @@ private fun KuroMusicHomeTab(
         item {
             Surface(
                 color = colors.surfaceVariant,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(20.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 6.dp)
-                    .border(0.75.dp, colors.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                    .clip(RoundedCornerShape(14.dp))
+                    .border(0.85.dp, colors.accent.copy(alpha = 0.42f), RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .clickable(onClick = onOpenUrlDownloader)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(14.dp)
+                    modifier = Modifier
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(colors.accent.copy(alpha = 0.14f), Color.Transparent)
+                            )
+                        )
+                        .padding(14.dp)
                 ) {
-                    Icon(Icons.Rounded.CloudDownload, null, tint = colors.accent, modifier = Modifier.size(24.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.accent.copy(alpha = 0.18f))
+                            .border(0.75.dp, colors.accent.copy(alpha = 0.42f), RoundedCornerShape(14.dp))
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, null, tint = colors.accent, modifier = Modifier.size(22.dp))
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = s.t("Descargar por enlace", "Download from link"),
@@ -1056,9 +1087,9 @@ private fun KuroMusicHomeTab(
                     }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(colors.accent)
-                            .padding(horizontal = 11.dp, vertical = 7.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = s.t("Pegar URL", "Paste URL"),
@@ -1096,10 +1127,10 @@ private fun KuroMusicHomeTab(
                             MusicCoverThumbnail(
                                 coverPath = tr.coverPath,
                                 thumbnailUrl = tr.thumbnailUrl,
-                                cornerRadius = 10.dp,
+                                cornerRadius = 14.dp,
                                 modifier = Modifier
                                     .size(126.dp)
-                                    .shadow(6.dp, RoundedCornerShape(10.dp))
+                                    .shadow(8.dp, RoundedCornerShape(14.dp))
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(

@@ -109,6 +109,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -541,22 +542,53 @@ fun SettingsScreen(
                             .fillMaxSize()
                     ) {
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = if (s.isEnglish) "Settings" else "Ajustes",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = kuro.textPrimary
-                                )
-                                Text(
-                                    text = if (s.isEnglish) {
-                                        "Everything organized simply in one place"
-                                    } else {
-                                        "Todo organizado de forma simple para encontrarlo rápido"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = kuro.textSecondary
-                                )
+                            Surface(
+                                color = kuro.bgSurface,
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(0.8.dp, kuro.accent.copy(alpha = 0.24f), RoundedCornerShape(20.dp))
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            Brush.linearGradient(
+                                                colors = listOf(kuro.accent.copy(alpha = 0.12f), Color.Transparent)
+                                            )
+                                        )
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(4.dp)
+                                            .height(34.dp)
+                                            .clip(CircleShape)
+                                            .background(Brush.verticalGradient(listOf(kuro.accent, kuro.accentSecondary)))
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = if (s.isEnglish) "Settings" else "Ajustes",
+                                            style = MaterialTheme.typography.headlineSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = kuro.textPrimary
+                                        )
+                                        Text(
+                                            text = if (s.isEnglish) {
+                                                "EVERYTHING ORGANIZED IN ONE PLACE"
+                                            } else {
+                                                "TODO ORGANIZADO EN UN SOLO LUGAR"
+                                            },
+                                            fontFamily = KuroMonoFont,
+                                            fontSize = 10.sp,
+                                            letterSpacing = 0.6.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = kuro.accent.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -575,7 +607,7 @@ fun SettingsScreen(
                                     )
                                 },
                                 leadingIcon = {
-                                    Icon(Icons.Default.Search, contentDescription = null, tint = kuro.textMuted, modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Default.Search, contentDescription = null, tint = kuro.accent, modifier = Modifier.size(20.dp))
                                 },
                                 trailingIcon = {
                                     if (settingsSearchQuery.isNotEmpty()) {
@@ -584,39 +616,55 @@ fun SettingsScreen(
                                         }
                                     }
                                 },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
 
                         if (query.isBlank()) {
                             item {
+                                val cardAccent = if (accountState.isSignedIn) kuro.success else kuro.accent
                                 Surface(
-                                    color = kuro.bgCard,
-                                    shape = RoundedCornerShape(14.dp),
+                                    color = kuro.bgSurface,
+                                    shape = RoundedCornerShape(20.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .border(
-                                            0.75.dp,
-                                            if (accountState.isSignedIn) kuro.success.copy(alpha = 0.5f) else kuro.accent.copy(alpha = 0.45f),
-                                            RoundedCornerShape(14.dp)
+                                            0.85.dp,
+                                            cardAccent.copy(alpha = 0.42f),
+                                            RoundedCornerShape(20.dp)
                                         )
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(20.dp))
                                         .clickable { activeCategoryIndex = categories.indexOf(SettingsCategory.CUENTA) }
                                         .testTag("settings_account_card")
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        modifier = Modifier.padding(14.dp)
+                                        modifier = Modifier
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    colors = listOf(cardAccent.copy(alpha = 0.14f), Color.Transparent)
+                                                )
+                                            )
+                                            .padding(16.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.AccountCircle,
-                                            contentDescription = null,
-                                            tint = if (accountState.isSignedIn) kuro.success else kuro.accent,
-                                            modifier = Modifier.size(28.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(cardAccent.copy(alpha = 0.16f))
+                                                .border(0.75.dp, cardAccent.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.AccountCircle,
+                                                contentDescription = null,
+                                                tint = cardAccent,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
                                                 text = if (accountState.isSignedIn) {
                                                     accountState.activeDisplayName.ifBlank { accountState.activeEmail.orEmpty() }
@@ -650,14 +698,14 @@ fun SettingsScreen(
                                         Box(
                                             contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .heightIn(min = 36.dp)
-                                                .clip(RoundedCornerShape(8.dp))
+                                                .heightIn(min = 38.dp)
+                                                .clip(RoundedCornerShape(12.dp))
                                                 .background(if (accountState.isSignedIn) kuro.bgElevated else kuro.accent)
                                                 .then(
-                                                    if (accountState.isSignedIn) Modifier.border(0.75.dp, kuro.border, RoundedCornerShape(8.dp))
+                                                    if (accountState.isSignedIn) Modifier.border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
                                                     else Modifier
                                                 )
-                                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                                .padding(horizontal = 13.dp, vertical = 7.dp)
                                         ) {
                                             Text(
                                                 text = if (accountState.isSignedIn) {
@@ -687,14 +735,14 @@ fun SettingsScreen(
                                         color = kuro.textSecondary,
                                         modifier = Modifier.padding(start = 2.dp)
                                     )
-                                    KuroSurfaceCard(cornerRadius = 14.dp, contentPadding = 6.dp) {
+                                    KuroSurfaceCard(cornerRadius = 18.dp, contentPadding = 8.dp) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(min = 52.dp)
-                                                .clip(RoundedCornerShape(10.dp))
+                                                .heightIn(min = 54.dp)
+                                                .clip(RoundedCornerShape(13.dp))
                                                 .clickable {
                                                     onUpdateSettings {
                                                         it.copy(useCustomColors = false, theme = quickThemeNext)
@@ -702,7 +750,16 @@ fun SettingsScreen(
                                                 }
                                                 .padding(horizontal = 10.dp, vertical = 8.dp)
                                         ) {
-                                            Icon(Icons.Default.Palette, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(RoundedCornerShape(11.dp))
+                                                    .background(kuro.accent.copy(alpha = 0.14f))
+                                                    .border(0.7.dp, kuro.accent.copy(alpha = 0.30f), RoundedCornerShape(11.dp))
+                                            ) {
+                                                Icon(Icons.Default.Palette, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                            }
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = if (s.isEnglish) "Theme" else "Tema de la app",
@@ -716,20 +773,27 @@ fun SettingsScreen(
                                                     color = kuro.textSecondary
                                                 )
                                             }
-                                            Text(
-                                                text = if (s.isEnglish) "Change" else "Cambiar",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = kuro.accent,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background(kuro.accent.copy(alpha = 0.12f))
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (s.isEnglish) "Change" else "Cambiar",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = kuro.accent,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
                                         }
 
                                         HorizontalDivider(
                                             thickness = 0.75.dp,
-                                            color = kuro.borderSubtle,
-                                            modifier = Modifier.padding(start = 42.dp, end = 10.dp)
+                                            color = kuro.borderSubtle.copy(alpha = 0.6f),
+                                            modifier = Modifier.padding(start = 58.dp, end = 10.dp)
                                         )
 
                                         Row(
@@ -737,8 +801,8 @@ fun SettingsScreen(
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(min = 52.dp)
-                                                .clip(RoundedCornerShape(10.dp))
+                                                .heightIn(min = 54.dp)
+                                                .clip(RoundedCornerShape(13.dp))
                                                 .clickable {
                                                     val nextLang = when (settings.language.lowercase(Locale.ROOT)) {
                                                         "es" -> "en"
@@ -749,7 +813,16 @@ fun SettingsScreen(
                                                 }
                                                 .padding(horizontal = 10.dp, vertical = 8.dp)
                                         ) {
-                                            Icon(Icons.Default.Language, null, tint = kuro.infoAccent, modifier = Modifier.size(20.dp))
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(RoundedCornerShape(11.dp))
+                                                    .background(kuro.infoAccent.copy(alpha = 0.14f))
+                                                    .border(0.7.dp, kuro.infoAccent.copy(alpha = 0.30f), RoundedCornerShape(11.dp))
+                                            ) {
+                                                Icon(Icons.Default.Language, null, tint = kuro.infoAccent, modifier = Modifier.size(18.dp))
+                                            }
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = if (s.isEnglish) "Language" else "Idioma",
@@ -2873,7 +2946,7 @@ fun SettingsScreen(
                                         }
                                         Column {
                                             Text(
-                                                text = "Kuro Library 3.5",
+                                                text = "Kuro Library 3.6",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = kuro.textPrimary
@@ -3623,14 +3696,23 @@ private fun SettingsHubRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .heightIn(min = 58.dp)
+            .clip(RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag(testTag)
     ) {
-        Icon(icon, contentDescription = null, tint = kuro.accent, modifier = Modifier.size(20.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(kuro.accent.copy(alpha = 0.12f))
+                .border(0.7.dp, kuro.accent.copy(alpha = 0.28f), RoundedCornerShape(11.dp))
+        ) {
+            Icon(icon, contentDescription = null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
@@ -3664,11 +3746,20 @@ private fun SettingsSectionCard(
 ) {
     val kuro = LocalKuroColors.current
     KuroSurfaceCard(
-        cornerRadius = 14.dp,
+        cornerRadius = 18.dp,
         contentPadding = 16.dp
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(kuro.accent.copy(alpha = 0.14f))
+                    .border(0.7.dp, kuro.accent.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+            ) {
+                Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(17.dp))
+            }
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
@@ -3677,7 +3768,7 @@ private fun SettingsSectionCard(
             )
         }
         Spacer(modifier = Modifier.height(10.dp))
-        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle.copy(alpha = 0.6f))
         Spacer(modifier = Modifier.height(12.dp))
         content()
     }

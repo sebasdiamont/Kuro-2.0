@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.SortOption
 import com.example.data.model.ViewMode
 import com.example.ui.NavTab
+import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.localizedLabel
@@ -105,7 +107,7 @@ fun HeaderAndFilters(
     var showSortMenu by remember { mutableStateOf(false) }
     val hasActiveFilter = formatFilter != "all" || statusFilter != "all" || storageFilter != "all"
     val searchBorder by animateColorAsState(
-        targetValue = if (searchQuery.isNotEmpty()) kuro.accent else kuro.border.copy(alpha = 0.7f),
+        targetValue = if (searchQuery.isNotEmpty()) kuro.accent.copy(alpha = 0.85f) else kuro.border.copy(alpha = 0.72f),
         animationSpec = tween(180),
         label = "search_border"
     )
@@ -123,25 +125,33 @@ fun HeaderAndFilters(
     }
 
     val subtitleText = when {
-        currentTab == NavTab.HOME -> if (s.isEnglish) "$totalCount titles in catalog" else "$totalCount títulos en catálogo"
-        currentTab == NavTab.LIBRARY -> "$totalCount ${if (totalCount == 1) s.titleSingular else s.titlePlural}"
-        currentTab == NavTab.DOWNLOADS -> if (s.isEnglish) "Queue & conversions" else "Cola y conversiones"
-        currentTab == NavTab.SETTINGS -> if (s.isEnglish) "Preferences & vault" else "Preferencias y sistema"
-        currentTab == NavTab.SERIES -> if (s.isEnglish) "Volumes & reading order" else "Sagas y orden de lectura"
-        currentTab == NavTab.COLLECTIONS -> if (s.isEnglish) "Curated shelves" else "Estanterías personalizadas"
-        currentTab == NavTab.HISTORY -> if (s.isEnglish) "Reading activity" else "Actividad reciente"
-        else -> "$totalCount ${if (totalCount == 1) s.titleSingular else s.titlePlural}"
+        currentTab == NavTab.HOME -> if (s.isEnglish) "$totalCount ITEMS · V3.6" else "$totalCount TÍTULOS · V3.6"
+        currentTab == NavTab.LIBRARY -> "$totalCount ${if (totalCount == 1) s.titleSingular.uppercase() else s.titlePlural.uppercase()}"
+        currentTab == NavTab.DOWNLOADS -> if (s.isEnglish) "QUEUE & EXTRACTORS" else "COLA Y EXTRACTORES"
+        currentTab == NavTab.SETTINGS -> if (s.isEnglish) "PREFERENCES & VAULT" else "SISTEMA Y PRIVACIDAD"
+        currentTab == NavTab.SERIES -> if (s.isEnglish) "VOLUMES & SERIES" else "SAGAS Y TOMOS"
+        currentTab == NavTab.COLLECTIONS -> if (s.isEnglish) "CURATED SHELVES" else "ESTANTERÍAS"
+        currentTab == NavTab.HISTORY -> if (s.isEnglish) "READING TIMELINE" else "ACTIVIDAD RECIENTE"
+        else -> "$totalCount ${if (totalCount == 1) s.titleSingular.uppercase() else s.titlePlural.uppercase()}"
     }
 
     Surface(
         color = kuro.bgBase,
         modifier = modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(kuro.accent.copy(alpha = 0.08f), kuro.bgBase)
+                    )
+                )
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -150,7 +160,7 @@ fun HeaderAndFilters(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(11.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         when {
@@ -158,10 +168,10 @@ fun HeaderAndFilters(
                                 IconButton(
                                     onClick = onBack,
                                     modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(11.dp))
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(13.dp))
                                         .background(kuro.bgSurface)
-                                        .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(11.dp))
+                                        .border(0.75.dp, kuro.border.copy(alpha = 0.78f), RoundedCornerShape(13.dp))
                                         .testTag("header_back_button")
                                 ) {
                                     Icon(
@@ -175,22 +185,26 @@ fun HeaderAndFilters(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(kuro.accentSubtle)
-                                        .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(kuro.accent.copy(alpha = 0.24f), kuro.accentSubtle)
+                                            )
+                                        )
+                                        .border(0.85.dp, kuro.accent.copy(alpha = 0.48f), RoundedCornerShape(13.dp))
                                 ) {
                                     Text(
                                         text = "讀",
                                         color = kuro.accent,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 17.sp
+                                        fontSize = 18.sp
                                     )
                                 }
                             }
                         }
 
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             AnimatedContent(
                                 targetState = displayTitle,
                                 transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
@@ -198,7 +212,8 @@ fun HeaderAndFilters(
                             ) { title ->
                                 Text(
                                     text = title,
-                                    style = MaterialTheme.typography.headlineMedium,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontSize = 23.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = kuro.textPrimary,
                                     maxLines = 1,
@@ -208,8 +223,11 @@ fun HeaderAndFilters(
                             }
                             Text(
                                 text = subtitleText,
+                                fontFamily = KuroMonoFont,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = kuro.textMuted,
+                                fontSize = 10.sp,
+                                letterSpacing = 0.6.sp,
+                                color = kuro.accent.copy(alpha = 0.85f),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -219,10 +237,10 @@ fun HeaderAndFilters(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (currentTab == NavTab.LIBRARY) {
-                            IconButton(
+                            HeaderIconCapsule(
                                 onClick = {
                                     val next = when (viewMode) {
                                         ViewMode.GRID_LARGE -> ViewMode.GRID_COMPACT
@@ -231,9 +249,7 @@ fun HeaderAndFilters(
                                     }
                                     onViewModeChange(next)
                                 },
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("view_mode_button")
+                                testTag = "view_mode_button"
                             ) {
                                 Icon(
                                     imageVector = when (viewMode) {
@@ -242,21 +258,21 @@ fun HeaderAndFilters(
                                         ViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
                                     },
                                     contentDescription = s.t("Cambiar vista", "Change view"),
-                                    tint = kuro.textSecondary
+                                    tint = kuro.textSecondary,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
 
                             Box {
-                                IconButton(
+                                HeaderIconCapsule(
                                     onClick = { showSortMenu = true },
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .testTag("sort_button")
+                                    testTag = "sort_button"
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Sort,
                                         contentDescription = s.t("Ordenar", "Sort"),
-                                        tint = kuro.textSecondary
+                                        tint = kuro.textSecondary,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 DropdownMenu(
@@ -283,23 +299,23 @@ fun HeaderAndFilters(
                             }
 
                             Box {
-                                IconButton(
+                                HeaderIconCapsule(
                                     onClick = onToggleFilters,
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .testTag("toggle_filters_button")
+                                    active = showFilters || hasActiveFilter,
+                                    testTag = "toggle_filters_button"
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.FilterList,
                                         contentDescription = s.t("Filtros", "Filters"),
-                                        tint = if (showFilters || hasActiveFilter) kuro.accent else kuro.textSecondary
+                                        tint = if (showFilters || hasActiveFilter) kuro.accent else kuro.textSecondary,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 if (hasActiveFilter) {
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(9.dp)
+                                            .padding(6.dp)
                                             .size(7.dp)
                                             .clip(CircleShape)
                                             .background(kuro.accent)
@@ -309,11 +325,10 @@ fun HeaderAndFilters(
                         }
 
                         if (currentTab != NavTab.DOWNLOADS && (currentTab == NavTab.HOME || isLibraryGroup)) {
-                            IconButton(
+                            HeaderIconCapsule(
                                 onClick = { onNavigateTab(NavTab.DOWNLOADS) },
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("header_downloads_button")
+                                active = activeDownloadsCount > 0,
+                                testTag = "header_downloads_button"
                             ) {
                                 BadgedBox(
                                     badge = {
@@ -330,42 +345,45 @@ fun HeaderAndFilters(
                                     Icon(
                                         imageVector = Icons.Default.CloudDownload,
                                         contentDescription = s.tabDownloads,
-                                        tint = if (activeDownloadsCount > 0) kuro.accent else kuro.textSecondary
+                                        tint = if (activeDownloadsCount > 0) kuro.accent else kuro.textSecondary,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
                         }
 
                         if (currentTab == NavTab.HOME || isLibraryGroup) {
-                            IconButton(
+                            HeaderIconCapsule(
                                 onClick = { onNavigateTab(NavTab.SETTINGS) },
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("header_settings_button")
+                                testTag = "header_settings_button"
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Settings,
                                     contentDescription = s.tabSettings,
-                                    tint = kuro.textSecondary
+                                    tint = kuro.textSecondary,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
 
                         if (!isUtilityScreen) {
-                            Spacer(modifier = Modifier.width(2.dp))
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(kuro.accent)
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(kuro.accent, kuro.accentSecondary)
+                                        )
+                                    )
                                     .clickable(onClick = onOpenImport)
                                     .testTag("header_import_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Add,
                                     contentDescription = s.t("Importar", "Import"),
-                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    tint = Color.White,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -385,9 +403,9 @@ fun HeaderAndFilters(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 46.dp)
-                                .clip(RoundedCornerShape(11.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(kuro.bgInput)
-                                .border(0.75.dp, searchBorder, RoundedCornerShape(11.dp))
+                                .border(0.85.dp, searchBorder, RoundedCornerShape(14.dp))
                                 .padding(horizontal = 13.dp)
                         ) {
                             Icon(
@@ -421,7 +439,7 @@ fun HeaderAndFilters(
                             if (searchQuery.isNotEmpty()) {
                                 IconButton(
                                     onClick = { onSearchChange("") },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
@@ -440,11 +458,11 @@ fun HeaderAndFilters(
                         ) {
                             Surface(
                                 color = kuro.bgSurface,
-                                shape = RoundedCornerShape(13.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 10.dp)
-                                    .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(13.dp))
+                                    .border(0.75.dp, kuro.border.copy(alpha = 0.78f), RoundedCornerShape(16.dp))
                             ) {
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -512,10 +530,11 @@ fun HeaderAndFilters(
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 modifier = Modifier
-                                                    .heightIn(min = 44.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .heightIn(min = 40.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(kuro.accentSubtle)
                                                     .clickable(onClick = onClearFilters)
-                                                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                                                    .padding(horizontal = 12.dp, vertical = 9.dp)
                                                     .testTag("clear_filters_button")
                                             )
                                         }
@@ -528,9 +547,35 @@ fun HeaderAndFilters(
             }
             HorizontalDivider(
                 thickness = 0.75.dp,
-                color = kuro.border.copy(alpha = 0.6f)
+                color = kuro.border.copy(alpha = 0.55f)
             )
         }
+    }
+}
+
+@Composable
+private fun HeaderIconCapsule(
+    onClick: () -> Unit,
+    active: Boolean = false,
+    testTag: String,
+    content: @Composable () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(40.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(if (active) kuro.accentSubtle else kuro.bgSurface)
+            .border(
+                0.75.dp,
+                if (active) kuro.accent.copy(alpha = 0.55f) else kuro.border.copy(alpha = 0.72f),
+                RoundedCornerShape(13.dp)
+            )
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        content()
     }
 }
 
@@ -547,7 +592,8 @@ private fun FilterChipGroup(
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = modifier) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            fontFamily = KuroMonoFont,
+            style = MaterialTheme.typography.labelSmall,
             color = kuro.textMuted,
             maxLines = 1,
             softWrap = false
@@ -560,12 +606,12 @@ private fun FilterChipGroup(
                 val isSel = selected == key
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(9.dp))
                         .background(if (isSel) kuro.accentSubtle else kuro.bgElevated)
                         .border(
                             0.75.dp,
-                            if (isSel) kuro.accent.copy(alpha = 0.8f) else kuro.border.copy(alpha = 0.7f),
-                            RoundedCornerShape(8.dp)
+                            if (isSel) kuro.accent.copy(alpha = 0.8f) else kuro.border.copy(alpha = 0.68f),
+                            RoundedCornerShape(9.dp)
                         )
                         .clickable { onSelect(key) }
                         .padding(horizontal = 10.dp, vertical = 6.dp)

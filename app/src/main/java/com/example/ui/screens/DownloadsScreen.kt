@@ -17,13 +17,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -58,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -66,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.data.model.KuroFeatureFlags
 import com.example.data.web.BackgroundBookTask
@@ -165,39 +170,78 @@ fun DownloadsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
+                    Surface(
+                        color = kuro.bgSurface,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(0.8.dp, kuro.accent.copy(alpha = 0.24f), RoundedCornerShape(20.dp))
                     ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier.weight(1f)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = listOf(kuro.accent.copy(alpha = 0.12f), Color.Transparent)
+                                    )
+                                )
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
                         ) {
-                            Text(
-                                text = s.t("Cola y procesos activos", "Queue & active tasks"),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.textPrimary
-                            )
-                            Text(
-                                text = s.t(
-                                    "${activeTasks.size} activas · ${pausedOrFailedTasks.size} pausa · ${completedTasks.size} listas",
-                                    "${activeTasks.size} active · ${pausedOrFailedTasks.size} paused · ${completedTasks.size} done"
-                                ),
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.textSecondary
-                            )
-                        }
-                        if (completedTasks.isNotEmpty() || tasks.any { it.status == BackgroundTaskStatus.CANCELLED }) {
-                            TextButton(
-                                onClick = { showClearFinishedConfirm = true },
-                                modifier = Modifier
-                                    .heightIn(min = 44.dp)
-                                    .testTag("downloads_clear_finished_btn")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Text(s.t("Limpiar", "Clear"), maxLines = 1, softWrap = false, color = kuro.textSecondary)
+                                Box(
+                                    modifier = Modifier
+                                        .width(4.dp)
+                                        .height(34.dp)
+                                        .clip(CircleShape)
+                                        .background(Brush.verticalGradient(listOf(kuro.accent, kuro.accentSecondary)))
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = s.t("Cola y procesos activos", "Queue & active tasks"),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary
+                                    )
+                                    Text(
+                                        text = s.t(
+                                            "${activeTasks.size} ACTIVAS · ${pausedOrFailedTasks.size} PAUSA · ${completedTasks.size} LISTAS",
+                                            "${activeTasks.size} ACTIVE · ${pausedOrFailedTasks.size} PAUSED · ${completedTasks.size} DONE"
+                                        ),
+                                        fontFamily = KuroMonoFont,
+                                        fontSize = 10.sp,
+                                        letterSpacing = 0.6.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = kuro.accent.copy(alpha = 0.88f)
+                                    )
+                                }
+                            }
+                            if (completedTasks.isNotEmpty() || tasks.any { it.status == BackgroundTaskStatus.CANCELLED }) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .heightIn(min = 38.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(kuro.bgCard)
+                                        .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                                        .clickable { showClearFinishedConfirm = true }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .testTag("downloads_clear_finished_btn")
+                                ) {
+                                    Text(
+                                        s.t("Limpiar", "Clear"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        color = kuro.textSecondary
+                                    )
+                                }
                             }
                         }
                     }
@@ -281,7 +325,7 @@ fun DownloadsScreen(
                     }
                     androidx.compose.material3.HorizontalDivider(
                         thickness = 0.75.dp,
-                        color = kuro.borderSubtle
+                        color = kuro.borderSubtle.copy(alpha = 0.55f)
                     )
                 }
             }
@@ -290,10 +334,10 @@ fun DownloadsScreen(
                 item {
                     Surface(
                         color = kuro.warning.copy(alpha = 0.09f),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(0.75.dp, kuro.warning.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
+                            .border(0.8.dp, kuro.warning.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -334,57 +378,74 @@ fun DownloadsScreen(
             }
 
             item {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Surface(
+                    color = kuro.bgSurface,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+                ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp)
                     ) {
                         val tabs = listOf(
-                            Triple(0, s.t("Activas (${activeTasks.size})", "Active (${activeTasks.size})"), "downloads_tab_active"),
-                            Triple(1, s.t("En pausa (${pausedOrFailedTasks.size})", "Paused (${pausedOrFailedTasks.size})"), "downloads_tab_paused"),
-                            Triple(2, s.t("Listas (${completedTasks.size})", "Done (${completedTasks.size})"), "downloads_tab_done")
+                            Triple(0, s.t("Activas", "Active") to activeTasks.size, "downloads_tab_active"),
+                            Triple(1, s.t("En pausa", "Paused") to pausedOrFailedTasks.size, "downloads_tab_paused"),
+                            Triple(2, s.t("Listas", "Done") to completedTasks.size, "downloads_tab_done")
                         )
-                        tabs.forEach { (idx, label, tag) ->
+                        tabs.forEach { (idx, pair, tag) ->
+                            val (label, count) = pair
                             val selected = selectedFilter == idx
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 44.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .heightIn(min = 42.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selected) kuro.accent.copy(alpha = 0.16f) else Color.Transparent)
+                                    .then(
+                                        if (selected) Modifier.border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                        else Modifier
+                                    )
                                     .clickable { selectedFilter = idx }
-                                    .padding(horizontal = 6.dp)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
                                     .testTag(tag)
                             ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) kuro.accent else kuro.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
                                 Box(
                                     contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(top = 10.dp, bottom = 8.dp)
+                                    modifier = Modifier
+                                        .padding(start = 5.dp)
+                                        .clip(CircleShape)
+                                        .background(if (selected) kuro.accent else kuro.bgElevated)
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
                                 ) {
                                     Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) kuro.textPrimary else kuro.textSecondary,
+                                        text = "$count",
+                                        fontFamily = KuroMonoFont,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) Color.White else kuro.textMuted,
                                         maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
+                                        softWrap = false
                                     )
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(0.65f)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(if (selected) kuro.accent else Color.Transparent)
-                                        .padding(vertical = 1.25.dp)
-                                )
                             }
                         }
                     }
-                    androidx.compose.material3.HorizontalDivider(
-                        thickness = 0.75.dp,
-                        color = kuro.borderSubtle
-                    )
                 }
             }
 
@@ -436,11 +497,11 @@ fun DownloadsScreen(
             item {
                 Surface(
                     color = kuro.bgSurface,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
-                        .clip(RoundedCornerShape(12.dp))
+                        .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable { showCloudPanel = !showCloudPanel }
                         .testTag("downloads_cloud_disclosure_card")
                 ) {
@@ -541,24 +602,30 @@ private fun DownloadsActionPill(
     val kuro = LocalKuroColors.current
     Surface(
         color = kuro.bgSurface,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(13.dp),
         modifier = Modifier
             .heightIn(min = 42.dp)
-            .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
-            .clip(RoundedCornerShape(10.dp))
+            .border(0.75.dp, accent.copy(alpha = 0.34f), RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(accent.copy(alpha = 0.12f), Color.Transparent)
+                    )
+                )
+                .padding(horizontal = 13.dp, vertical = 9.dp)
         ) {
             Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = kuro.textPrimary,
                 maxLines = 1,
                 softWrap = false

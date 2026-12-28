@@ -100,6 +100,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.Search
@@ -218,26 +219,43 @@ fun PrivateVaultScreen(
                 selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
             }
 
-            // Editorial Vault Header
+            // Atmospheric Vault Header
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(kuro.bgBase)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(kuro.accent.copy(alpha = 0.11f), kuro.bgBase)
+                        )
+                    )
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 8.dp)
+                        .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 10.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = listOf(kuro.accent.copy(alpha = 0.22f), kuro.accentSecondary.copy(alpha = 0.14f))
+                                    )
+                                )
+                                .border(0.75.dp, kuro.accent.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
+                        ) {
+                            Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(19.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text(
                                 text = if (selectionMode) "${selectedIds.size} sel." else s.t("Baúl Privado · ${filtered.size}", "Private Vault · ${filtered.size}"),
                                 style = MaterialTheme.typography.titleMedium,
@@ -247,10 +265,12 @@ fun PrivateVaultScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = s.t("AES-256-GCM · Oculto de galería", "AES-256-GCM · Hidden from gallery"),
+                                text = s.t("AES-256-GCM · OCULTO DE GALERÍA", "AES-256-GCM · HIDDEN FROM GALLERY"),
                                 fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.textMuted,
+                                fontSize = 10.sp,
+                                letterSpacing = 0.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = kuro.accent.copy(alpha = 0.85f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -258,46 +278,56 @@ fun PrivateVaultScreen(
                     }
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!selectionMode) {
-                            IconButton(
-                                onClick = { selectionMode = true },
-                                modifier = Modifier.size(48.dp)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(kuro.bgSurface)
+                                    .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(13.dp))
+                                    .clickable { selectionMode = true }
                             ) {
-                                Icon(Icons.Default.CheckBox, s.t("Seleccionar múltiples", "Multi-select"), tint = kuro.textSecondary)
+                                Icon(Icons.Default.CheckBox, s.t("Seleccionar múltiples", "Multi-select"), tint = kuro.textSecondary, modifier = Modifier.size(18.dp))
                             }
                         }
-                        IconButton(
-                            onClick = { showNewFolderDialog = true },
-                            modifier = Modifier.size(48.dp)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(kuro.bgSurface)
+                                .border(0.75.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(13.dp))
+                                .clickable { showNewFolderDialog = true }
                         ) {
-                            Icon(Icons.Default.CreateNewFolder, s.t("Nueva carpeta", "New folder"), tint = kuro.accent)
+                            Icon(Icons.Default.CreateNewFolder, s.t("Nueva carpeta", "New folder"), tint = kuro.accent, modifier = Modifier.size(18.dp))
                         }
                         Surface(
-                            color = kuro.bgSurface,
-                            shape = RoundedCornerShape(10.dp),
+                            color = kuro.accent.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(13.dp),
                             modifier = Modifier
                                 .heightIn(min = 40.dp)
-                                .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
-                                .clip(RoundedCornerShape(10.dp))
+                                .border(0.8.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(13.dp))
+                                .clip(RoundedCornerShape(13.dp))
                                 .clickable(onClick = onLockVault)
                                 .testTag("vault_lock_now_btn")
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
                             ) {
                                 Icon(Icons.Default.Lock, null, modifier = Modifier.size(15.dp), tint = kuro.accent)
                                 Text(
                                     text = s.t("Bloquear", "Lock"),
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     softWrap = false,
-                                    color = kuro.textPrimary
+                                    color = kuro.accent
                                 )
                             }
                         }
@@ -305,7 +335,7 @@ fun PrivateVaultScreen(
                 }
                 androidx.compose.material3.HorizontalDivider(
                     thickness = 0.75.dp,
-                    color = kuro.borderSubtle
+                    color = kuro.borderSubtle.copy(alpha = 0.65f)
                 )
             }
 
@@ -444,25 +474,36 @@ fun PrivateVaultScreen(
                         modifier = Modifier.fillMaxSize().padding(32.dp)
                     ) {
                         Surface(
-                            color = kuro.bgCard,
-                            shape = RoundedCornerShape(22.dp),
+                            color = kuro.bgSurface,
+                            shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(22.dp))
+                                .border(0.85.dp, kuro.accent.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.padding(24.dp)
+                                modifier = Modifier
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(kuro.accent.copy(alpha = 0.10f), Color.Transparent)
+                                        )
+                                    )
+                                    .padding(24.dp)
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(60.dp)
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(kuro.accentSubtle)
+                                        .size(64.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(
+                                            Brush.linearGradient(
+                                                colors = listOf(kuro.accent.copy(alpha = 0.24f), kuro.accentSecondary.copy(alpha = 0.14f))
+                                            )
+                                        )
+                                        .border(0.85.dp, kuro.accent.copy(alpha = 0.42f), RoundedCornerShape(20.dp))
                                 ) {
-                                    Icon(Icons.Default.LockOpen, null, tint = kuro.accent, modifier = Modifier.size(32.dp))
+                                    Icon(Icons.Default.LockOpen, null, tint = kuro.accent, modifier = Modifier.size(30.dp))
                                 }
                                 Text(s.t("Baúl privado vacío", "Private vault is empty"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                                 Text(
@@ -1322,20 +1363,52 @@ private fun VaultSetupGate(
             .padding(20.dp)
     ) {
         Surface(
-            color = kuro.bgCard,
-            shape = RoundedCornerShape(16.dp),
+            color = kuro.bgSurface,
+            shape = RoundedCornerShape(24.dp),
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
+                .border(0.85.dp, kuro.accent.copy(alpha = 0.30f), RoundedCornerShape(24.dp))
         ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(20.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(kuro.accent.copy(alpha = 0.11f), Color.Transparent)
+                        )
+                    )
+                    .padding(22.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(s.t("Configurar Baúl Privado", "Set up Private Vault"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
-                    Text(s.t("Cifrado local AES-256-GCM", "Local AES-256-GCM encryption"), fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.accent)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(kuro.accent.copy(alpha = 0.24f), kuro.accentSecondary.copy(alpha = 0.14f))
+                                )
+                            )
+                            .border(0.85.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(15.dp))
+                    ) {
+                        Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(24.dp))
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(s.t("Configurar Baúl Privado", "Set up Private Vault"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                        Text(
+                            s.t("CIFRADO LOCAL AES-256-GCM", "LOCAL AES-256-GCM ENCRYPTION"),
+                            fontFamily = KuroMonoFont,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.6.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = kuro.accent
+                        )
+                    }
                 }
 
                 Surface(
@@ -1417,13 +1490,13 @@ private fun VaultSetupGate(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
                         .testTag("vault_setup_submit_btn")
                 ) {
-                    Text(s.t("Crear contraseña y activar baúl", "Create password & activate vault"), maxLines = 1, softWrap = false)
+                    Text(s.t("Crear contraseña y activar baúl", "Create password & activate vault"), fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -1449,19 +1522,38 @@ private fun VaultUnlockGate(
             .padding(20.dp)
     ) {
         Surface(
-            color = kuro.bgCard,
-            shape = RoundedCornerShape(16.dp),
+            color = kuro.bgSurface,
+            shape = RoundedCornerShape(24.dp),
             modifier = Modifier
                 .widthIn(max = 480.dp)
                 .fillMaxWidth()
-                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
+                .border(0.85.dp, kuro.accent.copy(alpha = 0.30f), RoundedCornerShape(24.dp))
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(22.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(kuro.accent.copy(alpha = 0.12f), Color.Transparent)
+                        )
+                    )
+                    .padding(24.dp)
             ) {
-                Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(28.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(kuro.accent.copy(alpha = 0.24f), kuro.accentSecondary.copy(alpha = 0.14f))
+                            )
+                        )
+                        .border(0.85.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                ) {
+                    Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(30.dp))
+                }
                 Text(s.t("Biblioteca Privada Bloqueada", "Private Library Locked"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                 Text(
                     s.t(
@@ -1496,13 +1588,13 @@ private fun VaultUnlockGate(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
                         .testTag("vault_unlock_submit_btn")
                 ) {
-                    Text(s.t("Desbloquear", "Unlock"), maxLines = 1, softWrap = false)
+                    Text(s.t("Desbloquear", "Unlock"), fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
             }
         }

@@ -122,6 +122,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -276,36 +277,51 @@ fun AiChatScreen(
                 color = kuro.bgBase.copy(alpha = if (hasBg) 0.84f else 0.98f),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column {
+                Column(
+                    modifier = if (hasBg) {
+                        Modifier
+                    } else {
+                        Modifier.background(
+                            Brush.verticalGradient(
+                                colors = listOf(kuro.accent.copy(alpha = 0.08f), Color.Transparent)
+                            )
+                        )
+                    }
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(60.dp)
-                            .padding(horizontal = 8.dp)
+                            .height(64.dp)
+                            .padding(horizontal = 10.dp)
                     ) {
-                        // (1) Drawer button
-                        IconButton(
-                            onClick = { drawerOpen = true },
-                            modifier = Modifier.size(40.dp)
+                        // (1) Drawer button capsule
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(kuro.bgSurface.copy(alpha = 0.9f))
+                                .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(13.dp))
+                                .clickable { drawerOpen = true }
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Menu,
                                 contentDescription = "Abrir personajes y chats",
                                 tint = kuro.textSecondary,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
 
                         if (activeCharacter != null) {
-                            // (2) Character avatar + (3) Character name + (4) Status
+                            // (2) Character avatar + (3) Character name + (4) Status pill
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .clickable { showChatModelsSheet = true }
                                     .padding(horizontal = 4.dp, vertical = 4.dp)
                             ) {
@@ -315,11 +331,11 @@ fun AiChatScreen(
                                     size = 38.dp,
                                     highlightBorder = true
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = activeCharacter.name,
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.Bold,
                                         color = kuro.textPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -330,20 +346,26 @@ fun AiChatScreen(
                                         isGenerating -> "Escribiendo…"
                                         else -> state.activeChatModelDisplayLabel
                                     }
+                                    val dotColor = if (isGenerating) kuro.accentSecondary else kuro.success
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(dotColor.copy(alpha = 0.12f))
+                                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
                                     ) {
                                         Box(
                                             modifier = Modifier
                                                 .size(6.dp)
                                                 .clip(CircleShape)
-                                                .background(if (isGenerating) kuro.accentSecondary else kuro.success.copy(alpha = 0.85f))
+                                                .background(dotColor)
                                         )
                                         Text(
                                             text = statusSubtitle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (isGenerating) kuro.accentSecondary else kuro.textMuted,
+                                            fontFamily = KuroMonoFont,
+                                            fontSize = 10.sp,
+                                            color = if (isGenerating) kuro.accentSecondary else kuro.textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
@@ -352,30 +374,40 @@ fun AiChatScreen(
                                 }
                             }
 
-                            // (5) Character / Conversation settings
-                            IconButton(
-                                onClick = { showCharacterSettings = true },
-                                modifier = Modifier.size(38.dp)
+                            // (5) Character / Conversation settings capsule
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(kuro.bgSurface.copy(alpha = 0.9f))
+                                    .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                                    .clickable { showCharacterSettings = true }
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Tune,
                                     contentDescription = "Ajustes del personaje y chat",
                                     tint = kuro.textSecondary,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
 
-                            // (6) Overflow Menu
+                            // (6) Overflow Menu capsule
                             Box {
-                                IconButton(
-                                    onClick = { headerOverflowOpen = true },
-                                    modifier = Modifier.size(38.dp)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(kuro.bgSurface.copy(alpha = 0.9f))
+                                        .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                                        .clickable { headerOverflowOpen = true }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.MoreVert,
                                         contentDescription = "Más opciones de conversación",
                                         tint = kuro.textSecondary,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 DropdownMenu(
@@ -423,27 +455,32 @@ fun AiChatScreen(
                             Text(
                                 text = "Conversación IA",
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 color = kuro.textPrimary,
                                 modifier = Modifier.weight(1f)
                             )
-                            IconButton(
-                                onClick = {
-                                    generalSettingsInitialTab = 0
-                                    showGeneralSettings = true
-                                },
-                                modifier = Modifier.size(38.dp)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(kuro.bgSurface.copy(alpha = 0.9f))
+                                    .border(0.75.dp, kuro.border.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        generalSettingsInitialTab = 0
+                                        showGeneralSettings = true
+                                    }
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Settings,
                                     contentDescription = "Ajustes generales IA",
                                     tint = kuro.textSecondary,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
                     }
-                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle.copy(alpha = 0.65f))
                 }
             }
 
@@ -761,13 +798,13 @@ fun AiChatScreen(
 
                     Surface(
                         color = kuro.bgSurface.copy(alpha = 0.96f),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(20.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(
-                                width = if (isGenerating) 1.25.dp else 0.75.dp,
-                                color = if (isGenerating) kuro.accent.copy(alpha = 0.65f) else kuro.borderSubtle,
-                                shape = RoundedCornerShape(14.dp)
+                                width = if (isGenerating) 1.25.dp else 0.85.dp,
+                                color = if (isGenerating) kuro.accent.copy(alpha = 0.65f) else kuro.border.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(20.dp)
                             )
                     ) {
                         Column(
