@@ -279,7 +279,7 @@ fun HomeScreen(
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = "KURO LIBRARY · V3.7",
+                                text = "KURO LIBRARY · V3.8",
                                 fontFamily = KuroMonoFont,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,

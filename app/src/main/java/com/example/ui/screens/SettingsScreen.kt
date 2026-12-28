@@ -2946,7 +2946,7 @@ fun SettingsScreen(
                                         }
                                         Column {
                                             Text(
-                                                text = "Kuro Library 3.7",
+                                                text = "Kuro Library 3.8",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = kuro.textPrimary

@@ -162,6 +162,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -320,7 +321,9 @@ fun KuroLibraryApp(
     }
 
     LaunchedEffect(settings.braveShieldsEnabled) {
-        BraveShieldsEngine.ensureInitializedFromDisk(context)
+        withContext(Dispatchers.IO) {
+            runCatching { BraveShieldsEngine.ensureInitializedFromDisk(context) }
+        }
         if (settings.braveShieldsEnabled) {
             BraveShieldsEngine.syncFilterListsIfNeeded(context, force = false)
         }
@@ -1321,7 +1324,7 @@ fun KuroLibraryApp(
                                                     onCancelAiModelDownload = viewModel::cancelAiModelDownload,
                                                     onDeleteAiModel = viewModel::deleteAiModel,
                                                     onNavigateTab = viewModel::navigateToTab,
-                                                    onClearWebCookies = { viewModel.clearWebCookiesAndSession(webHolder.webView) },
+                                                    onClearWebCookies = { viewModel.clearWebCookiesAndSession(webHolder.peekWebView()) },
                                                     translationCredentialStore = viewModel.translationCredentialStore,
                                                     onSaveTranslationProvider = viewModel::saveTranslationProvider,
                                                     onDeleteTranslationProvider = viewModel::deleteTranslationProvider,

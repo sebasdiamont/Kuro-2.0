@@ -684,14 +684,14 @@ class PersistentKuroWebHolder(
             if (wv.visibility != desired) {
                 wv.visibility = desired
             }
-            runCatching {
-                if (desired == android.view.View.GONE && !translating) {
-                    wv.onPause()
-                    wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
-                } else if (desired == android.view.View.VISIBLE) {
-                    wv.onResume()
-                    wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            if (desired == android.view.View.GONE && !translating) {
+                runCatching { wv.onPause() }
+                if (wv !== current) {
+                    runCatching { wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true) }
                 }
+            } else if (desired == android.view.View.VISIBLE) {
+                runCatching { wv.onResume() }
+                runCatching { wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
             }
         }
     }
@@ -719,7 +719,6 @@ class PersistentKuroWebHolder(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         )
-        runCatching { wv.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null) }
         runCatching {
             wv.settings.apply {
                 javaScriptEnabled = true
@@ -729,9 +728,6 @@ class PersistentKuroWebHolder(
                 blockNetworkImage = false
                 cacheMode = WebSettings.LOAD_DEFAULT
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    runCatching { offscreenPreRaster = true }
-                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                     runCatching { safeBrowsingEnabled = false }
                 }
@@ -4713,6 +4709,9 @@ fun WebBrowserScreen(
         }
 
         webView.webViewClient = object : WebViewClient() {
+            private var lastExtStartUrl = ""
+            private var lastExtFullUrl = ""
+
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 val recoverUrl = activeLoadedUrlState.ifBlank { currentUrl.orEmpty() }
                 val didCrash = detail?.didCrash() == true
@@ -4971,8 +4970,27 @@ fun WebBrowserScreen(
                     runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
                 }
                 injectAdGuardShield(view, url)
-                ChromeExtensionEngine.buildPageInjectionJs(context, url, setOf("document_start"))?.let { extStartJs ->
-                    runCatching { view?.evaluateJavascript(extStartJs, null) }
+                val targetStartUrl = url.orEmpty()
+                if (targetStartUrl.isNotBlank() && view != null &&
+                    (targetStartUrl.startsWith("http://", true) || targetStartUrl.startsWith("https://", true))
+                ) {
+                    if (lastExtStartUrl != targetStartUrl) {
+                        lastExtStartUrl = targetStartUrl
+                        lastExtFullUrl = ""
+                        val appCtx = context.applicationContext
+                        ioScope.launch(Dispatchers.IO) {
+                            val extStartJs = runCatching {
+                                ChromeExtensionEngine.buildPageInjectionJs(appCtx, targetStartUrl, setOf("document_start"))
+                            }.getOrNull()
+                            if (!extStartJs.isNullOrBlank()) {
+                                withContext(Dispatchers.Main) {
+                                    if (!webHolder.isWebViewDead(view) && lastExtStartUrl == targetStartUrl) {
+                                        runCatching { view.evaluateJavascript(extStartJs, null) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -4985,8 +5003,24 @@ fun WebBrowserScreen(
                     TelegramWebVideoEngine.registerWebView(activeWebTabId, view)
                     runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
                 }
-                ChromeExtensionEngine.buildPageInjectionJs(context, url, setOf("document_start"))?.let { extStartJs ->
-                    runCatching { view?.evaluateJavascript(extStartJs, null) }
+                val targetCommitUrl = url.orEmpty()
+                if (targetCommitUrl.isNotBlank() && view != null && lastExtStartUrl != targetCommitUrl &&
+                    (targetCommitUrl.startsWith("http://", true) || targetCommitUrl.startsWith("https://", true))
+                ) {
+                    lastExtStartUrl = targetCommitUrl
+                    val appCtx = context.applicationContext
+                    ioScope.launch(Dispatchers.IO) {
+                        val extStartJs = runCatching {
+                            ChromeExtensionEngine.buildPageInjectionJs(appCtx, targetCommitUrl, setOf("document_start"))
+                        }.getOrNull()
+                        if (!extStartJs.isNullOrBlank()) {
+                            withContext(Dispatchers.Main) {
+                                if (!webHolder.isWebViewDead(view) && lastExtStartUrl == targetCommitUrl) {
+                                    runCatching { view.evaluateJavascript(extStartJs, null) }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -5016,12 +5050,28 @@ fun WebBrowserScreen(
                     runCatching { view?.evaluateJavascript(TelegramWebVideoEngine.TELEGRAM_EARLY_HOOK_JS, null) }
                 }
                 injectAdGuardShield(view, url)
-                ChromeExtensionEngine.buildPageInjectionJs(
-                    context,
-                    url,
-                    setOf("document_start", "document_end", "document_idle")
-                )?.let { extFullJs ->
-                    runCatching { view?.evaluateJavascript(extFullJs, null) }
+                val targetFinishUrl = url.orEmpty()
+                if (targetFinishUrl.isNotBlank() && view != null && lastExtFullUrl != targetFinishUrl &&
+                    (targetFinishUrl.startsWith("http://", true) || targetFinishUrl.startsWith("https://", true))
+                ) {
+                    lastExtFullUrl = targetFinishUrl
+                    val appCtx = context.applicationContext
+                    ioScope.launch(Dispatchers.IO) {
+                        val extFullJs = runCatching {
+                            ChromeExtensionEngine.buildPageInjectionJs(
+                                appCtx,
+                                targetFinishUrl,
+                                setOf("document_start", "document_end", "document_idle")
+                            )
+                        }.getOrNull()
+                        if (!extFullJs.isNullOrBlank()) {
+                            withContext(Dispatchers.Main) {
+                                if (!webHolder.isWebViewDead(view) && lastExtFullUrl == targetFinishUrl) {
+                                    runCatching { view.evaluateJavascript(extFullJs, null) }
+                                }
+                            }
+                        }
+                    }
                 }
                 ioScope.launch(Dispatchers.IO) {
                     HiddenWebViewHost.flushCookies()
@@ -5038,9 +5088,21 @@ fun WebBrowserScreen(
                 pageTitle = resolvedTitle
                 canGoBack = runCatching { view?.canGoBack() == true }.getOrDefault(false)
                 canGoForward = runCatching { view?.canGoForward() == true }.getOrDefault(false)
-                val cachedFavPath = resolveCachedFaviconFile(context, url)?.absolutePath
                 if (!autoPilotActiveState) {
-                    updateTabMetaState(resolvedTitle, url, null, null, cachedFavPath)
+                    updateTabMetaState(resolvedTitle, url, null, null, null)
+                    if (!url.isNullOrBlank()) {
+                        val appCtx = context.applicationContext
+                        ioScope.launch(Dispatchers.IO) {
+                            val cachedFavPath = runCatching { resolveCachedFaviconFile(appCtx, url)?.absolutePath }.getOrNull()
+                            if (!cachedFavPath.isNullOrBlank()) {
+                                withContext(Dispatchers.Main) {
+                                    if (!autoPilotActiveState) {
+                                        updateTabMetaState(resolvedTitle, url, null, null, cachedFavPath)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (!autoPilotActiveState && !incognitoModeState && !url.isNullOrBlank() && url != "about:blank" && blockedMainHost == null) {
@@ -5420,17 +5482,19 @@ fun WebBrowserScreen(
 
     LaunchedEffect(activeWebTabId, webViewGeneration, currentUrl) {
         if (autoPilotState.isActive && !autoPilotState.isPaused) return@LaunchedEffect
+        if (webHolder.isWebViewDead(webView)) return@LaunchedEffect
         if (!currentUrl.isNullOrBlank()) {
-            ChromeExtensionEngine.updateActiveTabInfo(currentUrl, webView.title)
-            val liveUrl = webView.url
+            val safeTitle = runCatching { webView.title.orEmpty() }.getOrDefault("")
+            ChromeExtensionEngine.updateActiveTabInfo(currentUrl, safeTitle)
+            val liveUrl = runCatching { webView.url }.getOrNull()
             if (liveUrl.isNullOrBlank() || (liveUrl != currentUrl && activeLoadedUrl != currentUrl)) {
-                webView.loadUrl(currentUrl)
+                runCatching { webView.loadUrl(currentUrl) }
             } else {
                 activeLoadedUrl = liveUrl
                 omniboxText = liveUrl
-                pageTitle = webView.title.orEmpty()
-                canGoBack = webView.canGoBack()
-                canGoForward = webView.canGoForward()
+                pageTitle = safeTitle
+                canGoBack = runCatching { webView.canGoBack() }.getOrDefault(false)
+                canGoForward = runCatching { webView.canGoForward() }.getOrDefault(false)
             }
         } else {
             omniboxText = ""
@@ -9014,19 +9078,34 @@ fun WebBrowserScreen(
             .sortedBy { it.id }
             .joinToString("|") { "${it.id}:${it.version}" }
     }
-    if (enabledBgSignature.isNotBlank()) {
+    var allowBgHostMount by remember { mutableStateOf(false) }
+    LaunchedEffect(enabledBgSignature) {
+        if (enabledBgSignature.isNotBlank() && !allowBgHostMount) {
+            delay(900L)
+            allowBgHostMount = true
+        }
+    }
+    if (enabledBgSignature.isNotBlank() && allowBgHostMount) {
         ChromeExtensionBackgroundHost(
             enabledBackgroundSignature = enabledBgSignature,
             onOpenTab = { url -> onNewTab(url) },
             onNavigateActiveTab = { url ->
                 onOpenUrl(url)
-                webView.loadUrl(url)
-            },
-            onReloadActiveTab = { webView.reload() },
-            onOpenExtensionOptions = { extId ->
-                ChromeExtensionEngine.listExtensions(context).firstOrNull { it.id == extId }?.let { ext ->
-                    activeExtensionModal = ext to true
+                if (!webHolder.isWebViewDead(webView)) {
+                    runCatching { webView.loadUrl(url) }
                 }
+            },
+            onReloadActiveTab = {
+                if (!webHolder.isWebViewDead(webView)) {
+                    runCatching { webView.reload() }
+                }
+            },
+            onOpenExtensionOptions = { extId ->
+                runCatching { ChromeExtensionEngine.listExtensions(context) }
+                    .getOrDefault(emptyList())
+                    .firstOrNull { it.id == extId }?.let { ext ->
+                        activeExtensionModal = ext to true
+                    }
             }
         )
     }
@@ -9050,7 +9129,9 @@ fun WebBrowserScreen(
                 onNewTab(ChromeExtensionEngine.getExtensionPageUrl(ext.id, rel))
             },
             onReloadActiveTab = {
-                if (currentUrl != null) webView.reload()
+                if (currentUrl != null && !webHolder.isWebViewDead(webView)) {
+                    runCatching { webView.reload() }
+                }
             },
             onShowMessage = { msg -> showMessageState(msg) },
             onDismiss = { showExtensionsManagerSheet = false }
@@ -10585,15 +10666,19 @@ private fun SiteFaviconAvatar(
     size: Dp
 ) {
     val context = LocalContext.current
-    val resolvedFile = remember(url, faviconPath, showFavicons) {
-        if (!showFavicons) null
-        else faviconPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile }
-            ?: resolveCachedFaviconFile(context, url)
-    }
-    val bitmap = remember(resolvedFile?.absolutePath, resolvedFile?.lastModified()) {
-        resolvedFile?.let { file ->
-            runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+    var bitmap by remember(url, faviconPath, showFavicons) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(url, faviconPath, showFavicons) {
+        if (!showFavicons) {
+            bitmap = null
+            return@LaunchedEffect
         }
+        val appCtx = context.applicationContext
+        val decoded = withContext(Dispatchers.IO) {
+            val file = faviconPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile }
+                ?: resolveCachedFaviconFile(appCtx, url)
+            file?.let { runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull() }
+        }
+        bitmap = decoded
     }
     Box(
         contentAlignment = Alignment.Center,

@@ -891,7 +891,7 @@ object ChromeExtensionEngine {
                 perExtSb.append("  }\n")
             }
 
-            if (hasRunnableCode) {
+            if (hasRunnableCode && perExtSb.length <= 1_536_000) {
                 val wrapped = """
                     (function(){
                       var __kuroExtApi = (function(){
@@ -909,23 +909,35 @@ object ChromeExtensionEngine {
 
     private fun buildCssPayload(extDir: File, cssFiles: List<String>): String {
         if (cssFiles.isEmpty()) return ""
+        val maxFileBytes = 512L * 1024L
+        val maxTotalChars = 512_000
         return buildString {
             cssFiles.forEach { rel ->
+                if (length >= maxTotalChars) return@forEach
                 val f = resolveSafeFile(extDir, rel) ?: return@forEach
+                if (!f.isFile || f.length() > maxFileBytes) return@forEach
                 val css = runCatching { f.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
-                append(css).append('\n')
+                if (length + css.length <= maxTotalChars) {
+                    append(css).append('\n')
+                }
             }
         }
     }
 
     private fun buildJsPayload(extDir: File, jsFiles: List<String>): String {
         if (jsFiles.isEmpty()) return ""
+        val maxFileBytes = 1024L * 1024L
+        val maxTotalChars = 1_200_000
         return buildString {
             jsFiles.forEach { rel ->
+                if (length >= maxTotalChars) return@forEach
                 val f = resolveSafeFile(extDir, rel) ?: return@forEach
+                if (!f.isFile || f.length() > maxFileBytes) return@forEach
                 val js = runCatching { f.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
-                append("// --- ").append(rel).append(" ---\n")
-                append(js).append("\n;\n")
+                if (length + js.length <= maxTotalChars) {
+                    append("// --- ").append(rel).append(" ---\n")
+                    append(js).append("\n;\n")
+                }
             }
         }
     }
@@ -2187,7 +2199,10 @@ object ChromeExtensionEngine {
     private fun loadDnrRulesForExtension(appCtx: Context, extId: String): List<ChromeDnrRule> {
         dnrRulesCache[extId]?.let { return it }
         val f = getDnrFile(appCtx, extId)
-        if (!f.isFile) return emptyList()
+        if (!f.isFile) {
+            dnrRulesCache[extId] = emptyList()
+            return emptyList()
+        }
         val rules = ChromeExtensionJsonCodec.dnrRulesFromJsonString(runCatching { f.readText(Charsets.UTF_8) }.getOrDefault(""))
         dnrRulesCache[extId] = rules
         return rules

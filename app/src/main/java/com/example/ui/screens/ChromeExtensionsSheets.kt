@@ -3,8 +3,10 @@ package com.example.ui.screens
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -1095,17 +1097,32 @@ fun ChromeExtensionWebModalDialog(
                                         }
                                     }
 
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?
+                                    ): Boolean {
+                                        lastErrorMsg = s.t(
+                                            "El motor web reinició esta extensión.",
+                                            "The web engine restarted this extension."
+                                        )
+                                        return true
+                                    }
+
                                     override fun shouldInterceptRequest(
                                         view: WebView?,
                                         request: WebResourceRequest?
                                     ): WebResourceResponse? {
-                                        val reqUrl = request?.url?.toString().orEmpty()
-                                        return ChromeExtensionEngine.maybeInterceptRequest(
-                                            context = ctx,
-                                            reqUrl = reqUrl,
-                                            pageUrl = view?.url ?: targetUrl,
-                                            resourceType = request?.requestHeaders?.get("Sec-Fetch-Dest").orEmpty()
-                                        )
+                                        return try {
+                                            val reqUrl = request?.url?.toString().orEmpty()
+                                            ChromeExtensionEngine.maybeInterceptRequest(
+                                                context = ctx,
+                                                reqUrl = reqUrl,
+                                                pageUrl = targetUrl,
+                                                resourceType = request?.requestHeaders?.get("Sec-Fetch-Dest").orEmpty()
+                                            )
+                                        } catch (_: Throwable) {
+                                            null
+                                        }
                                     }
 
                                     override fun shouldOverrideUrlLoading(
@@ -1154,6 +1171,8 @@ fun ChromeExtensionBackgroundHost(
     val hostUrl = remember { ChromeExtensionEngine.getAllBackgroundsHostUrl() }
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
 
+    val lastLoadedSig = remember { mutableStateOf("") }
+
     DisposableEffect(Unit) {
         onDispose {
             webViewRef.value?.let { wv ->
@@ -1165,52 +1184,79 @@ fun ChromeExtensionBackgroundHost(
                 runCatching { wv.destroy() }
             }
             webViewRef.value = null
+            lastLoadedSig.value = ""
         }
     }
 
     LaunchedEffect(enabledBackgroundSignature) {
-        if (enabledBackgroundSignature.isNotBlank()) {
-            webViewRef.value?.loadUrl(hostUrl)
+        if (enabledBackgroundSignature.isNotBlank() && lastLoadedSig.value != enabledBackgroundSignature) {
+            lastLoadedSig.value = enabledBackgroundSignature
+            runCatching { webViewRef.value?.loadUrl(hostUrl) }
         }
     }
 
     Box(modifier = Modifier.size(1.dp).alpha(0f)) {
         AndroidView(
             factory = { ctx ->
-                WebView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(1, 1)
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        databaseEnabled = true
-                        allowFileAccess = false
-                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    }
-                    val bridge = ChromeExtensionEngine.createJavascriptBridge(
-                        context = ctx,
-                        onOpenTab = onOpenTab,
-                        onNavigateActiveTab = onNavigateActiveTab,
-                        onReloadActiveTab = onReloadActiveTab,
-                        onOpenExtensionOptions = onOpenExtensionOptions
-                    )
-                    addJavascriptInterface(bridge, ChromeExtensionEngine.JS_BRIDGE_NAME)
-                    ChromeExtensionEngine.registerBackgroundHostWebView(this)
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldInterceptRequest(
-                            view: WebView?,
-                            request: WebResourceRequest?
-                        ): WebResourceResponse? {
-                            val reqUrl = request?.url?.toString().orEmpty()
-                            return ChromeExtensionEngine.maybeInterceptRequest(
-                                context = ctx,
-                                reqUrl = reqUrl,
-                                pageUrl = view?.url ?: hostUrl,
-                                resourceType = "script"
-                            )
+                runCatching {
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(1, 1)
+                        runCatching {
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                allowFileAccess = false
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            }
                         }
+                        runCatching {
+                            val bridge = ChromeExtensionEngine.createJavascriptBridge(
+                                context = ctx,
+                                onOpenTab = onOpenTab,
+                                onNavigateActiveTab = onNavigateActiveTab,
+                                onReloadActiveTab = onReloadActiveTab,
+                                onOpenExtensionOptions = onOpenExtensionOptions
+                            )
+                            addJavascriptInterface(bridge, ChromeExtensionEngine.JS_BRIDGE_NAME)
+                        }
+                        ChromeExtensionEngine.registerBackgroundHostWebView(this)
+                        webViewClient = object : WebViewClient() {
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?
+                            ): Boolean {
+                                ChromeExtensionEngine.unregisterWebView(view)
+                                webViewRef.value = null
+                                lastLoadedSig.value = ""
+                                return true
+                            }
+
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                return try {
+                                    val reqUrl = request?.url?.toString().orEmpty()
+                                    ChromeExtensionEngine.maybeInterceptRequest(
+                                        context = ctx,
+                                        reqUrl = reqUrl,
+                                        pageUrl = hostUrl,
+                                        resourceType = "script"
+                                    )
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                            }
+                        }
+                        webViewRef.value = this
+                        lastLoadedSig.value = enabledBackgroundSignature
+                        runCatching { loadUrl(hostUrl) }
                     }
-                    webViewRef.value = this
-                    loadUrl(hostUrl)
+                }.getOrElse {
+                    View(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(1, 1)
+                    }
                 }
             },
             modifier = Modifier.size(1.dp)
