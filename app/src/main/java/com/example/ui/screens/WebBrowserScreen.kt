@@ -10687,9 +10687,10 @@ private fun SiteFaviconAvatar(
             .clip(RoundedCornerShape(9.dp))
             .background(containerColor)
     ) {
-        if (bitmap != null && !bitmap.isRecycled) {
+        val currentBitmap = bitmap
+        if (currentBitmap != null && !currentBitmap.isRecycled) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = currentBitmap.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
