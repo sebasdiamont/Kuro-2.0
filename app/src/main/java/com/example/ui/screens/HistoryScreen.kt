@@ -156,38 +156,31 @@ fun HistoryScreen(
                 }
             } else {
                 items(historyItems, key = { it.id }) { manga ->
-                    Surface(
-                        color = kuro.bgCard,
-                        shape = RoundedCornerShape(16.dp),
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateItem()
-                            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { onOpenDetails(manga) }
-                            .testTag("history_item_${manga.id}")
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(10.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenDetails(manga) }
+                                .padding(vertical = 8.dp, horizontal = 2.dp)
+                                .testTag("history_item_${manga.id}")
                         ) {
                             MangaCoverImage(
                                 coverPath = manga.coverPath,
                                 title = manga.title,
                                 modifier = Modifier
-                                    .width(54.dp)
-                                    .height(78.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .width(52.dp)
+                                    .height(74.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(0.5.dp, kuro.border, RoundedCornerShape(8.dp))
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(
-                                    text = formatRelativeDate(manga.lastReadDate, s),
-                                    fontFamily = KuroMonoFont,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = kuro.accent,
-                                    fontWeight = FontWeight.SemiBold
-                                )
                                 Text(
                                     text = manga.title,
                                     style = MaterialTheme.typography.titleSmall,
@@ -197,10 +190,12 @@ fun HistoryScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${s.t("Pág.", "Page")} ${manga.currentPage}/${manga.pageCount} · ${manga.progressPercent}%",
+                                    text = "${formatRelativeDate(manga.lastReadDate, s)} · ${s.t("Pág.", "Page")} ${manga.currentPage}/${manga.pageCount} · ${manga.progressPercent}%",
                                     fontFamily = KuroMonoFont,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = kuro.textMuted
+                                    color = kuro.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 LinearProgressIndicator(
@@ -209,7 +204,7 @@ fun HistoryScreen(
                                     trackColor = kuro.bgElevated,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(4.dp)
+                                        .height(3.dp)
                                         .clip(CircleShape)
                                 )
                             }
@@ -220,6 +215,10 @@ fun HistoryScreen(
                                 Icon(Icons.Default.PlayArrow, s.t("Continuar lectura", "Continue reading"), tint = kuro.accent)
                             }
                         }
+                        androidx.compose.material3.HorizontalDivider(
+                            thickness = 0.75.dp,
+                            color = kuro.borderSubtle
+                        )
                     }
                 }
             }

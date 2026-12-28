@@ -139,7 +139,7 @@ fun VideoEditorTopBar(
         color = kuro.bgSurface,
         modifier = Modifier
             .fillMaxWidth()
-            .border(0.5.dp, kuro.border)
+            .border(0.75.dp, kuro.border)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -156,11 +156,11 @@ fun VideoEditorTopBar(
             ) {
                 Surface(
                     color = kuro.bgCard,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .heightIn(min = 42.dp)
-                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                        .clip(RoundedCornerShape(12.dp))
+                        .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable { onOpenProjects() }
                         .testTag("editor_projects_btn")
                 ) {
@@ -199,11 +199,11 @@ fun VideoEditorTopBar(
                 Box {
                     Surface(
                         color = kuro.bgCard,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .heightIn(min = 38.dp)
-                            .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
-                            .clip(RoundedCornerShape(10.dp))
+                            .border(0.75.dp, kuro.border, RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable { showRatioMenu = true }
                             .testTag("editor_aspect_ratio_btn")
                     ) {
@@ -275,7 +275,7 @@ fun VideoEditorTopBar(
                         containerColor = kuro.accent,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .height(38.dp)
                         .testTag("editor_export_btn")
@@ -286,7 +286,8 @@ fun VideoEditorTopBar(
                         text = "Exportar",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -991,7 +992,7 @@ fun VideoEditorPreviewStage(
             color = kuro.bgSurface,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(0.5.dp, kuro.border)
+                .border(0.75.dp, kuro.border)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

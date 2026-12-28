@@ -69,6 +69,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -227,6 +228,7 @@ import com.example.data.web.WebInteractiveVideoSelector
 import com.example.data.web.WebNovelExtractor
 import com.example.data.web.WebPageVideoScanner
 import com.example.data.web.WebSeriesCrawler
+import com.example.ui.components.KuroHairlineChip
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -5761,9 +5763,9 @@ fun WebBrowserScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(kuro.bgCard)
-                                    .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                     .clickable { incognitoMode = false }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
@@ -5784,8 +5786,8 @@ fun WebBrowserScreen(
                             val braveOrange = Color(0xFFFB542B)
                             val shieldActive = settings.braveShieldsEnabled || settings.adGuardDnsEnabled
                             val pillColor = when {
-                                settings.braveShieldsEnabled -> braveOrange.copy(alpha = 0.14f)
-                                settings.adGuardDnsEnabled -> kuro.success.copy(alpha = 0.12f)
+                                settings.braveShieldsEnabled -> braveOrange.copy(alpha = 0.12f)
+                                settings.adGuardDnsEnabled -> kuro.success.copy(alpha = 0.10f)
                                 else -> kuro.bgCard
                             }
                             val tintColor = when {
@@ -5797,9 +5799,9 @@ fun WebBrowserScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(pillColor)
-                                    .border(0.8.dp, tintColor.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                                    .border(0.75.dp, tintColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                                     .clickable { showBraveShieldsSheet = true }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                                     .testTag("web_top_security_indicator")
@@ -5993,23 +5995,16 @@ fun WebBrowserScreen(
                                 .size(40.dp)
                                 .testTag("web_chrome_overflow_button")
                         ) {
-                            Box {
                                 Icon(
                                     imageVector = Icons.Default.MoreVert,
                                     contentDescription = s.t("Más opciones", "More options"),
-                                    tint = if (currentUrl == null) kuro.textPrimary else kuro.textSecondary,
+                                    tint = when {
+                                        activeBackgroundTasksCount > 0 -> kuro.accent
+                                        currentUrl == null -> kuro.textPrimary
+                                        else -> kuro.textSecondary
+                                    },
                                     modifier = Modifier.size(22.dp)
                                 )
-                                if (activeBackgroundTasksCount > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .align(Alignment.TopEnd)
-                                            .clip(CircleShape)
-                                            .background(kuro.accent)
-                                    )
-                                }
-                            }
                         }
 
                         DropdownMenu(
@@ -6313,68 +6308,7 @@ fun WebBrowserScreen(
                                         if (activeExtCount > 0) {
                                             Text(
                                                 text = "$activeExtCount",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.accent,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Default.Extension,
-                                        null,
-                                        tint = if (activeExtCount > 0) kuro.accent else kuro.textSecondary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                },
-                                onClick = {
-                                    showChromeOverflowMenu = false
-                                    showExtensionsManagerSheet = true
-                                }
-                            )
-                            val quickPopupExts = installedExtensions.filter { it.enabled && it.hasPopup }.take(3)
-                            quickPopupExts.forEach { qExt ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "  ${qExt.name}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = kuro.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.PlayArrow,
-                                            null,
-                                            tint = kuro.accent.copy(alpha = 0.85f),
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    },
-                                    onClick = {
-                                        showChromeOverflowMenu = false
-                                        activeExtensionModal = qExt to false
-                                    }
-                                )
-                            }
-                            val activeExtCount = installedExtensions.count { it.enabled }
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = s.t("Extensiones Chrome", "Chrome Extensions"),
-                                            color = kuro.textPrimary,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                        if (activeExtCount > 0) {
-                                            Text(
-                                                text = "$activeExtCount",
+                                                fontFamily = KuroMonoFont,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = kuro.accent,
                                                 fontWeight = FontWeight.Bold
@@ -6470,28 +6404,29 @@ fun WebBrowserScreen(
         AnimatedVisibility(visible = rendererCrashNotice != null && currentUrl != null) {
             Surface(
                 color = kuro.bgElevated,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(0.6.dp, kuro.accent.copy(alpha = 0.4f))
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                    Text(
-                        text = rendererCrashNotice.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.textPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = { rendererCrashNotice = null },
-                        modifier = Modifier.size(26.dp)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Icon(Icons.Default.Close, null, tint = kuro.textMuted, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = rendererCrashNotice.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { rendererCrashNotice = null },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.Close, null, tint = kuro.textMuted, modifier = Modifier.size(14.dp))
+                        }
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 }
             }
         }
@@ -6504,142 +6439,73 @@ fun WebBrowserScreen(
         AnimatedVisibility(visible = isChromeStoreDetail && matchedStoreExtId != null) {
             Surface(
                 color = kuro.accentSubtle.copy(alpha = 0.85f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(0.6.dp, kuro.accent.copy(alpha = 0.5f))
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Icon(Icons.Default.Extension, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                    Text(
-                        text = if (alreadyInstalledFromStore) {
-                            s.t("Extensión ya instalada en Kuro", "Extension installed in Kuro")
-                        } else {
-                            s.t("¿Instalar esta extensión en Kuro?", "Install this extension in Kuro?")
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = kuro.textPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (!alreadyInstalledFromStore) {
-                        Button(
-                            enabled = !isInstallingStoreExt,
-                            onClick = {
-                                if (!isInstallingStoreExt && matchedStoreExtId != null) {
-                                    isInstallingStoreExt = true
-                                    ioScope.launch {
-                                        val res = ChromeExtensionEngine.installFromInput(context, currentStoreUrl)
-                                        isInstallingStoreExt = false
-                                        res.onSuccess { ext ->
-                                            showMessageState(s.t("Instalada: ${ext.name}", "Installed: ${ext.name}"))
-                                            showExtensionsManagerSheet = true
-                                        }.onFailure { err ->
-                                            showMessageState(err.message ?: s.t("No se pudo instalar desde Store", "Could not install from Store"))
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.Extension, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = if (alreadyInstalledFromStore) {
+                                s.t("Extensión ya instalada en Kuro", "Extension installed in Kuro")
+                            } else {
+                                s.t("¿Instalar esta extensión en Kuro?", "Install this extension in Kuro?")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = kuro.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!alreadyInstalledFromStore) {
+                            Button(
+                                enabled = !isInstallingStoreExt,
+                                onClick = {
+                                    if (!isInstallingStoreExt && matchedStoreExtId != null) {
+                                        isInstallingStoreExt = true
+                                        ioScope.launch {
+                                            val res = ChromeExtensionEngine.installFromInput(context, currentStoreUrl)
+                                            isInstallingStoreExt = false
+                                            res.onSuccess { ext ->
+                                                showMessageState(s.t("Instalada: ${ext.name}", "Installed: ${ext.name}"))
+                                                showExtensionsManagerSheet = true
+                                            }.onFailure { err ->
+                                                showMessageState(err.message ?: s.t("No se pudo instalar desde Store", "Could not install from Store"))
+                                            }
                                         }
                                     }
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent, contentColor = Color.White),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.heightIn(min = 30.dp)
-                        ) {
-                            Text(
-                                text = if (isInstallingStoreExt) s.t("Instalando...", "Installing...") else s.t("Instalar", "Install"),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = { showExtensionsManagerSheet = true },
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.heightIn(min = 30.dp)
-                        ) {
-                            Text(
-                                text = s.t("Administrar", "Manage"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.accent
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // One-tap Chrome Web Store install helper bar when browsing an extension detail page
-        val currentStoreUrl = activeLoadedUrl.ifBlank { currentUrl.orEmpty() }
-        val isChromeStoreDetail = currentUrl != null && ChromeExtensionEngine.isChromeWebStoreDetailUrl(currentStoreUrl)
-        val matchedStoreExtId = if (isChromeStoreDetail) ChromeExtensionEngine.extractChromeStoreExtensionId(currentStoreUrl) else null
-        val alreadyInstalledFromStore = matchedStoreExtId != null && installedExtensions.any { it.id == matchedStoreExtId }
-        AnimatedVisibility(visible = isChromeStoreDetail && matchedStoreExtId != null) {
-            Surface(
-                color = kuro.accentSubtle.copy(alpha = 0.85f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(0.6.dp, kuro.accent.copy(alpha = 0.5f))
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Icon(Icons.Default.Extension, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                    Text(
-                        text = if (alreadyInstalledFromStore) {
-                            s.t("Extensión ya instalada en Kuro", "Extension installed in Kuro")
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent, contentColor = Color.White),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.heightIn(min = 34.dp)
+                            ) {
+                                Text(
+                                    text = if (isInstallingStoreExt) s.t("Instalando...", "Installing...") else s.t("Instalar", "Install"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         } else {
-                            s.t("¿Instalar esta extensión en Kuro?", "Install this extension in Kuro?")
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = kuro.textPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (!alreadyInstalledFromStore) {
-                        Button(
-                            enabled = !isInstallingStoreExt,
-                            onClick = {
-                                if (!isInstallingStoreExt && matchedStoreExtId != null) {
-                                    isInstallingStoreExt = true
-                                    ioScope.launch {
-                                        val res = ChromeExtensionEngine.installFromInput(context, currentStoreUrl)
-                                        isInstallingStoreExt = false
-                                        res.onSuccess { ext ->
-                                            showMessageState(s.t("Instalada: ${ext.name}", "Installed: ${ext.name}"))
-                                            showExtensionsManagerSheet = true
-                                        }.onFailure { err ->
-                                            showMessageState(err.message ?: s.t("No se pudo instalar desde Store", "Could not install from Store"))
-                                        }
-                                    }
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent, contentColor = Color.White),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.heightIn(min = 30.dp)
-                        ) {
-                            Text(
-                                text = if (isInstallingStoreExt) s.t("Instalando...", "Installing...") else s.t("Instalar", "Install"),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = { showExtensionsManagerSheet = true },
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.heightIn(min = 30.dp)
-                        ) {
-                            Text(
-                                text = s.t("Administrar", "Manage"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.accent
-                            )
+                            OutlinedButton(
+                                onClick = { showExtensionsManagerSheet = true },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.heightIn(min = 34.dp)
+                            ) {
+                                Text(
+                                    text = s.t("Administrar", "Manage"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.accent,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.accent.copy(alpha = 0.35f))
                 }
             }
         }
@@ -6648,94 +6514,96 @@ fun WebBrowserScreen(
         AnimatedVisibility(visible = currentUrl != null && settings.webTranslationEnabled) {
             Surface(
                 color = kuro.accentSubtle.copy(alpha = 0.72f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(0.5.dp, kuro.accent.copy(alpha = 0.4f))
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                ) {
-                    if (isTranslatingNow) {
-                        CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                    } else {
-                        Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
-                    }
-                    Text(
-                        text = if (isTranslatingNow) {
-                            s.t("Traduciendo (${langOption.localizedLabel(s)})...", "Translating (${langOption.localizedLabel(s)})...")
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        if (isTranslatingNow) {
+                            CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
                         } else {
-                            s.t("Página traducida (${langOption.localizedLabel(s)})", "Page translated (${langOption.localizedLabel(s)})")
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = kuro.accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Box {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(kuro.bgCard)
-                                .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
-                                .clickable { showInPageLangDropdown = true }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("web_inpage_lang_picker")
-                        ) {
-                            Text(
-                                text = langOption.code.uppercase(),
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.textPrimary
-                            )
+                            Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
                         }
-                        DropdownMenu(
-                            expanded = showInPageLangDropdown,
-                            onDismissRequest = { showInPageLangDropdown = false },
-                            containerColor = kuro.bgCard
-                        ) {
-                            SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { opt ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (s.isEnglish) opt.labelEn else opt.labelEs,
-                                            color = if (opt.code == langOption.code) kuro.accent else kuro.textPrimary,
-                                            fontWeight = if (opt.code == langOption.code) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    },
-                                    onClick = {
-                                        showInPageLangDropdown = false
-                                        onUpdateSettings {
-                                            it.copy(
-                                                webTranslationTargetLang = opt.code,
-                                                webTranslationEnabled = true
-                                            )
-                                        }
-                                        applyInPageTranslationState(true, opt.code)
-                                    }
+                        Text(
+                            text = if (isTranslatingNow) {
+                                s.t("Traduciendo (${langOption.localizedLabel(s)})...", "Translating (${langOption.localizedLabel(s)})...")
+                            } else {
+                                s.t("Página traducida (${langOption.localizedLabel(s)})", "Page translated (${langOption.localizedLabel(s)})")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = kuro.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(kuro.bgCard)
+                                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(8.dp))
+                                    .clickable { showInPageLangDropdown = true }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("web_inpage_lang_picker")
+                            ) {
+                                Text(
+                                    text = langOption.code.uppercase(),
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textPrimary
                                 )
                             }
-                        }
-                    }
-                    Text(
-                        text = "Original",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(kuro.bgElevated)
-                            .clickable {
-                                onUpdateSettings { it.copy(webTranslationEnabled = false) }
-                                applyInPageTranslationState(false, langOption.code)
+                            DropdownMenu(
+                                expanded = showInPageLangDropdown,
+                                onDismissRequest = { showInPageLangDropdown = false },
+                                containerColor = kuro.bgCard
+                            ) {
+                                SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { opt ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (s.isEnglish) opt.labelEn else opt.labelEs,
+                                                color = if (opt.code == langOption.code) kuro.accent else kuro.textPrimary,
+                                                fontWeight = if (opt.code == langOption.code) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            showInPageLangDropdown = false
+                                            onUpdateSettings {
+                                                it.copy(
+                                                    webTranslationTargetLang = opt.code,
+                                                    webTranslationEnabled = true
+                                                )
+                                            }
+                                            applyInPageTranslationState(true, opt.code)
+                                        }
+                                    )
+                                }
                             }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                        }
+                        Text(
+                            text = "Original",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(kuro.bgElevated)
+                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onUpdateSettings { it.copy(webTranslationEnabled = false) }
+                                    applyInPageTranslationState(false, langOption.code)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.accent.copy(alpha = 0.35f))
                 }
             }
         }
@@ -6744,49 +6612,52 @@ fun WebBrowserScreen(
         if (stagedWebChaptersCount > 0) {
             Surface(
                 color = kuro.accentSubtle,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(0.5.dp, kuro.accent.copy(alpha = 0.45f))
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    val pagesSuffix = if (stagedWebPagesCount > 0) {
-                        s.t(" ($stagedWebPagesCount págs.)", " ($stagedWebPagesCount pgs.)")
-                    } else ""
-                    Text(
-                        text = "${stagedMangaTitle.ifBlank { s.t("Manga Web", "Web Manga") }} · $stagedWebChaptersCount ${s.t("cap.", "ch.")}$pagesSuffix",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp)
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = onDiscardStagedManga,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.defaultMinSize(minHeight = 40.dp)
-                        ) {
-                            Text(if (s.isEnglish) "Discard" else "Descartar", style = MaterialTheme.typography.labelSmall, color = kuro.danger)
-                        }
-                        Button(
-                            onClick = onOpenStagedMangaReview,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = kuro.accent,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 40.dp)
-                                .testTag("web_finalize_staged_manga_button")
-                        ) {
-                            Text(if (s.isEnglish) "Review & Finish" else "Finalizar manga", style = MaterialTheme.typography.labelSmall)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        val pagesSuffix = if (stagedWebPagesCount > 0) {
+                            s.t(" ($stagedWebPagesCount págs.)", " ($stagedWebPagesCount pgs.)")
+                        } else ""
+                        Text(
+                            text = "${stagedMangaTitle.ifBlank { s.t("Manga Web", "Web Manga") }} · $stagedWebChaptersCount ${s.t("cap.", "ch.")}$pagesSuffix",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = onDiscardStagedManga,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                            ) {
+                                Text(if (s.isEnglish) "Discard" else "Descartar", style = MaterialTheme.typography.labelSmall, color = kuro.danger, maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                onClick = onOpenStagedMangaReview,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = kuro.accent,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 40.dp)
+                                    .testTag("web_finalize_staged_manga_button")
+                            ) {
+                                Text(if (s.isEnglish) "Review & Finish" else "Finalizar manga", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.accent.copy(alpha = 0.35f))
                 }
             }
         }
@@ -6794,46 +6665,49 @@ fun WebBrowserScreen(
         if (stagedNovelChaptersCount > 0) {
             Surface(
                 color = kuro.bgCard,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(0.5.dp, kuro.accent.copy(alpha = 0.45f))
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = "${stagedNovelTitle.ifBlank { s.t("Novela Web", "Web Novel") }} · $stagedNovelChaptersCount ${s.t("cap.", "ch.")} EPUB",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = onDiscardStagedNovel,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            Text(if (s.isEnglish) "Discard" else "Descartar", style = MaterialTheme.typography.labelSmall, color = kuro.danger)
-                        }
-                        Button(
-                            onClick = { onFinalizeStagedNovel(true) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = kuro.accent,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                            modifier = Modifier
-                                .height(32.dp)
-                                .testTag("web_finalize_staged_novel_button")
-                        ) {
-                            Text(if (s.isEnglish) "Build EPUB" else "Crear EPUB", style = MaterialTheme.typography.labelSmall)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "${stagedNovelTitle.ifBlank { s.t("Novela Web", "Web Novel") }} · $stagedNovelChaptersCount ${s.t("cap.", "ch.")} EPUB",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = onDiscardStagedNovel,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Text(if (s.isEnglish) "Discard" else "Descartar", style = MaterialTheme.typography.labelSmall, color = kuro.danger, maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                onClick = { onFinalizeStagedNovel(true) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = kuro.accent,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .testTag("web_finalize_staged_novel_button")
+                            ) {
+                                Text(if (s.isEnglish) "Build EPUB" else "Crear EPUB", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 }
             }
         }
@@ -6992,10 +6866,10 @@ fun WebBrowserScreen(
                     ) {
                         Surface(
                             color = kuro.bgCard,
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.danger.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+                                .border(0.75.dp, kuro.danger.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -7015,10 +6889,10 @@ fun WebBrowserScreen(
                                             blockedMainHost = null
                                             if (webView.canGoBack()) webView.goBack() else onOpenUrl(null)
                                         },
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text(if (s.isEnglish) "Go back" else "Volver", color = kuro.textPrimary)
+                                        Text(if (s.isEnglish) "Go back" else "Volver", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                     }
                                     Button(
                                         onClick = {
@@ -7027,10 +6901,10 @@ fun WebBrowserScreen(
                                             webView.reload()
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text(if (s.isEnglish) "Allow once" else "Permitir")
+                                        Text(if (s.isEnglish) "Allow once" else "Permitir", maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -7045,16 +6919,16 @@ fun WebBrowserScreen(
                     val isErrorStep = autoPilotState.step == MangaAutoPilotStep.ERROR
                     Surface(
                         color = kuro.bgCard.copy(alpha = 0.96f),
-                        shape = RoundedCornerShape(18.dp),
-                        shadowElevation = 10.dp,
+                        shape = RoundedCornerShape(14.dp),
+                        shadowElevation = 6.dp,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 10.dp)
                             .border(
-                                1.2.dp,
+                                0.75.dp,
                                 if (isErrorStep) kuro.danger.copy(alpha = 0.8f) else kuro.accent.copy(alpha = 0.7f),
-                                RoundedCornerShape(18.dp)
+                                RoundedCornerShape(14.dp)
                             )
                             .testTag("web_manga_autopilot_hud")
                     ) {
@@ -7508,8 +7382,8 @@ fun WebBrowserScreen(
                                     fabOffsetY = (fabOffsetY + dragAmount.y).coerceIn(-(maxH * 0.75f), 20f)
                                 }
                             }
-                            .shadow(10.dp, RoundedCornerShape(20.dp))
-                            .clip(RoundedCornerShape(20.dp))
+                            .shadow(8.dp, RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(
                                 if (isScanning) {
                                     Brush.linearGradient(listOf(kuro.danger, kuro.accent))
@@ -7517,7 +7391,7 @@ fun WebBrowserScreen(
                                     Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary))
                                 }
                             )
-                            .border(1.dp, fabContentColor.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
+                            .border(0.75.dp, fabContentColor.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
                             .clickable {
                                 if (isScanning) {
                                     activeCaptureJob?.cancel()
@@ -7863,15 +7737,7 @@ fun WebBrowserScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(kuro.accentSubtle)
-                        ) {
-                            Icon(Icons.Default.Tab, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                        }
+                        Icon(Icons.Default.Tab, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
                         Column {
                             Text(
                                 text = s.t("Pestañas abiertas (${webTabs.size})", "Open tabs (${webTabs.size})"),
@@ -7896,7 +7762,7 @@ fun WebBrowserScreen(
                                 onCloseAllTabs()
                                 onShowMessage(s.t("Todas las pestañas cerradas", "All tabs closed"))
                             },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .heightIn(min = 42.dp)
@@ -7922,7 +7788,7 @@ fun WebBrowserScreen(
                                 containerColor = kuro.accent,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .heightIn(min = 42.dp)
@@ -7935,6 +7801,8 @@ fun WebBrowserScreen(
                     }
                 }
 
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
@@ -7944,16 +7812,16 @@ fun WebBrowserScreen(
                     items(webTabs, key = { it.id }) { tab ->
                         val isActive = tab.id == activeWebTabId
                         Surface(
-                            color = if (isActive) kuro.accentSubtle.copy(alpha = 0.5f) else kuro.bgElevated,
-                            shape = RoundedCornerShape(14.dp),
+                            color = if (isActive) kuro.accentSubtle.copy(alpha = 0.45f) else kuro.bgElevated,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
-                                    width = if (isActive) 1.5.dp else 1.dp,
-                                    color = if (isActive) kuro.accent else kuro.border,
-                                    shape = RoundedCornerShape(14.dp)
+                                    width = if (isActive) 1.25.dp else 0.75.dp,
+                                    color = if (isActive) kuro.accent else kuro.borderSubtle,
+                                    shape = RoundedCornerShape(12.dp)
                                 )
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     showTabSwitcherSheet = false
                                     onSwitchTab(tab.id)
@@ -7972,47 +7840,27 @@ fun WebBrowserScreen(
                                     showFavicons = settings.webShowFavicons,
                                     fallbackIcon = if (tab.url == null) Icons.Default.Home else Icons.Default.Public,
                                     tint = if (isActive) kuro.accent else kuro.textSecondary,
-                                    containerColor = if (isActive) kuro.accent.copy(alpha = 0.18f) else kuro.bgCard,
+                                    containerColor = if (isActive) kuro.accent.copy(alpha = 0.14f) else kuro.bgCard,
                                     size = 36.dp
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = tab.title.ifBlank { if (tab.url == null) s.tabHome else s.t("Nueva pestaña", "New tab") },
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = kuro.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (isActive) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(kuro.accent.copy(alpha = 0.22f))
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(s.t("Activa", "Active"), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = kuro.accent, maxLines = 1, softWrap = false)
-                                            }
-                                        }
-                                        if (tab.isTranslated) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(kuro.infoAccent.copy(alpha = 0.18f))
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(s.t("Traducida", "Translated"), fontSize = 10.sp, fontWeight = FontWeight.Medium, color = kuro.infoAccent, maxLines = 1, softWrap = false)
-                                            }
-                                        }
-                                    }
                                     Text(
-                                        text = tab.url?.removePrefix("https://")?.removePrefix("http://") ?: s.t("Portal principal de Kuro", "Kuro Main Portal"),
+                                        text = tab.title.ifBlank { if (tab.url == null) s.tabHome else s.t("Nueva pestaña", "New tab") },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val tabUrlLabel = tab.url?.removePrefix("https://")?.removePrefix("http://") ?: s.t("Portal principal de Kuro", "Kuro Main Portal")
+                                    val tabStatusLine = buildList {
+                                        if (isActive) add(s.t("Activa", "Active"))
+                                        if (tab.isTranslated) add(s.t("Traducida", "Translated"))
+                                        add(tabUrlLabel)
+                                    }.joinToString(" · ")
+                                    Text(
+                                        text = tabStatusLine,
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (isActive) kuro.accentSecondary else kuro.textMuted,
@@ -8063,15 +7911,7 @@ fun WebBrowserScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(kuro.accentSubtle)
-                        ) {
-                            Icon(Icons.Default.Tune, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                        }
+                        Icon(Icons.Default.Tune, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
                         Column {
                             Text(
                                 text = s.t("Herramientas del navegador", "Browser tools"),
@@ -8151,7 +7991,7 @@ fun WebBrowserScreen(
                     )
                 }
 
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 // Acciones de página y navegación
                 Text(
@@ -8237,15 +8077,15 @@ fun WebBrowserScreen(
                     modifier = Modifier.testTag("menu_background_tasks")
                 )
 
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 // Protección y AdGuard agrupado
                 Surface(
                     color = kuro.bgElevated,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -8308,7 +8148,7 @@ fun WebBrowserScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(kuro.bgCard)
-                                .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
                             Text(
@@ -8333,7 +8173,7 @@ fun WebBrowserScreen(
                         showToolsSheet = false
                         showClearCookiesConfirm = true
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 46.dp)
@@ -8341,7 +8181,7 @@ fun WebBrowserScreen(
                 ) {
                     Icon(Icons.Default.DeleteOutline, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(s.t("Borrar cookies, caché y sesión web", "Clear cookies, cache & web session"), color = kuro.danger)
+                    Text(s.t("Borrar cookies, caché y sesión web", "Clear cookies, cache & web session"), color = kuro.danger, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -8380,20 +8220,12 @@ fun WebBrowserScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(braveOrange.copy(alpha = 0.16f))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Shield,
-                                contentDescription = null,
-                                tint = if (settings.braveShieldsEnabled) braveOrange else kuro.textMuted,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = if (settings.braveShieldsEnabled) braveOrange else kuro.textMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
                         Column {
                             Text(
                                 text = s.t("Escudos Brave", "Brave Shields"),
@@ -8430,7 +8262,7 @@ fun WebBrowserScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, if (settings.braveShieldsEnabled) braveOrange.copy(alpha = 0.4f) else kuro.border, RoundedCornerShape(14.dp))
+                        .border(0.75.dp, if (settings.braveShieldsEnabled) braveOrange.copy(alpha = 0.4f) else kuro.borderSubtle, RoundedCornerShape(14.dp))
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -8487,15 +8319,15 @@ fun WebBrowserScreen(
                     ).forEach { (isAggr, label) ->
                         val selected = settings.braveShieldsAggressive == isAggr
                         Surface(
-                            color = if (selected) braveOrange.copy(alpha = 0.16f) else kuro.bgElevated,
-                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) braveOrange.copy(alpha = 0.14f) else kuro.bgElevated,
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .border(
-                                    1.dp,
-                                    if (selected) braveOrange else kuro.border,
-                                    RoundedCornerShape(10.dp)
+                                    if (selected) 1.25.dp else 0.75.dp,
+                                    if (selected) braveOrange else kuro.borderSubtle,
+                                    RoundedCornerShape(8.dp)
                                 )
                                 .clickable {
                                     onUpdateSettings { it.copy(braveShieldsEnabled = true, braveShieldsAggressive = isAggr) }
@@ -8507,6 +8339,8 @@ fun WebBrowserScreen(
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (selected) braveOrange else kuro.textPrimary,
                                 textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
                             )
                         }
@@ -8519,7 +8353,7 @@ fun WebBrowserScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -8570,7 +8404,7 @@ fun WebBrowserScreen(
                             showBraveShieldsSheet = false
                             webView.reload()
                         },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -8596,14 +8430,15 @@ fun WebBrowserScreen(
                                 onShowMessage(s.t("Listas Brave actualizadas ($total dominios)", "Brave lists updated ($total domains)"))
                             }
                         },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
                             text = if (braveSyncing) s.t("Actualizando...", "Updating...") else s.t("Actualizar filtros", "Update filters"),
                             color = braveOrange,
                             style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     OutlinedButton(
@@ -8611,78 +8446,20 @@ fun WebBrowserScreen(
                             showBraveShieldsSheet = false
                             onClearWebCacheOnly()
                         },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
                             text = s.t("Borrar caché 100%", "Clear 100% cache"),
                             color = kuro.accent,
                             style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
             }
         }
-    }
-
-    val enabledBgSignature = remember(installedExtensions) {
-        installedExtensions
-            .filter { it.enabled && it.hasBackground }
-            .sortedBy { it.id }
-            .joinToString("|") { "${it.id}:${it.version}" }
-    }
-    if (enabledBgSignature.isNotBlank()) {
-        ChromeExtensionBackgroundHost(
-            enabledBackgroundSignature = enabledBgSignature,
-            onOpenTab = { url -> onNewTab(url) },
-            onNavigateActiveTab = { url ->
-                onOpenUrl(url)
-                webView.loadUrl(url)
-            },
-            onReloadActiveTab = { webView.reload() },
-            onOpenExtensionOptions = { extId ->
-                ChromeExtensionEngine.listExtensions(context).firstOrNull { it.id == extId }?.let { ext ->
-                    activeExtensionModal = ext to true
-                }
-            }
-        )
-    }
-
-    if (showExtensionsManagerSheet) {
-        ChromeExtensionsManagerSheet(
-            onOpenChromeWebStore = {
-                submitInput("https://chromewebstore.google.com")
-            },
-            onOpenExtensionModal = { ext, openOptions ->
-                showExtensionsManagerSheet = false
-                activeExtensionModal = ext to openOptions
-            },
-            onReloadActiveTab = {
-                if (currentUrl != null) webView.reload()
-            },
-            onShowMessage = { msg -> showMessageState(msg) },
-            onDismiss = { showExtensionsManagerSheet = false }
-        )
-    }
-
-    activeExtensionModal?.let { (ext, openOptions) ->
-        ChromeExtensionWebModalDialog(
-            extension = ext,
-            openOptions = openOptions,
-            onOpenTab = { url -> onNewTab(url) },
-            onNavigateActiveTab = { url ->
-                onOpenUrl(url)
-                webView.loadUrl(url)
-            },
-            onReloadActiveTab = {
-                if (currentUrl != null) webView.reload()
-            },
-            onSwitchToOptions = {
-                if (ext.hasOptions) activeExtensionModal = ext to true
-            },
-            onDismiss = { activeExtensionModal = null }
-        )
     }
 
     val enabledBgSignature = remember(installedExtensions) {
@@ -9425,21 +9202,12 @@ private fun WebStartPortal(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (incognitoMode) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(62.dp)
-                                .clip(CircleShape)
-                                .background(kuro.bgCard)
-                                .border(1.dp, kuro.border, CircleShape)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.VisibilityOff,
-                                contentDescription = null,
-                                tint = kuro.textPrimary,
-                                modifier = Modifier.size(30.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.VisibilityOff,
+                            contentDescription = null,
+                            tint = kuro.textPrimary,
+                            modifier = Modifier.size(32.dp)
+                        )
                         Text(
                             text = s.t("Incógnito", "Incognito"),
                             fontSize = 28.sp,
@@ -9469,21 +9237,21 @@ private fun WebStartPortal(
                 }
             }
 
-            // 2. Chrome-style big rounded pill search bar
+            // 2. Clean editorial search bar
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .clip(RoundedCornerShape(32.dp))
+                        .heightIn(min = 54.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(pillBg)
                         .border(
-                            width = if (searchFocused) 1.4.dp else 0.8.dp,
-                            color = if (searchFocused) kuro.accent else kuro.border.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(32.dp)
+                            width = if (searchFocused) 1.25.dp else 0.75.dp,
+                            color = if (searchFocused) kuro.accent else kuro.borderSubtle,
+                            shape = RoundedCornerShape(14.dp)
                         )
-                        .padding(start = 18.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)
+                        .padding(start = 16.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Search,
@@ -9550,7 +9318,7 @@ private fun WebStartPortal(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(kuro.accent)
                                 .clickable {
                                     val q = searchQuery.trim()
@@ -9572,7 +9340,7 @@ private fun WebStartPortal(
                 }
             }
 
-            // 3. Two Chrome-style rounded quick-action pills (Modo Manga | Incógnito)
+            // 3. Two editorial quick-action buttons (Modo Manga | Incógnito)
             item {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -9580,11 +9348,12 @@ private fun WebStartPortal(
                 ) {
                     Surface(
                         color = pillBg,
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .clip(RoundedCornerShape(24.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
                             .clickable {
                                 if (stagedWebChaptersCount > 0) {
                                     onOpenStagedMangaReview()
@@ -9621,16 +9390,16 @@ private fun WebStartPortal(
                     }
 
                     Surface(
-                        color = if (incognitoMode) kuro.accent.copy(alpha = 0.22f) else pillBg,
-                        shape = RoundedCornerShape(24.dp),
+                        color = if (incognitoMode) kuro.accent.copy(alpha = 0.18f) else pillBg,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .clip(RoundedCornerShape(24.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .border(
-                                width = if (incognitoMode) 1.dp else 0.dp,
-                                color = if (incognitoMode) kuro.accent.copy(alpha = 0.55f) else Color.Transparent,
-                                shape = RoundedCornerShape(24.dp)
+                                width = if (incognitoMode) 1.25.dp else 0.75.dp,
+                                color = if (incognitoMode) kuro.accent.copy(alpha = 0.55f) else kuro.borderSubtle,
+                                shape = RoundedCornerShape(12.dp)
                             )
                             .clickable { onToggleIncognito() }
                     ) {
@@ -9659,21 +9428,21 @@ private fun WebStartPortal(
                 }
             }
 
-            // 3b. Visible Brave Shields summary pill (opens Brave Shields sheet directly)
+            // 3b. Visible Brave Shields summary card (opens Brave Shields sheet directly)
             item {
                 val braveOrange = Color(0xFFFB542B)
                 val isBraveOn = settings.braveShieldsEnabled
                 val ruleCount = remember { BraveShieldsEngine.activeRuleCount() }
                 Surface(
-                    color = if (isBraveOn) braveOrange.copy(alpha = 0.11f) else cardBg,
-                    shape = RoundedCornerShape(20.dp),
+                    color = if (isBraveOn) braveOrange.copy(alpha = 0.10f) else cardBg,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .border(
-                            0.9.dp,
-                            if (isBraveOn) braveOrange.copy(alpha = 0.45f) else kuro.border.copy(alpha = 0.55f),
-                            RoundedCornerShape(20.dp)
+                            0.75.dp,
+                            if (isBraveOn) braveOrange.copy(alpha = 0.45f) else kuro.borderSubtle,
+                            RoundedCornerShape(14.dp)
                         )
                         .clickable { onOpenBraveShields() }
                 ) {
@@ -9723,14 +9492,14 @@ private fun WebStartPortal(
                 }
             }
 
-            // 4. Chrome-style rounded horizontal Shortcuts Card (circular favicons + pin icon + label)
+            // 4. Editorial Shortcuts Card
             item {
                 Surface(
                     color = cardBg,
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(0.8.dp, kuro.border.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
                 ) {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
@@ -9745,7 +9514,7 @@ private fun WebStartPortal(
                                     verticalArrangement = Arrangement.spacedBy(7.dp),
                                     modifier = Modifier
                                         .width(66.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .combinedClickable(
                                             onClick = { onOpenUrl(item.url) },
                                             onLongClick = { if (item.isPinnedPage) itemMenuOpen = true }
@@ -9756,8 +9525,9 @@ private fun WebStartPortal(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .size(50.dp)
-                                            .clip(CircleShape)
+                                            .clip(RoundedCornerShape(12.dp))
                                             .background(kuro.bgInput.copy(alpha = 0.78f))
+                                            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
                                     ) {
                                         SiteFaviconAvatar(
                                             url = item.url,
@@ -9818,14 +9588,14 @@ private fun WebStartPortal(
                             }
                         }
 
-                        // "+" circle at end to pin a new shortcut directly
+                        // "+" tile at end to pin a new shortcut directly
                         item(key = "add_shortcut_btn") {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(7.dp),
                                 modifier = Modifier
                                     .width(66.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .clickable { onOpenAddShortcut() }
                                     .padding(vertical = 2.dp)
                             ) {
@@ -9833,9 +9603,9 @@ private fun WebStartPortal(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .size(50.dp)
-                                        .clip(CircleShape)
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(kuro.bgInput.copy(alpha = 0.55f))
-                                        .border(1.dp, kuro.border.copy(alpha = 0.6f), CircleShape)
+                                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
@@ -9862,26 +9632,18 @@ private fun WebStartPortal(
                 item {
                     Surface(
                         color = cardBg,
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                            .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                             .clickable { onOpenStagedMangaReview() }
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.padding(16.dp)
+                            modifier = Modifier.padding(14.dp)
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(kuro.accentSubtle)
-                            ) {
-                                Icon(Icons.Default.Collections, null, tint = kuro.accent, modifier = Modifier.size(22.dp))
-                            }
+                            Icon(Icons.Default.Collections, null, tint = kuro.accent, modifier = Modifier.size(22.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = stagedMangaTitle.ifBlank { s.t("Manga en progreso", "Manga in progress") },
@@ -9896,6 +9658,7 @@ private fun WebStartPortal(
                                         "$stagedWebChaptersCount cap. · $stagedWebPagesCount págs. listas",
                                         "$stagedWebChaptersCount ch. · $stagedWebPagesCount pgs. ready"
                                     ),
+                                    fontFamily = KuroMonoFont,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = kuro.textSecondary
                                 )
@@ -9911,15 +9674,15 @@ private fun WebStartPortal(
                 }
             }
 
-            // 6. Clean Chrome Discover-style card with latest recent visits (hidden in Incognito)
+            // 6. Editorial recent visits card (hidden in Incognito)
             if (!incognitoMode && recentHistory.isNotEmpty()) {
                 item {
                     Surface(
                         color = cardBg,
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(0.8.dp, kuro.border.copy(alpha = 0.4f), RoundedCornerShape(24.dp))
+                            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
                     ) {
                         Column(
                             modifier = Modifier
@@ -9931,7 +9694,7 @@ private fun WebStartPortal(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 18.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
+                                    .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
                             ) {
                                 Text(
                                     text = s.t("Recientes", "Recent"),
@@ -9945,7 +9708,7 @@ private fun WebStartPortal(
                                     fontWeight = FontWeight.Medium,
                                     color = kuro.accent,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(8.dp))
                                         .clickable { onOpenHistorySheet() }
                                         .padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
@@ -9986,6 +9749,7 @@ private fun WebStartPortal(
                                         )
                                         Text(
                                             text = "$hostLabel · ${dateFmt.format(Date(entry.visitedAt))}",
+                                            fontFamily = KuroMonoFont,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = kuro.textMuted,
                                             maxLines = 1,
@@ -10001,7 +9765,8 @@ private fun WebStartPortal(
                                 }
                                 if (idx < recentHistory.lastIndex) {
                                     HorizontalDivider(
-                                        color = kuro.border.copy(alpha = 0.28f),
+                                        thickness = 0.75.dp,
+                                        color = kuro.borderSubtle,
                                         modifier = Modifier.padding(start = 66.dp, end = 16.dp)
                                     )
                                 }
@@ -10065,11 +9830,11 @@ private fun ToolsMenuTile(
     val kuro = LocalKuroColors.current
     Surface(
         color = kuro.bgElevated,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
-            .heightIn(min = 66.dp)
-            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-            .clip(RoundedCornerShape(14.dp))
+            .heightIn(min = 64.dp)
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -10077,15 +9842,7 @@ private fun ToolsMenuTile(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(tint.copy(alpha = 0.16f))
-            ) {
-                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
-            }
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -10097,6 +9854,7 @@ private fun ToolsMenuTile(
                 )
                 Text(
                     text = subtitle,
+                    fontFamily = KuroMonoFont,
                     style = MaterialTheme.typography.labelSmall,
                     color = kuro.textMuted,
                     maxLines = 1,
@@ -10122,9 +9880,9 @@ private fun ToolsMenuActionRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 46.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(kuro.bgElevated)
-            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
@@ -10303,99 +10061,92 @@ private fun WebBookmarksQuickSheet(
                 modifier = Modifier.horizontalScroll(rememberScrollState())
             ) {
                 folders.forEach { folder ->
-                    val sel = selectedFolder.equals(folder, ignoreCase = true)
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .heightIn(min = 34.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
-                            .clickable { selectedFolder = folder }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = folderLabel(folder),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (sel) kuro.accent else kuro.textSecondary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+                    KuroHairlineChip(
+                        label = folderLabel(folder),
+                        selected = selectedFolder.equals(folder, ignoreCase = true),
+                        onClick = { selectedFolder = folder }
+                    )
                 }
             }
 
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+
+            Surface(
+                color = kuro.bgElevated,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
             ) {
-                items(filtered, key = { it.id }) { bm ->
-                    val isProtected = isProtectedDefaultBookmark(bm.id)
-                    var menuOpen by remember(bm.id) { mutableStateOf(false) }
-                    Surface(
-                        color = kuro.bgElevated,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onOpenUrl(bm.url) }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 7.dp, bottom = 7.dp)
-                        ) {
-                            SiteFaviconAvatar(
-                                url = bm.url,
-                                faviconPath = null,
-                                showFavicons = settings.webShowFavicons,
-                                fallbackIcon = if (isProtected) Icons.Default.Star else Icons.Default.Public,
-                                tint = kuro.accent,
-                                containerColor = kuro.accentSubtle,
-                                size = 32.dp
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(bm.title, style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    text = "${folderLabel(bm.folder.ifBlank { "General" })} · ${bm.url.removePrefix("https://").removePrefix("http://")}",
-                                    fontFamily = KuroMonoFont,
-                                    fontSize = 11.sp,
-                                    color = kuro.textMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                ) {
+                    itemsIndexed(filtered, key = { _, it -> it.id }) { idx, bm ->
+                        val isProtected = isProtectedDefaultBookmark(bm.id)
+                        var menuOpen by remember(bm.id) { mutableStateOf(false) }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenUrl(bm.url) }
+                                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+                            ) {
+                                SiteFaviconAvatar(
+                                    url = bm.url,
+                                    faviconPath = null,
+                                    showFavicons = settings.webShowFavicons,
+                                    fallbackIcon = if (isProtected) Icons.Default.Star else Icons.Default.Public,
+                                    tint = kuro.accent,
+                                    containerColor = kuro.accentSubtle,
+                                    size = 32.dp
                                 )
-                            }
-                            Box {
-                                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
-                                    Icon(Icons.Default.MoreVert, s.t("Opciones", "Options"), tint = kuro.textMuted, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(bm.title, style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = "${folderLabel(bm.folder.ifBlank { "General" })} · ${bm.url.removePrefix("https://").removePrefix("http://")}",
+                                        fontFamily = KuroMonoFont,
+                                        fontSize = 11.sp,
+                                        color = kuro.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = kuro.bgCard) {
-                                    DropdownMenuItem(
-                                        text = { Text(s.t("Abrir", "Open"), color = kuro.textPrimary) },
-                                        leadingIcon = { Icon(Icons.Default.OpenInBrowser, null, tint = kuro.accent) },
-                                        onClick = { menuOpen = false; onOpenUrl(bm.url) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(s.t("Editar", "Edit"), color = kuro.textPrimary) },
-                                        leadingIcon = { Icon(Icons.Default.Edit, null, tint = kuro.textSecondary) },
-                                        onClick = { menuOpen = false; editing = bm }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(s.t("Mover a carpeta", "Move to folder"), color = kuro.textPrimary) },
-                                        leadingIcon = { Icon(Icons.Default.DriveFileMove, null, tint = kuro.accentSecondary) },
-                                        onClick = { menuOpen = false; movingTarget = bm }
-                                    )
-                                    if (!isProtected) {
+                                Box {
+                                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
+                                        Icon(Icons.Default.MoreVert, s.t("Opciones", "Options"), tint = kuro.textMuted, modifier = Modifier.size(18.dp))
+                                    }
+                                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = kuro.bgCard) {
                                         DropdownMenuItem(
-                                            text = { Text(s.deleteWord, color = kuro.danger) },
-                                            leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = kuro.danger) },
-                                            onClick = { menuOpen = false; deletingTarget = bm }
+                                            text = { Text(s.t("Abrir", "Open"), color = kuro.textPrimary) },
+                                            leadingIcon = { Icon(Icons.Default.OpenInBrowser, null, tint = kuro.accent) },
+                                            onClick = { menuOpen = false; onOpenUrl(bm.url) }
                                         )
+                                        DropdownMenuItem(
+                                            text = { Text(s.t("Editar", "Edit"), color = kuro.textPrimary) },
+                                            leadingIcon = { Icon(Icons.Default.Edit, null, tint = kuro.textSecondary) },
+                                            onClick = { menuOpen = false; editing = bm }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(s.t("Mover a carpeta", "Move to folder"), color = kuro.textPrimary) },
+                                            leadingIcon = { Icon(Icons.Default.DriveFileMove, null, tint = kuro.accentSecondary) },
+                                            onClick = { menuOpen = false; movingTarget = bm }
+                                        )
+                                        if (!isProtected) {
+                                            DropdownMenuItem(
+                                                text = { Text(s.deleteWord, color = kuro.danger) },
+                                                leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = kuro.danger) },
+                                                onClick = { menuOpen = false; deletingTarget = bm }
+                                            )
+                                        }
                                     }
                                 }
+                            }
+                            if (idx < filtered.lastIndex) {
+                                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle, modifier = Modifier.padding(horizontal = 10.dp))
                             }
                         }
                     }
@@ -10513,49 +10264,54 @@ private fun WebHistoryQuickSheet(
             if (history.isEmpty()) {
                 Text(s.t("No hay páginas visitadas en el historial.", "No visited pages in history."), style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
             } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                Surface(
+                    color = kuro.bgElevated,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp)
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
                 ) {
-                    items(history, key = { it.id }) { hItem ->
-                        Surface(
-                            color = kuro.bgElevated,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onOpenUrl(hItem.url) }
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp)
-                            ) {
-                                SiteFaviconAvatar(
-                                    url = hItem.url,
-                                    faviconPath = null,
-                                    showFavicons = showFavicons,
-                                    fallbackIcon = Icons.Default.History,
-                                    tint = kuro.infoAccent,
-                                    containerColor = kuro.infoAccent.copy(alpha = 0.14f),
-                                    size = 30.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(hItem.title, style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        text = "${dateFmt.format(Date(hItem.visitedAt))} · ${hItem.url}",
-                                        fontFamily = KuroMonoFont,
-                                        fontSize = 11.sp,
-                                        color = kuro.textMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                    ) {
+                        itemsIndexed(history, key = { _, it -> it.id }) { idx, hItem ->
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenUrl(hItem.url) }
+                                        .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+                                ) {
+                                    SiteFaviconAvatar(
+                                        url = hItem.url,
+                                        faviconPath = null,
+                                        showFavicons = showFavicons,
+                                        fallbackIcon = Icons.Default.History,
+                                        tint = kuro.infoAccent,
+                                        containerColor = kuro.infoAccent.copy(alpha = 0.14f),
+                                        size = 30.dp
                                     )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(hItem.title, style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = "${dateFmt.format(Date(hItem.visitedAt))} · ${hItem.url}",
+                                            fontFamily = KuroMonoFont,
+                                            fontSize = 11.sp,
+                                            color = kuro.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeleteHistoryItem(hItem.id) }, modifier = Modifier.size(40.dp)) {
+                                        Icon(Icons.Default.Close, s.deleteWord, tint = kuro.textMuted, modifier = Modifier.size(17.dp))
+                                    }
                                 }
-                                IconButton(onClick = { onDeleteHistoryItem(hItem.id) }, modifier = Modifier.size(40.dp)) {
-                                    Icon(Icons.Default.Close, s.deleteWord, tint = kuro.textMuted, modifier = Modifier.size(17.dp))
+                                if (idx < history.lastIndex) {
+                                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle, modifier = Modifier.padding(horizontal = 10.dp))
                                 }
                             }
                         }
@@ -10627,15 +10383,7 @@ private fun WebBrowserSettingsSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(kuro.accentSubtle)
-                    ) {
-                        Icon(Icons.Default.Settings, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                    }
+                    Icon(Icons.Default.Settings, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
                     Column {
                         Text(
                             text = s.t("Configuración del navegador", "Browser settings"),
@@ -10668,39 +10416,27 @@ private fun WebBrowserSettingsSheet(
                     "brave" to "Brave"
                 ).forEach { (id, label) ->
                     val sel = settings.webSearchEngine.equals(id, ignoreCase = true)
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .heightIn(min = 38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                            .clickable {
-                                onUpdateSettings { cur ->
-                                    if (id == "brave") {
-                                        cur.copy(
-                                            webSearchEngine = id,
-                                            braveShieldsEnabled = true,
-                                            adGuardBlockPopups = true
-                                        )
-                                    } else {
-                                        cur.copy(webSearchEngine = id)
-                                    }
+                    KuroHairlineChip(
+                        label = label,
+                        selected = sel,
+                        onClick = {
+                            onUpdateSettings { cur ->
+                                if (id == "brave") {
+                                    cur.copy(
+                                        webSearchEngine = id,
+                                        braveShieldsEnabled = true,
+                                        adGuardBlockPopups = true
+                                    )
+                                } else {
+                                    cur.copy(webSearchEngine = id)
                                 }
                             }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = if (sel) "$label ✓" else label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                            color = if (sel) kuro.accent else kuro.textSecondary
-                        )
-                    }
+                        }
+                    )
                 }
             }
 
-            HorizontalDivider(color = kuro.border)
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
             // 2. Página de inicio
             Text(s.t("Página de inicio", "Home page"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
@@ -10711,10 +10447,10 @@ private fun WebBrowserSettingsSheet(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 40.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .heightIn(min = 42.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                            .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                             .clickable { onUpdateSettings { it.copy(webHomepageMode = mode) } }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
@@ -10723,7 +10459,8 @@ private fun WebBrowserSettingsSheet(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
                             color = if (sel) kuro.accent else kuro.textSecondary,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -10981,29 +10718,15 @@ private fun WebBrowserSettingsSheet(
                 modifier = Modifier.horizontalScroll(rememberScrollState())
             ) {
                 listOf(1, 5, 10, 15, 30, 60).forEach { mins ->
-                    val sel = settings.webAutoClearCacheIntervalMinutes == mins
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .heightIn(min = 36.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
-                            .clickable { onUpdateSettings { it.copy(webAutoClearCacheIntervalMinutes = mins) } }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = if (sel) "$mins min ✓" else "$mins min",
-                            fontFamily = KuroMonoFont,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                            color = if (sel) kuro.accent else kuro.textSecondary
-                        )
-                    }
+                    KuroHairlineChip(
+                        label = "$mins min",
+                        selected = settings.webAutoClearCacheIntervalMinutes == mins,
+                        onClick = { onUpdateSettings { it.copy(webAutoClearCacheIntervalMinutes = mins) } }
+                    )
                 }
             }
 
-            HorizontalDivider(color = kuro.border)
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
             // 5. Configuración visual
             Text(s.t("Configuración visual", "Visual settings"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
@@ -11044,7 +10767,7 @@ private fun WebBrowserSettingsSheet(
                 )
             }
 
-            HorizontalDivider(color = kuro.border)
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
             // 6. Opciones de navegación y captura existentes
             Text(s.t("Navegación y captura", "Browsing & capture"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
@@ -11070,38 +10793,22 @@ private fun WebBrowserSettingsSheet(
                 modifier = Modifier.horizontalScroll(rememberScrollState())
             ) {
                 SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.take(6).forEach { lang ->
-                    val sel = settings.webTranslationTargetLang.equals(lang.code, ignoreCase = true)
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .heightIn(min = 34.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
-                            .clickable { onUpdateSettings { it.copy(webTranslationTargetLang = lang.code) } }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(lang.localizedLabel(s), style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
-                    }
+                    KuroHairlineChip(
+                        label = lang.localizedLabel(s),
+                        selected = settings.webTranslationTargetLang.equals(lang.code, ignoreCase = true),
+                        onClick = { onUpdateSettings { it.copy(webTranslationTargetLang = lang.code) } }
+                    )
                 }
             }
 
             Text(s.t("WebViews en segundo plano", "Background WebViews"), style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(2, 3, 4, 6).forEach { count ->
-                    val sel = settings.offscreenWebViewConcurrency == count
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .heightIn(min = 34.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
-                            .clickable { onUpdateSettings { it.copy(offscreenWebViewConcurrency = count) } }
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
-                    ) {
-                        Text("${count}x", fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
-                    }
+                    KuroHairlineChip(
+                        label = "${count}x",
+                        selected = settings.offscreenWebViewConcurrency == count,
+                        onClick = { onUpdateSettings { it.copy(offscreenWebViewConcurrency = count) } }
+                    )
                 }
             }
         }
@@ -11133,6 +10840,7 @@ private fun SaveOrEditWebPageDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         containerColor = kuro.bgCard,
         title = {
             Text(
@@ -11147,17 +10855,11 @@ private fun SaveOrEditWebPageDialog(
                 OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text(s.t("Dirección URL", "URL address")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     listOf("General", "Manga", "Novelas", "Guías").forEach { preset ->
-                        val sel = category.equals(preset, ignoreCase = true)
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
-                                .clickable { category = preset }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(catLabel(preset), style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
-                        }
+                        KuroHairlineChip(
+                            label = catLabel(preset),
+                            selected = category.equals(preset, ignoreCase = true),
+                            onClick = { category = preset }
+                        )
                     }
                 }
                 OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text(s.t("Categoría", "Category")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -11213,6 +10915,7 @@ private fun BookmarkEditDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
         title = {
             Text(
                 if (isEditing) s.t("Editar marcador", "Edit bookmark") else s.t("Nuevo marcador", "New bookmark"),
@@ -11227,16 +10930,11 @@ private fun BookmarkEditDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     presets.forEach { preset ->
                         val sel = folder.equals(preset, ignoreCase = true)
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
-                                .clickable { folder = preset }
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
-                        ) {
-                            Text(folderLabel(preset), style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary, maxLines = 1, softWrap = false)
-                        }
+                        KuroHairlineChip(
+                            label = folderLabel(preset),
+                            selected = sel,
+                            onClick = { folder = preset }
+                        )
                     }
                 }
                 OutlinedTextField(value = folder, onValueChange = { folder = it }, label = { Text(s.t("Carpeta", "Folder")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -11285,22 +10983,18 @@ private fun BookmarkFolderPickerDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
         title = { Text(s.t("Mover $count marcador(es) a carpeta", "Move $count bookmark(s) to folder"), color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     presets.forEach { preset ->
                         val sel = folder.equals(preset, ignoreCase = true)
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
-                                .clickable { folder = preset }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text(folderLabel(preset), style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
-                        }
+                        KuroHairlineChip(
+                            label = folderLabel(preset),
+                            selected = sel,
+                            onClick = { folder = preset }
+                        )
                     }
                 }
                 OutlinedTextField(
@@ -11609,6 +11303,7 @@ private fun ExternalWebDownloadDialog(
             onDismiss()
         },
         containerColor = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.CloudDownload, null, tint = kuro.accent)
@@ -11619,18 +11314,11 @@ private fun ExternalWebDownloadDialog(
                             capturedFile != null -> s.t("Archivo listo (${formatSize(capturedFile!!.length())})", "Ready file (${formatSize(capturedFile!!.length())})")
                             isGalleryZipPack -> s.t("Empaquetado CBZ (${request.galleryPageUrls.size} imágenes)", "CBZ package (${request.galleryPageUrls.size} images)")
                             else -> s.t("Descarga directa ilimitada", "Unlimited direct download")
-                        },
+                        } + " · $detectedExtBadge",
+                        fontFamily = KuroMonoFont,
                         style = MaterialTheme.typography.labelSmall,
                         color = kuro.textMuted
                     )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(kuro.accentSubtle)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(detectedExtBadge, fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.accent, fontWeight = FontWeight.Bold)
                 }
             }
         },
@@ -11655,30 +11343,12 @@ private fun ExternalWebDownloadDialog(
                 ) {
                     ExternalDownloadDestination.entries.forEach { dest ->
                         val selected = destination == dest
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
-                                .border(
-                                    1.dp,
-                                    if (selected) kuro.accent else kuro.border,
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable(enabled = !isDownloading) { destination = dest }
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                                .testTag("web_dl_dest_${dest.id}")
-                        ) {
-                            Text(
-                                text = destLabel(dest),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) kuro.accent else kuro.textPrimary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        KuroHairlineChip(
+                            label = destLabel(dest),
+                            selected = selected,
+                            onClick = { if (!isDownloading) destination = dest },
+                            modifier = Modifier.testTag("web_dl_dest_${dest.id}")
+                        )
                     }
                 }
 
@@ -11691,7 +11361,7 @@ private fun ExternalWebDownloadDialog(
                                     .height(120.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(kuro.bgElevated)
-                                    .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                    .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                             ) {
                                 AndroidView(
                                     factory = { ctx -> android.widget.FrameLayout(ctx) },
@@ -11735,13 +11405,19 @@ private fun ExternalWebDownloadDialog(
                                 progress = { (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) },
                                 color = kuro.accent,
                                 trackColor = kuro.bgElevated,
-                                modifier = Modifier.fillMaxWidth().height(6.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(4.dp))
                             )
                         } else {
                             LinearProgressIndicator(
                                 color = kuro.accent,
                                 trackColor = kuro.bgElevated,
-                                modifier = Modifier.fillMaxWidth().height(6.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(4.dp))
                             )
                         }
                         Text(
@@ -12161,6 +11837,7 @@ private fun AutoWebImgDownloadOptionsDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -12195,12 +11872,12 @@ private fun AutoWebImgDownloadOptionsDialog(
                     ).forEach { (opt, label) ->
                         val selected = destination == opt
                         Surface(
-                            color = if (selected) kuro.accent.copy(alpha = 0.16f) else kuro.bgElevated,
+                            color = if (selected) kuro.accentSubtle else kuro.bgElevated,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
-                                    width = if (selected) 1.3.dp else 0.8.dp,
+                                    width = if (selected) 1.dp else 0.75.dp,
                                     color = if (selected) kuro.accent else kuro.border,
                                     shape = RoundedCornerShape(10.dp)
                                 )
@@ -12241,12 +11918,12 @@ private fun AutoWebImgDownloadOptionsDialog(
                         ).forEach { (sep, label) ->
                             val selected = saveSeparate == sep
                             Surface(
-                                color = if (selected) kuro.accent.copy(alpha = 0.16f) else kuro.bgElevated,
+                                color = if (selected) kuro.accentSubtle else kuro.bgElevated,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .border(
-                                        width = if (selected) 1.3.dp else 0.8.dp,
+                                        width = if (selected) 1.dp else 0.75.dp,
                                         color = if (selected) kuro.accent else kuro.border,
                                         shape = RoundedCornerShape(10.dp)
                                     )
@@ -12267,6 +11944,7 @@ private fun AutoWebImgDownloadOptionsDialog(
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         color = if (selected) kuro.accent else kuro.textPrimary,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -12291,7 +11969,7 @@ private fun AutoWebImgDownloadOptionsDialog(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(0.8.dp, kuro.border, RoundedCornerShape(10.dp))
+                        .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                         .clickable { startInBackground = !startInBackground }
                 ) {
                     Row(
@@ -12353,11 +12031,11 @@ private fun AutoWebImgPilotCenterDialog(
     ) {
         Surface(
             color = kuro.bgCard,
-            shape = RoundedCornerShape(22.dp),
-            shadowElevation = 14.dp,
+            shape = RoundedCornerShape(16.dp),
+            shadowElevation = 10.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                .border(0.75.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                 .testTag("web_auto_download_center_dialog")
         ) {
             Column(
@@ -12370,20 +12048,12 @@ private fun AutoWebImgPilotCenterDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(kuro.accentSubtle)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CloudDownload,
-                            contentDescription = null,
-                            tint = kuro.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.CloudDownload,
+                        contentDescription = null,
+                        tint = kuro.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = s.t("Descargando imágenes", "Downloading images"),
@@ -12761,11 +12431,11 @@ private fun AutoCbzRunnerOverlay(
     if (state.isMinimized) {
         Surface(
             color = kuro.bgCard,
-            shape = RoundedCornerShape(999.dp),
+            shape = RoundedCornerShape(10.dp),
             shadowElevation = 6.dp,
             modifier = modifier
                 .padding(end = 12.dp, bottom = 84.dp)
-                .border(1.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                .border(0.75.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
                 .clickable { onRestore() }
         ) {
             Row(
@@ -12963,8 +12633,8 @@ private fun AutoCbzRunnerOverlay(
                 trackColor = kuro.bgElevated,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(999.dp))
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(4.dp))
             )
 
             Row(

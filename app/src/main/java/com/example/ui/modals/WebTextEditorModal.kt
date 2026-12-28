@@ -44,6 +44,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -74,6 +75,7 @@ import com.example.data.model.EditableWebBookPayload
 import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
 import com.example.data.model.Series
 import com.example.data.web.TranslationProgress
+import com.example.ui.components.KuroHairlineChip
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -151,105 +153,107 @@ fun WebTextEditorModal(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // Top Bar
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(kuro.bgSurface)
-                        .border(0.5.dp, kuro.border)
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        IconButton(
-                            enabled = !busy,
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .defaultMinSize(48.dp, 48.dp)
-                                .testTag("text_editor_close_button")
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
-                        }
-                        Column {
-                            Text(
-                                text = if (payload.mangaId != null) {
-                                    if (s.isEnglish) "Edit Saved Book / Text" else "Editar Texto y Capítulos"
-                                } else {
-                                    if (s.isEnglish) "Web Text Editor" else "Editor de Texto Largo"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.textPrimary
-                            )
-                            Text(
-                                text = "${chapters.size} cap. · $totalWords palabras",
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.accent
-                            )
-                        }
-                    }
-
-                    OutlinedButton(
-                        enabled = !busy,
-                        onClick = { showTranslatePanel = !showTranslatePanel },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                Column(modifier = Modifier.fillMaxWidth().background(kuro.bgSurface)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("editor_toggle_translate_button")
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (s.isEnglish) "Translate" else "Traducir", color = kuro.textPrimary, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            IconButton(
+                                enabled = !busy,
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .defaultMinSize(48.dp, 48.dp)
+                                    .testTag("text_editor_close_button")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
+                            }
+                            Column {
+                                Text(
+                                    text = if (payload.mangaId != null) {
+                                        if (s.isEnglish) "Edit Saved Book / Text" else "Editar Texto y Capítulos"
+                                    } else {
+                                        if (s.isEnglish) "Web Text Editor" else "Editor de Texto Largo"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary
+                                )
+                                Text(
+                                    text = "${chapters.size} cap. · $totalWords palabras",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.accent
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = { showTranslatePanel = !showTranslatePanel },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("editor_toggle_translate_button")
+                        ) {
+                            Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (s.isEnglish) "Translate" else "Traducir", color = kuro.textPrimary, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        }
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 }
 
                 // Translation Progress / Panel
                 if (isTranslating) {
                     Surface(
                         color = kuro.accentSubtle,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(0.5.dp, kuro.accent.copy(alpha = 0.45f))
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = translationProgress?.let {
-                                        "Traduciendo cap. ${it.currentChapter}/${it.totalChapters} (bloque ${it.currentChunk}/${it.totalChunks})..."
-                                    } ?: "Iniciando traducción...",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = kuro.accent,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedButton(
-                                    onClick = onCancelTranslate,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Cancelar", style = MaterialTheme.typography.labelSmall, color = kuro.danger, maxLines = 1, softWrap = false)
+                                    Text(
+                                        text = translationProgress?.let {
+                                            "Traduciendo cap. ${it.currentChapter}/${it.totalChapters} (bloque ${it.currentChunk}/${it.totalChunks})..."
+                                        } ?: "Iniciando traducción...",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = kuro.accent,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedButton(
+                                        onClick = onCancelTranslate,
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Cancelar", style = MaterialTheme.typography.labelSmall, color = kuro.danger, maxLines = 1, softWrap = false)
+                                    }
                                 }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    color = kuro.accent,
+                                    trackColor = kuro.bgCard,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            LinearProgressIndicator(
-                                color = kuro.accent,
-                                trackColor = kuro.bgCard,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            HorizontalDivider(thickness = 0.75.dp, color = kuro.accent.copy(alpha = 0.4f))
                         }
                     }
                 } else if (showTranslatePanel) {
                     Surface(
                         color = kuro.bgCard,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(0.5.dp, kuro.border)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(12.dp)
@@ -324,7 +328,7 @@ fun WebTextEditorModal(
                                     onTranslateAll(buildCurrentPayload(), sourceLang, targetLang)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
@@ -334,6 +338,8 @@ fun WebTextEditorModal(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Traducir ${chapters.size} capítulo(s) ahora", maxLines = 1, softWrap = false)
                             }
+                        }
+                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                         }
                     }
                 }
@@ -349,10 +355,10 @@ fun WebTextEditorModal(
                     // Collapsible Metadata Accordion
                     Surface(
                         color = kuro.bgCard,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                            .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Row(
@@ -420,28 +426,19 @@ fun WebTextEditorModal(
                                         modifier = Modifier.horizontalScroll(rememberScrollState())
                                     ) {
                                         Text("Serie:", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(if (selectedSeriesId == null) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (selectedSeriesId == null) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
-                                                .clickable(enabled = !busy) { selectedSeriesId = null }
-                                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        ) {
-                                            Text("Individual", style = MaterialTheme.typography.labelSmall, color = if (selectedSeriesId == null) kuro.accent else kuro.textSecondary)
-                                        }
+                                        KuroHairlineChip(
+                                            label = "Individual",
+                                            selected = selectedSeriesId == null,
+                                            enabled = !busy,
+                                            onClick = { selectedSeriesId = null }
+                                        )
                                         seriesList.forEach { ser ->
-                                            val sel = selectedSeriesId == ser.id
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
-                                                    .clickable(enabled = !busy) { selectedSeriesId = ser.id }
-                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                                            ) {
-                                                Text(ser.title, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary, maxLines = 1)
-                                            }
+                                            KuroHairlineChip(
+                                                label = ser.title,
+                                                selected = selectedSeriesId == ser.id,
+                                                enabled = !busy,
+                                                onClick = { selectedSeriesId = ser.id }
+                                            )
                                         }
                                     }
                                 }
@@ -457,25 +454,12 @@ fun WebTextEditorModal(
                     ) {
                         chapters.forEachIndexed { idx, ch ->
                             val selected = idx == safeIndex
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) kuro.accent else kuro.bgCard)
-                                    .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable(enabled = !busy) { activeIndex = idx }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = "${idx + 1}. ${ch.title.ifBlank { "Cap. ${idx + 1}" }}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) androidx.compose.ui.graphics.Color.White else kuro.textPrimary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            KuroHairlineChip(
+                                label = "${idx + 1}. ${ch.title.ifBlank { "Cap. ${idx + 1}" }}",
+                                selected = selected,
+                                enabled = !busy,
+                                onClick = { activeIndex = idx }
+                            )
                         }
 
                         OutlinedButton(
@@ -491,9 +475,9 @@ fun WebTextEditorModal(
                                 chapters = chapters + newCh
                                 activeIndex = chapters.lastIndex
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(8.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("editor_add_chapter_button")
+                            modifier = Modifier.heightIn(min = 44.dp).testTag("editor_add_chapter_button")
                         ) {
                             Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -505,10 +489,10 @@ fun WebTextEditorModal(
                     if (activeChapter != null) {
                         Surface(
                             color = kuro.bgCard,
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                                .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -671,49 +655,50 @@ fun WebTextEditorModal(
                 // Bottom Save Bar
                 Surface(
                     color = kuro.bgSurface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(0.5.dp, kuro.border)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        if (isSaving) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            ) {
-                                CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                                Text("Guardando EPUB y copia editable...", style = MaterialTheme.typography.labelMedium, color = kuro.accent)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            if (isSaving) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(bottom = 8.dp)
+                                ) {
+                                    CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                    Text("Guardando EPUB y copia editable...", style = MaterialTheme.typography.labelMedium, color = kuro.accent)
+                                }
                             }
-                        }
-                        val hasContent = chapters.any { it.bodyText.isNotBlank() }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                enabled = !busy && hasContent,
-                                onClick = { onSave(buildCurrentPayload(), false) },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("editor_save_epub_button")
-                            ) {
-                                Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Guardar EPUB", color = kuro.textPrimary, maxLines = 1, softWrap = false)
-                            }
-                            Button(
-                                enabled = !busy && hasContent,
-                                onClick = { onSave(buildCurrentPayload(), true) },
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("editor_save_and_read_button")
-                            ) {
-                                Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Guardar y leer", maxLines = 1, softWrap = false)
+                            val hasContent = chapters.any { it.bodyText.isNotBlank() }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    enabled = !busy && hasContent,
+                                    onClick = { onSave(buildCurrentPayload(), false) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("editor_save_epub_button")
+                                ) {
+                                    Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Guardar EPUB", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                }
+                                Button(
+                                    enabled = !busy && hasContent,
+                                    onClick = { onSave(buildCurrentPayload(), true) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("editor_save_and_read_button")
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Guardar y leer", maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
@@ -726,6 +711,7 @@ fun WebTextEditorModal(
             AlertDialog(
                 onDismissRequest = { confirmDeleteChapterIdx = null },
                 containerColor = kuro.bgCard,
+                shape = RoundedCornerShape(16.dp),
                 title = { Text("¿Eliminar capítulo?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
                 text = {
                     Text(

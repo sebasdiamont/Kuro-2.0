@@ -407,7 +407,7 @@ fun AiChatScreen(
                                             showPromptInspector = true
                                         }
                                     )
-                                    HorizontalDivider(color = kuro.border.copy(alpha = 0.5f))
+                                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                     DropdownMenuItem(
                                         text = { Text("Ajustes generales IA", style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary) },
                                         leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, tint = kuro.textSecondary, modifier = Modifier.size(18.dp)) },
@@ -443,7 +443,7 @@ fun AiChatScreen(
                             }
                         }
                     }
-                    HorizontalDivider(color = kuro.border.copy(alpha = 0.65f))
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 }
             }
 
@@ -540,22 +540,14 @@ fun AiChatScreen(
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(kuro.accentSubtle)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = kuro.accentSecondary,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = kuro.accentSecondary,
+                                modifier = Modifier.size(30.dp)
+                            )
                             Text(
                                 text = "Empieza una conversación",
                                 style = MaterialTheme.typography.titleMedium,
@@ -571,18 +563,18 @@ fun AiChatScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Button(
                                     onClick = { creatingCharacter = true },
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                                 ) {
                                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Crear personaje")
+                                    Text("Crear personaje", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                                 OutlinedButton(
                                     onClick = { aiChatViewModel.openImportCharacterSheet() },
-                                    shape = RoundedCornerShape(14.dp)
+                                    shape = RoundedCornerShape(10.dp)
                                 ) {
-                                    Text("Importar")
+                                    Text("Importar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -703,12 +695,12 @@ fun AiChatScreen(
                     ) {
                         Surface(
                             color = kuro.bgElevated.copy(alpha = 0.94f),
-                            shadowElevation = 6.dp,
-                            shape = CircleShape,
+                            shadowElevation = 2.dp,
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .size(38.dp)
-                                .border(1.dp, kuro.border.copy(alpha = 0.6f), CircleShape)
-                                .clip(CircleShape)
+                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     coroutineScope.launch {
                                         val total = messageCount + (if (activeStreaming != null) 1 else 0)
@@ -769,13 +761,13 @@ fun AiChatScreen(
 
                     Surface(
                         color = kuro.bgSurface.copy(alpha = 0.96f),
-                        shape = RoundedCornerShape(26.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(
-                                width = 1.dp,
-                                color = if (isGenerating) kuro.accent.copy(alpha = 0.55f) else kuro.border.copy(alpha = 0.72f),
-                                shape = RoundedCornerShape(26.dp)
+                                width = if (isGenerating) 1.25.dp else 0.75.dp,
+                                color = if (isGenerating) kuro.accent.copy(alpha = 0.65f) else kuro.borderSubtle,
+                                shape = RoundedCornerShape(14.dp)
                             )
                     ) {
                         Column(
@@ -829,10 +821,11 @@ fun AiChatScreen(
                                 Box {
                                     Surface(
                                         color = kuro.bgInput.copy(alpha = 0.6f),
-                                        shape = CircleShape,
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
+                                            .size(36.dp)
+                                            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(10.dp))
                                             .clickable { composerMenuOpen = true }
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -840,7 +833,7 @@ fun AiChatScreen(
                                                 imageVector = Icons.Default.MoreHoriz,
                                                 contentDescription = "Opciones del mensaje",
                                                 tint = kuro.textSecondary,
-                                                modifier = Modifier.size(21.dp)
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         }
                                     }
@@ -927,7 +920,7 @@ fun AiChatScreen(
                                                 }
                                             )
                                             if (!isGenerating) {
-                                                HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+                                                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                                 DropdownMenuItem(
                                                     text = {
                                                         Text(
@@ -965,7 +958,7 @@ fun AiChatScreen(
                                                 },
                                                 onClick = { personaSubmenuOpen = false }
                                             )
-                                            HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+                                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                             DropdownMenuItem(
                                                 text = {
                                                     Text(
@@ -1032,7 +1025,7 @@ fun AiChatScreen(
                                                     }
                                                 )
                                             }
-                                            HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+                                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                             DropdownMenuItem(
                                                 text = {
                                                     Text(
@@ -1056,11 +1049,11 @@ fun AiChatScreen(
                                 // Compact icon-only Image Generation button (defaults to last user message)
                                 Surface(
                                     color = kuro.accentSubtle.copy(alpha = 0.85f),
-                                    shape = CircleShape,
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
-                                        .size(38.dp)
-                                        .border(0.8.dp, kuro.accent.copy(alpha = 0.45f), CircleShape)
-                                        .clip(CircleShape)
+                                        .size(36.dp)
+                                        .border(0.75.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable {
                                             imageDialogLaunch = ChatImageLaunchOrigin.COMPOSER_BAR to null
                                         }
@@ -1070,7 +1063,7 @@ fun AiChatScreen(
                                             imageVector = Icons.Default.Image,
                                             contentDescription = "Generar imagen",
                                             tint = kuro.accentSecondary,
-                                            modifier = Modifier.size(19.dp)
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
@@ -1117,7 +1110,7 @@ fun AiChatScreen(
                                             color = kuro.textMuted,
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                                         )
-                                        HorizontalDivider(color = kuro.border.copy(alpha = 0.5f))
+                                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                         AiChatThinkingLevel.entries.forEach { level ->
                                             val isSelected = level == currentThinkingLevel
                                             DropdownMenuItem(
@@ -1155,14 +1148,14 @@ fun AiChatScreen(
                                     }
                                 }
 
-                                // Smart circular primary action: Stop / Send (↑) / Retry
+                                // Smart primary action: Stop / Send (↑) / Retry
                                 if (isGenerating) {
                                     Surface(
                                         color = kuro.danger,
-                                        shape = CircleShape,
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
                                             .clickable { aiChatViewModel.stopGeneration(activeConversation?.id) }
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
@@ -1187,10 +1180,10 @@ fun AiChatScreen(
                                     }
                                     Surface(
                                         color = actionBg,
-                                        shape = CircleShape,
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
                                             .clickable {
                                                 val payload = composerText
                                                 if (aiChatViewModel.sendMessage(payload, allowEmpty = true)) {
@@ -1211,7 +1204,7 @@ fun AiChatScreen(
                                                     else -> "Enviar vacío / continuar"
                                                 },
                                                 tint = actionTint,
-                                                modifier = Modifier.size(19.dp)
+                                                modifier = Modifier.size(18.dp)
                                             )
                                         }
                                     }
@@ -1378,6 +1371,7 @@ fun AiChatScreen(
         var draft by remember(msg.id) { mutableStateOf(msg.content) }
         AlertDialog(
             onDismissRequest = { editingMessage = null },
+            shape = RoundedCornerShape(16.dp),
             containerColor = kuro.bgElevated,
             title = { Text("Editar mensaje", color = kuro.textPrimary) },
             text = {
@@ -1386,6 +1380,7 @@ fun AiChatScreen(
                     onValueChange = { draft = it },
                     minLines = 3,
                     maxLines = 8,
+                    shape = RoundedCornerShape(10.dp),
                     colors = kuroTextFieldColors(kuro),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1397,12 +1392,16 @@ fun AiChatScreen(
                         editingMessage = null
                     },
                     enabled = draft.isNotBlank(),
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Guardar") }
+                ) { Text("Guardar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             },
             dismissButton = {
-                TextButton(onClick = { editingMessage = null }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                TextButton(
+                    onClick = { editingMessage = null },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
         )
@@ -1413,6 +1412,7 @@ fun AiChatScreen(
         var draftTitle by remember(summary.id) { mutableStateOf(summary.title) }
         AlertDialog(
             onDismissRequest = { renamingConversation = null },
+            shape = RoundedCornerShape(16.dp),
             containerColor = kuro.bgElevated,
             title = { Text("Renombrar conversación", color = kuro.textPrimary) },
             text = {
@@ -1420,6 +1420,7 @@ fun AiChatScreen(
                     value = draftTitle,
                     onValueChange = { draftTitle = it.take(80) },
                     singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
                     colors = kuroTextFieldColors(kuro),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1431,12 +1432,16 @@ fun AiChatScreen(
                         renamingConversation = null
                     },
                     enabled = draftTitle.isNotBlank(),
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Guardar") }
+                ) { Text("Guardar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
             },
             dismissButton = {
-                TextButton(onClick = { renamingConversation = null }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                TextButton(
+                    onClick = { renamingConversation = null },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
         )
@@ -1484,7 +1489,7 @@ private fun AiChatSystemImageCard(
     onDelete: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(14.dp)
     val file = remember(meta.localFilePath) { File(meta.localFilePath) }
     val fileExists = remember(meta.localFilePath) { file.exists() }
     val ratio = remember(meta.width, meta.height) {
@@ -1501,50 +1506,32 @@ private fun AiChatSystemImageCard(
         Surface(
             color = kuro.bgSurface.copy(alpha = 0.96f),
             shape = shape,
-            shadowElevation = 3.dp,
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 420.dp)
-                .border(1.dp, kuro.accent.copy(alpha = 0.36f), shape)
+                .border(0.75.dp, kuro.accent.copy(alpha = 0.42f), shape)
                 .clip(shape)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Independent header: strictly "Imagen" badge (no character identity)
+                // Independent header: strictly inline editorial "Imagen" label (no character identity, no micro-badge)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(kuro.bgElevated.copy(alpha = 0.72f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
                 ) {
-                    Surface(
-                        color = kuro.accentSubtle,
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.border(0.8.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Image,
-                                contentDescription = null,
-                                tint = kuro.accentSecondary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = "Imagen",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.accentSecondary
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Image,
+                        contentDescription = null,
+                        tint = kuro.accentSecondary,
+                        modifier = Modifier.size(15.dp)
+                    )
                     Text(
-                        text = meta.providerName.ifBlank { "Generador Kuro" },
+                        text = "Imagen · ${meta.providerName.ifBlank { "Generador Kuro" }}",
                         style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = kuro.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1560,7 +1547,7 @@ private fun AiChatSystemImageCard(
                     }
                 }
 
-                HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 if (fileExists) {
                     Box(
@@ -1578,11 +1565,12 @@ private fun AiChatSystemImageCard(
                             modifier = Modifier.fillMaxSize()
                         )
                         Surface(
-                            color = Color.Black.copy(alpha = 0.55f),
+                            color = Color.Black.copy(alpha = 0.62f),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(8.dp)
+                                .border(0.75.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1599,7 +1587,9 @@ private fun AiChatSystemImageCard(
                                     text = "Ampliar",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontSize = 10.sp,
-                                    color = Color.White
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -1653,7 +1643,7 @@ private fun AiChatSystemImageCard(
                     }
                 }
 
-                HorizontalDivider(color = kuro.border.copy(alpha = 0.4f))
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 // Independent action bar: Ampliar / Descargar / Detalles / Eliminar
                 Row(
@@ -1666,28 +1656,31 @@ private fun AiChatSystemImageCard(
                     TextButton(
                         onClick = onZoom,
                         enabled = fileExists,
+                        shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Icon(Icons.Default.ZoomIn, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Ampliar", style = MaterialTheme.typography.labelSmall)
+                        Text("Ampliar", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                     }
                     TextButton(
                         onClick = onDownload,
                         enabled = fileExists,
+                        shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Guardar", style = MaterialTheme.typography.labelSmall)
+                        Text("Guardar", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                     }
                     TextButton(
                         onClick = onDetails,
+                        shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Detalles", style = MaterialTheme.typography.labelSmall)
+                        Text("Detalles", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                     }
                     IconButton(
                         onClick = onDelete,
@@ -1761,9 +1754,12 @@ private fun AiChatSystemImageZoomDialog(
                     .padding(14.dp)
             ) {
                 Surface(
-                    color = kuro.bgElevated.copy(alpha = 0.88f),
-                    shape = CircleShape,
-                    modifier = Modifier.clickable { onDownload() }
+                    color = kuro.bgElevated.copy(alpha = 0.90f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onDownload() }
                 ) {
                     Icon(
                         imageVector = Icons.Default.SaveAlt,
@@ -1773,9 +1769,12 @@ private fun AiChatSystemImageZoomDialog(
                     )
                 }
                 Surface(
-                    color = kuro.bgElevated.copy(alpha = 0.88f),
-                    shape = CircleShape,
-                    modifier = Modifier.clickable { onDismiss() }
+                    color = kuro.bgElevated.copy(alpha = 0.90f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onDismiss() }
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -1802,6 +1801,7 @@ private fun AiChatSystemImageDetailsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         containerColor = kuro.bgElevated,
         title = {
             Row(
@@ -1843,11 +1843,17 @@ private fun AiChatSystemImageDetailsDialog(
                     ) {
                         Text(k, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
                         Spacer(Modifier.width(8.dp))
-                        Text(v, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                        Text(
+                            text = v,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = if (k in setOf("Resolución", "Seed", "Pasos / CFG")) KuroMonoFont else MaterialTheme.typography.labelSmall.fontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = kuro.textPrimary
+                        )
                     }
                 }
                 if (meta.positivePrompt.isNotBlank()) {
-                    HorizontalDivider(color = kuro.border.copy(alpha = 0.5f))
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     Text("Prompt utilizado", style = MaterialTheme.typography.labelSmall, color = kuro.accentSecondary, fontWeight = FontWeight.Bold)
                     Text(meta.positivePrompt, style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
                 }
@@ -1856,7 +1862,7 @@ private fun AiChatSystemImageDetailsDialog(
                     Text(meta.negativePrompt, style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
                 }
                 if (meta.sourceExcerpt.isNotBlank()) {
-                    HorizontalDivider(color = kuro.border.copy(alpha = 0.5f))
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     Text("Mensaje de referencia", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted, fontWeight = FontWeight.Bold)
                     Text(meta.sourceExcerpt, style = MaterialTheme.typography.bodySmall, fontStyle = FontStyle.Italic, color = kuro.textSecondary)
                 }
@@ -1864,26 +1870,36 @@ private fun AiChatSystemImageDetailsDialog(
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = {
-                    clipboard.setText(AnnotatedString(meta.positivePrompt))
-                    copiedPrompt = true
-                }) {
-                    Text(if (copiedPrompt) "Prompt copiado" else "Copiar prompt", color = kuro.accentSecondary)
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(meta.positivePrompt))
+                        copiedPrompt = true
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = if (copiedPrompt) "Prompt copiado" else "Copiar prompt",
+                        color = kuro.accentSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Button(
                     onClick = {
                         onDownload()
                         onDismiss()
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                 ) {
-                    Text("Descargar")
+                    Text("Descargar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cerrar", color = kuro.textSecondary)
+            TextButton(onClick = onDismiss, shape = RoundedCornerShape(10.dp)) {
+                Text("Cerrar", color = kuro.textSecondary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
         }
     )
@@ -1978,7 +1994,7 @@ private fun AiChatMessageBubble(
             shape = cardShape,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, cardBorderColor, cardShape)
+                .border(0.75.dp, cardBorderColor, cardShape)
                 .clip(cardShape)
                 .combinedClickable(
                     onClick = { onToggleActions() },
@@ -2006,9 +2022,9 @@ private fun AiChatMessageBubble(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(26.dp)
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(kuro.bgInput)
-                                .border(0.8.dp, kuro.border.copy(alpha = 0.7f), CircleShape)
+                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(8.dp))
                         ) {
                             Text(
                                 text = userName.trim().take(1).uppercase().ifEmpty { "U" },
@@ -2212,7 +2228,7 @@ private fun AiChatMessageBubble(
                                             onEdit()
                                         }
                                     )
-                                    HorizontalDivider(color = kuro.border.copy(alpha = 0.5f))
+                                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                     DropdownMenuItem(
                                         text = { Text("Eliminar", style = MaterialTheme.typography.bodySmall, color = kuro.danger) },
                                         leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = kuro.danger, modifier = Modifier.size(17.dp)) },
@@ -2226,7 +2242,7 @@ private fun AiChatMessageBubble(
                         }
                     }
                 }
-                HorizontalDivider(color = cardBorderColor.copy(alpha = 0.45f))
+                HorizontalDivider(thickness = 0.75.dp, color = cardBorderColor.copy(alpha = 0.45f))
 
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Box(modifier = Modifier.fillMaxWidth()) {
@@ -2257,10 +2273,11 @@ private fun AiChatMessageBubble(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Surface(
-                                        color = kuro.accent.copy(alpha = 0.22f),
-                                        shape = RoundedCornerShape(10.dp),
+                                        color = kuro.accent.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .clickable(enabled = !isGenerating) { onRetryError() }
                                     ) {
                                         Row(
@@ -2278,7 +2295,9 @@ private fun AiChatMessageBubble(
                                                 text = "Reintentar",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = kuro.accentSecondary
+                                                color = kuro.accentSecondary,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
                                     }
@@ -2339,9 +2358,10 @@ private fun AiChatMessageBubble(
                                     ) {
                                         Surface(
                                             color = kuro.bgInput.copy(alpha = 0.55f),
-                                            shape = RoundedCornerShape(10.dp),
+                                            shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
+                                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(8.dp))
+                                                .clip(RoundedCornerShape(8.dp))
                                                 .clickable { showThinking = !showThinking }
                                         ) {
                                             Row(
@@ -2378,6 +2398,7 @@ private fun AiChatMessageBubble(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(top = 6.dp)
+                                                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                             ) {
                                                 Text(
                                                     text = thinkingText,
@@ -2490,7 +2511,7 @@ private fun AiChatMessageBubble(
 
                     // Bottom swipe/reroll bar for character & greeting versions
                     if (!message.isError && !isUser && (swipeList.size > 1 || (canRegenerate && showActions))) {
-                        HorizontalDivider(color = cardBorderColor.copy(alpha = 0.35f))
+                        HorizontalDivider(thickness = 0.75.dp, color = cardBorderColor.copy(alpha = 0.35f))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.End,
@@ -2566,13 +2587,13 @@ private fun AiChatStreamingBubble(
             delay(1_000L)
         }
     }
-    val cardShape = RoundedCornerShape(16.dp)
+    val cardShape = RoundedCornerShape(14.dp)
     Surface(
         color = parseHexColor(appearance.assistantBubbleHex, kuro.bgSurface).copy(alpha = 0.94f),
         shape = cardShape,
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, kuro.accent.copy(alpha = 0.45f), cardShape)
+            .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), cardShape)
             .clip(cardShape)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -2599,7 +2620,7 @@ private fun AiChatStreamingBubble(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            HorizontalDivider(color = kuro.accent.copy(alpha = 0.25f))
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.accent.copy(alpha = 0.25f))
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (streaming.partialText.isEmpty()) {
                     Row(
@@ -2757,14 +2778,14 @@ private fun AiChatCharactersDrawerOverlay(
         // Slide-in partial panel
         Surface(
             color = kuro.bgSurface,
-            shadowElevation = 16.dp,
-            shape = RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp),
+            shadowElevation = 6.dp,
+            shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
             modifier = Modifier
                 .widthIn(min = 260.dp, max = 336.dp)
                 .width(drawerWidthDp)
                 .fillMaxHeight()
                 .offset { IntOffset(effectiveOffset.roundToInt(), 0) }
-                .border(1.dp, kuro.border, RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp))
+                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp))
                 .pointerInput(isOpen) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
@@ -2819,7 +2840,7 @@ private fun AiChatCharactersDrawerOverlay(
                         }
                     } else null,
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     colors = kuroTextFieldColors(kuro),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2830,17 +2851,17 @@ private fun AiChatCharactersDrawerOverlay(
                 Button(
                     onClick = onCreateCharacter,
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Crear personaje", fontWeight = FontWeight.SemiBold)
+                    Text("Crear personaje", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
 
-                HorizontalDivider(color = kuro.border, modifier = Modifier.padding(top = 4.dp))
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle, modifier = Modifier.padding(top = 4.dp))
 
                 // Characters list & previous conversations
                 LazyColumn(
@@ -2869,7 +2890,11 @@ private fun AiChatCharactersDrawerOverlay(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, if (isActive) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (isActive) 1.25.dp else 0.75.dp,
+                                    color = if (isActive) kuro.accent else kuro.borderSubtle,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
@@ -3021,7 +3046,7 @@ private fun AiChatCharactersDrawerOverlay(
                 }
 
                 // Bottom pinned gear button -> General AI Chat module settings
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -3131,7 +3156,7 @@ private fun AiChatQuickModelsSheet(
                 )
             }
 
-            HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -3149,11 +3174,11 @@ private fun AiChatQuickModelsSheet(
 
                     if (missingKey || missingUrl) {
                         Surface(
-                            color = kuro.warning.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(14.dp),
+                            color = kuro.warning.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(0.8.dp, kuro.warning.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                .border(0.75.dp, kuro.warning.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -3169,10 +3194,14 @@ private fun AiChatQuickModelsSheet(
                                     fontWeight = FontWeight.SemiBold,
                                     color = kuro.textPrimary
                                 )
-                                OutlinedButton(onClick = onManageProviders, modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = onManageProviders,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    Text("Configurar clave / URL ahora")
+                                    Text("Configurar clave / URL ahora", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -3190,10 +3219,14 @@ private fun AiChatQuickModelsSheet(
                                 val sel = activeProvider.id == p.id
                                 Surface(
                                     color = if (sel) kuro.accentSubtle else kuro.bgElevated,
-                                    shape = RoundedCornerShape(9.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier
-                                        .border(0.8.dp, if (sel) kuro.accent else kuro.border.copy(alpha = 0.5f), RoundedCornerShape(9.dp))
-                                        .clip(RoundedCornerShape(9.dp))
+                                        .border(
+                                            width = if (sel) 1.25.dp else 0.75.dp,
+                                            color = if (sel) kuro.accent else kuro.borderSubtle,
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .clip(RoundedCornerShape(8.dp))
                                         .clickable {
                                             aiChatViewModel.selectGlobalProvider(p.id)
                                         }
@@ -3202,6 +3235,9 @@ private fun AiChatQuickModelsSheet(
                                         text = p.name,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (sel) kuro.accentSecondary else kuro.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                     )
                                 }
@@ -3210,10 +3246,14 @@ private fun AiChatQuickModelsSheet(
 
                         if (activeProvider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
                             if (localModels.isEmpty()) {
-                                OutlinedButton(onClick = onManageLocalModels, modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = onManageLocalModels,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    Text("Descargar o importar modelo privado")
+                                    Text("Descargar o importar modelo privado", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             } else {
                                 AiChatGroupedListContainer {
@@ -3226,7 +3266,7 @@ private fun AiChatQuickModelsSheet(
                                             onClick = { aiChatViewModel.selectDefaultLocalModel(m.id) }
                                         )
                                         if (idx < localModels.lastIndex) {
-                                            HorizontalDivider(color = kuro.border.copy(alpha = 0.4f))
+                                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                         }
                                     }
                                 }
@@ -3243,6 +3283,7 @@ private fun AiChatQuickModelsSheet(
                                 },
                                 label = { Text("ID del modelo (${activeProvider.name})") },
                                 singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
                                 colors = kuroTextFieldColors(kuro),
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -3253,7 +3294,7 @@ private fun AiChatQuickModelsSheet(
                                             color = kuro.bgElevated,
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier
-                                                .border(0.8.dp, kuro.border.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(8.dp))
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .clickable {
                                                     modelDraft = ex
@@ -3284,10 +3325,14 @@ private fun AiChatQuickModelsSheet(
                         ) {
                             Surface(
                                 color = if (!hasSeparateTx) kuro.accentSubtle else kuro.bgElevated,
-                                shape = RoundedCornerShape(9.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier
-                                    .border(0.8.dp, if (!hasSeparateTx) kuro.accent else kuro.border.copy(alpha = 0.5f), RoundedCornerShape(9.dp))
-                                    .clip(RoundedCornerShape(9.dp))
+                                    .border(
+                                        width = if (!hasSeparateTx) 1.25.dp else 0.75.dp,
+                                        color = if (!hasSeparateTx) kuro.accent else kuro.borderSubtle,
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable {
                                         aiChatViewModel.setGlobalTranslationModel(null, null)
                                     }
@@ -3296,6 +3341,8 @@ private fun AiChatQuickModelsSheet(
                                     text = "Igual que mensajes",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (!hasSeparateTx) kuro.accentSecondary else kuro.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                 )
                             }
@@ -3303,10 +3350,14 @@ private fun AiChatQuickModelsSheet(
                                 val sel = hasSeparateTx && txProvider.id == p.id
                                 Surface(
                                     color = if (sel) kuro.accentSubtle else kuro.bgElevated,
-                                    shape = RoundedCornerShape(9.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier
-                                        .border(0.8.dp, if (sel) kuro.accent else kuro.border.copy(alpha = 0.5f), RoundedCornerShape(9.dp))
-                                        .clip(RoundedCornerShape(9.dp))
+                                        .border(
+                                            width = if (sel) 1.25.dp else 0.75.dp,
+                                            color = if (sel) kuro.accent else kuro.borderSubtle,
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .clip(RoundedCornerShape(8.dp))
                                         .clickable {
                                             val defaultModel = if (p.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
                                                 p.modelId.ifBlank { localModels.firstOrNull()?.id.orEmpty() }
@@ -3320,6 +3371,9 @@ private fun AiChatQuickModelsSheet(
                                         text = p.name,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (sel) kuro.accentSecondary else kuro.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                     )
                                 }
@@ -3328,10 +3382,14 @@ private fun AiChatQuickModelsSheet(
 
                         if (txProvider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
                             if (localModels.isEmpty()) {
-                                OutlinedButton(onClick = onManageLocalModels, modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = onManageLocalModels,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.size(6.dp))
-                                    Text("Descargar o importar modelo privado")
+                                    Text("Descargar o importar modelo privado", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             } else {
                                 AiChatGroupedListContainer {
@@ -3346,7 +3404,7 @@ private fun AiChatQuickModelsSheet(
                                             }
                                         )
                                         if (idx < localModels.lastIndex) {
-                                            HorizontalDivider(color = kuro.border.copy(alpha = 0.4f))
+                                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                         }
                                     }
                                 }
@@ -3363,6 +3421,7 @@ private fun AiChatQuickModelsSheet(
                                 },
                                 label = { Text("ID del modelo para traducir (${txProvider.name})") },
                                 singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
                                 colors = kuroTextFieldColors(kuro),
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -3373,7 +3432,7 @@ private fun AiChatQuickModelsSheet(
                                             color = kuro.bgElevated,
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier
-                                                .border(0.8.dp, kuro.border.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(8.dp))
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .clickable {
                                                     txModelDraft = ex
@@ -3390,11 +3449,19 @@ private fun AiChatQuickModelsSheet(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(onClick = onManageLocalModels, modifier = Modifier.weight(1f)) {
-                        Text("Modelos locales", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    OutlinedButton(
+                        onClick = onManageLocalModels,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Modelos locales", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
-                    OutlinedButton(onClick = onManageProviders, modifier = Modifier.weight(1f)) {
-                        Text("Claves y APIs", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    OutlinedButton(
+                        onClick = onManageProviders,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Claves y APIs", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

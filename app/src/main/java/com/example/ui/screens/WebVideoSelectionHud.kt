@@ -70,23 +70,23 @@ fun BoxScope.WebVideoSelectionHud(
 
     // Top compact HUD matching WebImageSelectionHud
     Surface(
-        color = kuro.bgCard.copy(alpha = 0.96f),
-        shape = RoundedCornerShape(16.dp),
-        shadowElevation = 8.dp,
+        color = kuro.bgSurface.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(14.dp),
+        shadowElevation = 6.dp,
         modifier = Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 6.dp)
-            .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
             .testTag("web_vsel_hud")
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(
@@ -105,25 +105,19 @@ fun BoxScope.WebVideoSelectionHud(
                     modifier = Modifier.weight(1f)
                 )
 
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(kuro.accentSubtle)
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = if (state.selectedCount > 0) {
-                            "${state.selectedCount} sel."
-                        } else {
-                            "${state.detectedOnPageCount} det."
-                        },
-                        fontFamily = KuroMonoFont,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.accent,
-                        maxLines = 1
-                    )
-                }
+                Text(
+                    text = if (state.selectedCount > 0) {
+                        "${state.selectedCount} sel."
+                    } else {
+                        "${state.detectedOnPageCount} det."
+                    },
+                    fontFamily = KuroMonoFont,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.accent,
+                    maxLines = 1,
+                    softWrap = false
+                )
 
                 TextButton(
                     onClick = {
@@ -132,7 +126,7 @@ fun BoxScope.WebVideoSelectionHud(
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     modifier = Modifier
-                        .heightIn(min = 32.dp)
+                        .heightIn(min = 36.dp)
                         .testTag("web_vsel_close")
                 ) {
                     Icon(
@@ -147,7 +141,8 @@ fun BoxScope.WebVideoSelectionHud(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = kuro.danger,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -167,24 +162,27 @@ fun BoxScope.WebVideoSelectionHud(
                 ).forEach { (dest, label) ->
                     val selected = state.destination == dest
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) kuro.accent.copy(alpha = 0.20f) else kuro.bgElevated)
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) kuro.accent.copy(alpha = 0.14f) else kuro.bgElevated)
                             .border(
-                                width = if (selected) 1.3.dp else 0.8.dp,
-                                color = if (selected) kuro.accent else kuro.border,
-                                shape = RoundedCornerShape(10.dp)
+                                width = if (selected) 1.dp else 0.75.dp,
+                                color = if (selected) kuro.accent.copy(alpha = 0.85f) else kuro.border,
+                                shape = RoundedCornerShape(8.dp)
                             )
                             .clickable(enabled = !busy) { onSelectDestination(dest) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                             .testTag("web_vsel_dest_${dest.id}")
                     ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (selected) kuro.accent else kuro.textPrimary,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -194,18 +192,18 @@ fun BoxScope.WebVideoSelectionHud(
 
     // Bottom discrete action strip
     Surface(
-        color = kuro.bgCard.copy(alpha = 0.96f),
-        shape = RoundedCornerShape(16.dp),
-        shadowElevation = 10.dp,
+        color = kuro.bgSurface.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(14.dp),
+        shadowElevation = 8.dp,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 8.dp)
-            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+            .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
         ) {
             if (busy) {
                 val total = state.totalBytes
@@ -283,11 +281,11 @@ fun BoxScope.WebVideoSelectionHud(
                 }
                 OutlinedButton(
                     onClick = onCancelDownload,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 44.dp)
                         .testTag("web_vsel_cancel")
                 ) {
                     Icon(Icons.Default.Close, null, tint = kuro.danger, modifier = Modifier.size(15.dp))
@@ -296,7 +294,8 @@ fun BoxScope.WebVideoSelectionHud(
                         text = s.t("Cancelar descarga", "Cancel download"),
                         color = kuro.danger,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             } else {
@@ -309,11 +308,11 @@ fun BoxScope.WebVideoSelectionHud(
                             .clip(RoundedCornerShape(10.dp))
                             .background(kuro.bgElevated)
                             .border(
-                                0.8.dp,
-                                if (state.batchFailedCount > 0) kuro.danger.copy(alpha = 0.45f) else kuro.accent.copy(alpha = 0.40f),
+                                0.75.dp,
+                                if (state.batchFailedCount > 0) kuro.danger.copy(alpha = 0.45f) else kuro.accent.copy(alpha = 0.45f),
                                 RoundedCornerShape(10.dp)
                             )
-                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
                     ) {
                         val summaryLine = buildString {
                             if (state.batchTotalCount > 0) {
@@ -362,6 +361,7 @@ fun BoxScope.WebVideoSelectionHud(
                 ) {
                     OutlinedButton(
                         onClick = onSelectAll,
+                        shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -375,13 +375,15 @@ fun BoxScope.WebVideoSelectionHud(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = kuro.textPrimary,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
 
                     OutlinedButton(
                         onClick = onDeselectAll,
                         enabled = state.selectedCount > 0,
+                        shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -395,7 +397,8 @@ fun BoxScope.WebVideoSelectionHud(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = if (state.selectedCount > 0) kuro.textPrimary else kuro.textMuted,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
 
@@ -404,6 +407,7 @@ fun BoxScope.WebVideoSelectionHud(
                     Button(
                         onClick = onSaveSelected,
                         enabled = state.selectedCount > 0,
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = kuro.accent,
                             contentColor = onAccent
@@ -423,7 +427,8 @@ fun BoxScope.WebVideoSelectionHud(
                             },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

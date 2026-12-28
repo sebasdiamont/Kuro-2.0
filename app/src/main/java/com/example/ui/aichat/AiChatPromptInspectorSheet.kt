@@ -140,39 +140,55 @@ fun AiChatPromptInspectorSheet(
             }
 
             // Tab switcher
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Surface(
+                color = kuro.bgInput,
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
                     .padding(bottom = 10.dp)
+                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
             ) {
-                listOf("Control y desglose", "Texto exacto enviado").forEachIndexed { idx, label ->
-                    val selected = activeTab == idx
-                    Surface(
-                        color = if (selected) kuro.accentSubtle else kuro.bgElevated,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { activeTab = idx }
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) kuro.accentSecondary else kuro.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp)
+                ) {
+                    listOf("Control y desglose", "Texto exacto enviado").forEachIndexed { idx, label ->
+                        val selected = activeTab == idx
+                        Surface(
+                            color = if (selected) kuro.bgElevated else Color.Transparent,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (selected) {
+                                        Modifier.border(1.25.dp, kuro.accent, RoundedCornerShape(8.dp))
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { activeTab = idx }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) kuro.accentSecondary else kuro.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            HorizontalDivider(color = kuro.border)
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -229,17 +245,17 @@ fun AiChatPromptInspectorSheet(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(10.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp))
                                     .background(kuro.bgInput)
-                                    .border(1.dp, kuro.border, RoundedCornerShape(6.dp))
+                                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(4.dp))
                             ) {
                                 Row(modifier = Modifier.fillMaxWidth()) {
                                     if (inputFrac > 0f) {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth(inputFrac)
-                                                .height(10.dp)
+                                                .height(8.dp)
                                                 .background(if (inspection.exceedsLimit) kuro.danger else kuro.accent)
                                         )
                                     }
@@ -247,7 +263,7 @@ fun AiChatPromptInspectorSheet(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth((outFrac / (1f - inputFrac).coerceAtLeast(0.01f)).coerceIn(0f, 1f))
-                                                .height(10.dp)
+                                                .height(8.dp)
                                                 .background(kuro.accentSecondary.copy(alpha = 0.45f))
                                         )
                                     }
@@ -266,7 +282,7 @@ fun AiChatPromptInspectorSheet(
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    .border(0.75.dp, kuro.danger.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.Top,
@@ -287,7 +303,7 @@ fun AiChatPromptInspectorSheet(
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.warning.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                    .border(0.75.dp, kuro.warning.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                             ) {
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -404,7 +420,11 @@ fun AiChatPromptInspectorSheet(
                                         color = if (isSel) kuro.accentSubtle else kuro.bgElevated,
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier
-                                            .border(1.dp, if (isSel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                            .border(
+                                                width = if (isSel) 1.25.dp else 0.75.dp,
+                                                color = if (isSel) kuro.accent else kuro.borderSubtle,
+                                                shape = RoundedCornerShape(8.dp)
+                                            )
                                             .clip(RoundedCornerShape(8.dp))
                                             .clickable {
                                                 aiChatViewModel.setQuickLocalContextTokens(localModel.id, preset)
@@ -413,8 +433,11 @@ fun AiChatPromptInspectorSheet(
                                         Text(
                                             text = "$preset tok",
                                             style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = KuroMonoFont,
                                             fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
                                             color = if (isSel) kuro.accentSecondary else kuro.textSecondary,
+                                            maxLines = 1,
+                                            softWrap = false,
                                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                         )
                                     }
@@ -441,12 +464,13 @@ fun AiChatPromptInspectorSheet(
                                 onClick = {
                                     aiChatViewModel.updatePromptControl { AiChatPromptControlConfig.DEFAULT }
                                 },
+                                shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("Incluir todo", style = MaterialTheme.typography.labelSmall)
+                                Text("Incluir todo", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -460,16 +484,17 @@ fun AiChatPromptInspectorSheet(
                                         )
                                     }
                                 },
+                                shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text("Modo ligero (ahorrar)", style = MaterialTheme.typography.labelSmall)
+                                Text("Modo ligero", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
-                        HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                         inspection.sections.forEach { sec ->
                             val isMemorySection = sec.key == AiChatPromptSectionKey.MEMORY
@@ -481,7 +506,7 @@ fun AiChatPromptInspectorSheet(
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.border.copy(alpha = if (checked) 0.9f else 0.45f), RoundedCornerShape(10.dp))
+                                    .border(0.75.dp, kuro.borderSubtle.copy(alpha = if (checked) 1f else 0.55f), RoundedCornerShape(10.dp))
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -510,22 +535,18 @@ fun AiChatPromptInspectorSheet(
                                                 sec.wasTrimmed -> "~${sec.sentTokens}/${sec.rawTokens} tok"
                                                 else -> "~${sec.sentTokens} tok"
                                             }
-                                            Surface(
-                                                color = if (sec.wasTrimmed) kuro.warning.copy(alpha = 0.16f) else kuro.bgCard,
-                                                shape = RoundedCornerShape(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = tokText,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontFamily = KuroMonoFont,
-                                                    color = when {
-                                                        !checked -> kuro.textMuted
-                                                        sec.wasTrimmed -> kuro.warning
-                                                        else -> kuro.accentSecondary
-                                                    },
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
+                                            Text(
+                                                text = "· $tokText",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = KuroMonoFont,
+                                                color = when {
+                                                    !checked -> kuro.textMuted
+                                                    sec.wasTrimmed -> kuro.warning
+                                                    else -> kuro.accentSecondary
+                                                },
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
                                         if (sec.preview.isNotBlank()) {
                                             Text(
@@ -639,7 +660,7 @@ fun AiChatPromptInspectorSheet(
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .border(1.dp, kuro.borderSubtle, RoundedCornerShape(8.dp))
+                                            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(8.dp))
                                     ) {
                                         Column(
                                             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -680,7 +701,7 @@ private fun BudgetMetricBox(
     Surface(
         color = kuro.bgElevated,
         shape = RoundedCornerShape(10.dp),
-        modifier = modifier.border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+        modifier = modifier.border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(2.dp),

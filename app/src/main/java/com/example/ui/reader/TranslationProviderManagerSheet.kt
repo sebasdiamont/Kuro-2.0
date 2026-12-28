@@ -165,7 +165,7 @@ fun TranslationProviderManagerSheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(kuro.accentSubtle)
-                        .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                         .padding(12.dp)
                 ) {
                     Text(
@@ -189,7 +189,7 @@ fun TranslationProviderManagerSheet(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(kuro.bgElevated)
-                    .border(1.dp, Color(0xFF10B981).copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .border(0.75.dp, Color(0xFF10B981).copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                     .padding(10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -238,11 +238,11 @@ fun TranslationProviderManagerSheet(
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.heightIn(min = 40.dp).testTag("add_custom_provider_button")
+                    modifier = Modifier.heightIn(min = 42.dp).testTag("add_custom_provider_button")
                 ) {
                     Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Añadir proveedor", style = MaterialTheme.typography.labelMedium)
+                    Text("Añadir proveedor", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
             }
 
@@ -265,8 +265,8 @@ fun TranslationProviderManagerSheet(
                         .clip(RoundedCornerShape(14.dp))
                         .background(kuro.bgElevated)
                         .border(
-                            width = 1.dp,
-                            color = if (isMangaSelected || isBookSelected) kuro.accent.copy(alpha = 0.7f) else kuro.border,
+                            width = if (isMangaSelected || isBookSelected) 1.25.dp else 0.75.dp,
+                            color = if (isMangaSelected || isBookSelected) kuro.accent.copy(alpha = 0.7f) else kuro.borderSubtle,
                             shape = RoundedCornerShape(14.dp)
                         )
                         .padding(12.dp)
@@ -498,6 +498,7 @@ fun TranslationProviderManagerSheet(
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text("¿Eliminar proveedor?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
@@ -511,12 +512,13 @@ fun TranslationProviderManagerSheet(
                         onDeleteProvider(prof.id)
                         confirmDelete = null
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Eliminar") }
+                ) { Text("Eliminar", maxLines = 1, softWrap = false) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = null }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                 }
             }
         )
@@ -577,6 +579,7 @@ internal fun TranslationProviderEditorDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
         title = {
             Text(
                 text = if (isNew) "Nuevo proveedor de traducción" else "Editar proveedor",
@@ -617,7 +620,7 @@ internal fun TranslationProviderEditorDialog(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                    .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                     .clickable {
                                         format = fmt
                                         when (fmt) {
@@ -722,7 +725,7 @@ internal fun TranslationProviderEditorDialog(
                                     color = if (isCurrent) kuro.accentSubtle else kuro.bgElevated,
                                     shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier
-                                        .border(1.dp, if (isCurrent) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                        .border(if (isCurrent) 1.25.dp else 0.75.dp, if (isCurrent) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                         .clickable { modelId = gModel }
                                 ) {
                                     Text(
@@ -1025,15 +1028,16 @@ internal fun TranslationProviderEditorDialog(
         confirmButton = {
             Button(
                 onClick = { onSave(buildCurrentProfile(), newApiKeyInput) },
+                shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                 modifier = Modifier.testTag("provider_save_button")
             ) {
-                Text("Guardar")
+                Text("Guardar", maxLines = 1, softWrap = false)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancelar", color = kuro.textSecondary)
+                Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
             }
         }
     )
@@ -1049,18 +1053,20 @@ private fun ModuleSelectChip(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .heightIn(min = 36.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(8.dp))
             .background(if (selected) kuro.accentSubtle else kuro.bgCard)
-            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+            .border(if (selected) 1.25.dp else 0.75.dp, if (selected) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) kuro.accent else kuro.textPrimary
+            color = if (selected) kuro.accent else kuro.textPrimary,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

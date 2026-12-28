@@ -59,7 +59,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,6 +90,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.example.data.model.VideoItem
+import com.example.ui.components.KuroHairlineChip
 import com.example.ui.screens.formatVideoDuration
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -181,9 +181,9 @@ internal fun VideoGestureFeedbackOverlay(
                 .padding(top = 64.dp)
         ) {
             Surface(
-                color = Color.Black.copy(alpha = 0.78f),
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.border(1.dp, kuro.accent.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                color = Color.Black.copy(alpha = 0.80f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.border(0.75.dp, kuro.accent.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -195,7 +195,9 @@ internal fun VideoGestureFeedbackOverlay(
                         text = "Velocidad 2.0x",
                         color = Color.White,
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -213,9 +215,9 @@ internal fun VideoGestureFeedbackOverlay(
         ) {
             val z = zoomRatio ?: 1.0f
             Surface(
-                color = Color.Black.copy(alpha = 0.78f),
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.border(1.dp, kuro.accent.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                color = Color.Black.copy(alpha = 0.80f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.border(0.75.dp, kuro.accent.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -228,7 +230,9 @@ internal fun VideoGestureFeedbackOverlay(
                         color = Color.White,
                         fontFamily = KuroMonoFont,
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -303,9 +307,9 @@ private fun VerticalMetricHudPill(
             Icon(icon, null, tint = Color.White, modifier = Modifier.size(18.dp))
             Box(
                 modifier = Modifier
-                    .width(6.dp)
+                    .width(5.dp)
                     .height(104.dp)
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(RoundedCornerShape(4.dp))
                     .background(Color.White.copy(alpha = 0.22f))
             ) {
                 Box(
@@ -313,7 +317,7 @@ private fun VerticalMetricHudPill(
                         .fillMaxWidth()
                         .fillMaxHeight(ratio.coerceIn(0f, 1f))
                         .align(Alignment.BottomCenter)
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(4.dp))
                         .background(kuro.accent)
                 )
             }
@@ -341,26 +345,28 @@ internal fun VideoPlayerLockOverlay(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Surface(
-                color = Color.Black.copy(alpha = 0.78f),
-                shape = RoundedCornerShape(999.dp),
+                color = Color.Black.copy(alpha = 0.80f),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(bottom = 28.dp)
-                    .border(1.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                    .border(0.75.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
                     .clickable(onClick = onUnlock)
                     .testTag("video_player_unlock_button")
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
                     Icon(Icons.Default.LockOpen, "Desbloquear", tint = kuro.accent, modifier = Modifier.size(18.dp))
                     Text(
                         text = "Pantalla bloqueada · Toca para desbloquear",
                         color = Color.White,
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -834,15 +840,15 @@ private fun HudQuickPill(
     val kuro = LocalKuroColors.current
     Surface(
         color = if (active) kuro.accentSubtle else Color.Black.copy(alpha = 0.50f),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         modifier = modifier
             .heightIn(min = 40.dp)
             .border(
-                1.dp,
+                if (active) 1.25.dp else 0.75.dp,
                 if (active) kuro.accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f),
-                RoundedCornerShape(12.dp)
+                RoundedCornerShape(10.dp)
             )
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -895,10 +901,10 @@ internal fun VideoSpeedSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f).forEach { sp ->
-                    FilterChip(
+                    KuroHairlineChip(
+                        label = "${sp}x",
                         selected = kotlin.math.abs(currentSpeed - sp) < 0.01f,
-                        onClick = { onSelectSpeed(sp); onDismiss() },
-                        label = { Text("${sp}x", fontFamily = KuroMonoFont) }
+                        onClick = { onSelectSpeed(sp); onDismiss() }
                     )
                 }
             }
@@ -968,10 +974,10 @@ internal fun VideoZoomSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 listOf(1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f).forEach { z ->
-                    FilterChip(
+                    KuroHairlineChip(
+                        label = "${z}x",
                         selected = kotlin.math.abs(currentZoom - z) < 0.05f,
-                        onClick = { onUpdateZoom(z) },
-                        label = { Text("${z}x", fontFamily = KuroMonoFont) }
+                        onClick = { onUpdateZoom(z) }
                     )
                 }
             }
@@ -981,12 +987,13 @@ internal fun VideoZoomSheet(
                     onDismiss()
                 },
                 enabled = currentZoom > 1.02f,
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .testTag("video_zoom_sheet_reset")
             ) {
-                Text("Restablecer zoom (1.0x)", color = kuro.accent)
+                Text("Restablecer zoom (1.0x)", color = kuro.accent, maxLines = 1, softWrap = false)
             }
             Spacer(modifier = Modifier.height(10.dp))
         }
@@ -1035,10 +1042,10 @@ internal fun VideoSleepTimerSheet(
                         VideoSleepOption.END_OF_VIDEO -> sleepAtEndOfVideo
                         else -> false
                     }
-                    FilterChip(
+                    KuroHairlineChip(
+                        label = opt.labelEs,
                         selected = selected,
-                        onClick = { onSelectOption(opt); onDismiss() },
-                        label = { Text(opt.labelEs) }
+                        onClick = { onSelectOption(opt); onDismiss() }
                     )
                 }
             }
@@ -1068,6 +1075,7 @@ internal fun VideoTracksAndSubtitleStyleDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
         title = { Text("Audio, subtítulos y estilo", color = kuro.textPrimary) },
         text = {
             Column(
@@ -1104,7 +1112,7 @@ internal fun VideoTracksAndSubtitleStyleDialog(
                     }
                 }
 
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 Text("Subtítulos (${textGroups.size})", fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                 TextButton(
                     onClick = {
@@ -1152,7 +1160,7 @@ internal fun VideoTracksAndSubtitleStyleDialog(
                     Text("Cargar subtítulo .SRT / .VTT / .ASS", maxLines = 1, softWrap = false)
                 }
 
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 Text("Apariencia de subtítulos", fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                 Text("Tamaño: ${subtitleFontSp.toInt()} sp", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
                 Slider(
@@ -1219,7 +1227,7 @@ internal fun VideoPlaylistSheet(
                 Text("Reproducción automática del siguiente", style = MaterialTheme.typography.bodyMedium, color = kuro.textSecondary)
                 Switch(checked = autoPlayNext, onCheckedChange = onToggleAutoPlayNext)
             }
-            HorizontalDivider(color = kuro.border)
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
             Spacer(modifier = Modifier.height(8.dp))
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1232,9 +1240,9 @@ internal fun VideoPlaylistSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(if (current) kuro.accentSubtle else kuro.bgElevated)
-                            .border(1.dp, if (current) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                            .border(if (current) 1.25.dp else 0.75.dp, if (current) kuro.accent else kuro.borderSubtle, RoundedCornerShape(10.dp))
                             .clickable {
                                 if (!current) onSelectVideo(item)
                                 onDismiss()
@@ -1293,6 +1301,7 @@ internal fun VideoMediaInfoDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
         title = { Text("Información multimedia", color = kuro.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1320,7 +1329,10 @@ internal fun VideoMediaInfoDialog(
             }
         },
         confirmButton = {
-            OutlinedButton(onClick = onDismiss) { Text("Cerrar", color = kuro.accent) }
+            OutlinedButton(
+                onClick = onDismiss,
+                shape = RoundedCornerShape(10.dp)
+            ) { Text("Cerrar", color = kuro.accent, maxLines = 1, softWrap = false) }
         }
     )
 }

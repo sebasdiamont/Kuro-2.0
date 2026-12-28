@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -47,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.aichat.AiChatCharacter
@@ -136,7 +138,7 @@ fun AiChatCharacterEditorSheet(
                     }
                 }
             }
-            HorizontalDivider(color = kuro.border)
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -171,13 +173,14 @@ fun AiChatCharacterEditorSheet(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                         OutlinedButton(
+                            shape = RoundedCornerShape(10.dp),
                             onClick = {
                                 avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             }
                         ) {
                             Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Seleccionar avatar")
+                            Text("Seleccionar avatar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         if (pendingAvatarUri != null || (!removeAvatar && !initialCharacter?.avatarPath.isNullOrBlank())) {
                             TextButton(
@@ -293,11 +296,12 @@ fun AiChatCharacterEditorSheet(
 
                 OutlinedButton(
                     onClick = { alternateGreetings = alternateGreetings + "" },
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Añadir otro mensaje inicial")
+                    Text("Añadir otro mensaje inicial", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
 
                 OutlinedTextField(
@@ -325,15 +329,19 @@ fun AiChatCharacterEditorSheet(
                 Spacer(Modifier.height(8.dp))
             }
 
-            HorizontalDivider(color = kuro.border)
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-                    Text("Cancelar")
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Cancelar", maxLines = 1, softWrap = false)
                 }
                 Button(
                     onClick = {
@@ -356,10 +364,11 @@ fun AiChatCharacterEditorSheet(
                         )
                     },
                     enabled = name.isNotBlank(),
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(if (isEditing) "Guardar cambios" else "Crear")
+                    Text(if (isEditing) "Guardar cambios" else "Crear", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -368,7 +377,8 @@ fun AiChatCharacterEditorSheet(
     if (confirmDelete && initialCharacter != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            containerColor = kuro.bgElevated,
+            containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text("Eliminar personaje", color = kuro.textPrimary) },
             text = {
                 Text(
@@ -382,12 +392,13 @@ fun AiChatCharacterEditorSheet(
                         confirmDelete = false
                         onDelete(initialCharacter.id)
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Eliminar") }
+                ) { Text("Eliminar", maxLines = 1, softWrap = false) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                 }
             }
         )

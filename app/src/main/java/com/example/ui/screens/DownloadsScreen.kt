@@ -161,155 +161,139 @@ fun DownloadsScreen(
                 .testTag("downloads_screen")
         ) {
             item {
-                Surface(
-                    color = kuro.bgCard,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(14.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(kuro.accentSubtle)
-                                ) {
-                                    Icon(Icons.Default.CloudDownload, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = s.t("Cola y procesos activos", "Queue & active tasks"),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = kuro.textPrimary
-                                    )
-                                    Text(
-                                        text = s.t(
-                                            "${activeTasks.size} activas · ${pausedOrFailedTasks.size} pausa · ${completedTasks.size} listas",
-                                            "${activeTasks.size} active · ${pausedOrFailedTasks.size} paused · ${completedTasks.size} done"
-                                        ),
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.textSecondary
-                                    )
-                                }
-                            }
-                            if (completedTasks.isNotEmpty() || tasks.any { it.status == BackgroundTaskStatus.CANCELLED }) {
-                                TextButton(
-                                    onClick = { showClearFinishedConfirm = true },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("downloads_clear_finished_btn")
-                                ) {
-                                    Text(s.t("Limpiar", "Clear"), maxLines = 1, softWrap = false, color = kuro.textSecondary)
-                                }
-                            }
+                            Text(
+                                text = s.t("Cola y procesos activos", "Queue & active tasks"),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = s.t(
+                                    "${activeTasks.size} activas · ${pausedOrFailedTasks.size} pausa · ${completedTasks.size} listas",
+                                    "${activeTasks.size} active · ${pausedOrFailedTasks.size} paused · ${completedTasks.size} done"
+                                ),
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textSecondary
+                            )
                         }
-
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
-                                item {
-                                    DownloadsActionPill(
-                                        icon = Icons.Default.Collections,
-                                        label = "Manga URL",
-                                        accent = kuro.accent,
-                                        onClick = onGoToLibraryManga,
-                                        testTag = "downloads_goto_library_manga_btn"
-                                    )
-                                }
-                            }
-                            item {
-                                DownloadsActionPill(
-                                    icon = Icons.AutoMirrored.Filled.MenuBook,
-                                    label = s.t("Novela URL", "Novel URL"),
-                                    accent = kuro.infoAccent,
-                                    onClick = onOpenAutoNovel,
-                                    testTag = "downloads_novel_by_url_btn"
-                                )
-                            }
-                            item {
-                                DownloadsActionPill(
-                                    icon = Icons.Default.MusicNote,
-                                    label = s.t("Música URL", "Music URL"),
-                                    accent = kuro.accent,
-                                    onClick = onOpenMusicDownloader,
-                                    testTag = "downloads_music_by_url_btn"
-                                )
-                            }
-                            item {
-                                DownloadsActionPill(
-                                    icon = Icons.Default.VideoLibrary,
-                                    label = s.t("Vídeos", "Videos"),
-                                    accent = kuro.accentSecondary,
-                                    onClick = onGoToVideos,
-                                    testTag = "downloads_goto_videos_btn"
-                                )
-                            }
-                            item {
-                                DownloadsActionPill(
-                                    icon = Icons.Default.Translate,
-                                    label = s.t("Traducir archivo", "Translate file"),
-                                    accent = kuro.success,
-                                    onClick = onTranslateExternalBook,
-                                    testTag = "downloads_translate_external_btn"
-                                )
-                            }
-                            if (activeTasks.isNotEmpty()) {
-                                item {
-                                    DownloadsActionPill(
-                                        icon = Icons.Default.Pause,
-                                        label = s.t("Pausar todo", "Pause all"),
-                                        accent = kuro.warning,
-                                        onClick = onPauseAllTasks,
-                                        testTag = "downloads_pause_all_btn"
-                                    )
-                                }
-                            }
-                            val resumableCount = tasks.count {
-                                it.status == BackgroundTaskStatus.PAUSED || it.status == BackgroundTaskStatus.FAILED
-                            }
-                            if (resumableCount > 0) {
-                                item {
-                                    DownloadsActionPill(
-                                        icon = Icons.Default.PlayArrow,
-                                        label = s.t("Reanudar ($resumableCount)", "Resume ($resumableCount)"),
-                                        accent = kuro.success,
-                                        onClick = onResumeAllTasks,
-                                        testTag = "downloads_resume_all_btn"
-                                    )
-                                }
+                        if (completedTasks.isNotEmpty() || tasks.any { it.status == BackgroundTaskStatus.CANCELLED }) {
+                            TextButton(
+                                onClick = { showClearFinishedConfirm = true },
+                                modifier = Modifier
+                                    .heightIn(min = 44.dp)
+                                    .testTag("downloads_clear_finished_btn")
+                            ) {
+                                Text(s.t("Limpiar", "Clear"), maxLines = 1, softWrap = false, color = kuro.textSecondary)
                             }
                         }
                     }
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                            item {
+                                DownloadsActionPill(
+                                    icon = Icons.Default.Collections,
+                                    label = "Manga URL",
+                                    accent = kuro.accent,
+                                    onClick = onGoToLibraryManga,
+                                    testTag = "downloads_goto_library_manga_btn"
+                                )
+                            }
+                        }
+                        item {
+                            DownloadsActionPill(
+                                icon = Icons.AutoMirrored.Filled.MenuBook,
+                                label = s.t("Novela URL", "Novel URL"),
+                                accent = kuro.infoAccent,
+                                onClick = onOpenAutoNovel,
+                                testTag = "downloads_novel_by_url_btn"
+                            )
+                        }
+                        item {
+                            DownloadsActionPill(
+                                icon = Icons.Default.MusicNote,
+                                label = s.t("Música URL", "Music URL"),
+                                accent = kuro.accent,
+                                onClick = onOpenMusicDownloader,
+                                testTag = "downloads_music_by_url_btn"
+                            )
+                        }
+                        item {
+                            DownloadsActionPill(
+                                icon = Icons.Default.VideoLibrary,
+                                label = s.t("Vídeos", "Videos"),
+                                accent = kuro.accentSecondary,
+                                onClick = onGoToVideos,
+                                testTag = "downloads_goto_videos_btn"
+                            )
+                        }
+                        item {
+                            DownloadsActionPill(
+                                icon = Icons.Default.Translate,
+                                label = s.t("Traducir archivo", "Translate file"),
+                                accent = kuro.success,
+                                onClick = onTranslateExternalBook,
+                                testTag = "downloads_translate_external_btn"
+                            )
+                        }
+                        if (activeTasks.isNotEmpty()) {
+                            item {
+                                DownloadsActionPill(
+                                    icon = Icons.Default.Pause,
+                                    label = s.t("Pausar todo", "Pause all"),
+                                    accent = kuro.warning,
+                                    onClick = onPauseAllTasks,
+                                    testTag = "downloads_pause_all_btn"
+                                )
+                            }
+                        }
+                        val resumableCount = tasks.count {
+                            it.status == BackgroundTaskStatus.PAUSED || it.status == BackgroundTaskStatus.FAILED
+                        }
+                        if (resumableCount > 0) {
+                            item {
+                                DownloadsActionPill(
+                                    icon = Icons.Default.PlayArrow,
+                                    label = s.t("Reanudar ($resumableCount)", "Resume ($resumableCount)"),
+                                    accent = kuro.success,
+                                    onClick = onResumeAllTasks,
+                                    testTag = "downloads_resume_all_btn"
+                                )
+                            }
+                        }
+                    }
+                    androidx.compose.material3.HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = kuro.borderSubtle
+                    )
                 }
             }
 
             if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 item {
                     Surface(
-                        color = kuro.warning.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(16.dp),
+                        color = kuro.warning.copy(alpha = 0.09f),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.warning.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .border(0.75.dp, kuro.warning.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -336,10 +320,10 @@ fun DownloadsScreen(
                             Button(
                                 onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.warning),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 modifier = Modifier
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = 44.dp)
                                     .testTag("downloads_enable_notif_btn")
                             ) {
                                 Text(s.t("Permitir", "Allow"), maxLines = 1, softWrap = false)
@@ -350,14 +334,7 @@ fun DownloadsScreen(
             }
 
             item {
-                Surface(
-                    color = kuro.bgSurface,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-                        .padding(4.dp)
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -369,30 +346,45 @@ fun DownloadsScreen(
                         )
                         tabs.forEach { (idx, label, tag) ->
                             val selected = selectedFilter == idx
-                            Box(
-                                contentAlignment = Alignment.Center,
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 42.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) kuro.accent else Color.Transparent)
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable { selectedFilter = idx }
-                                    .padding(horizontal = 8.dp, vertical = 8.dp)
+                                    .padding(horizontal = 6.dp)
                                     .testTag(tag)
                             ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) Color.White else kuro.textSecondary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(top = 10.dp, bottom = 8.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) kuro.textPrimary else kuro.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.65f)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(if (selected) kuro.accent else Color.Transparent)
+                                        .padding(vertical = 1.25.dp)
                                 )
                             }
                         }
                     }
+                    androidx.compose.material3.HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = kuro.borderSubtle
+                    )
                 }
             }
 
@@ -443,12 +435,12 @@ fun DownloadsScreen(
 
             item {
                 Surface(
-                    color = kuro.bgCard,
-                    shape = RoundedCornerShape(14.dp),
+                    color = kuro.bgSurface,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-                        .clip(RoundedCornerShape(14.dp))
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { showCloudPanel = !showCloudPanel }
                         .testTag("downloads_cloud_disclosure_card")
                 ) {
@@ -548,19 +540,19 @@ private fun DownloadsActionPill(
 ) {
     val kuro = LocalKuroColors.current
     Surface(
-        color = kuro.bgElevated,
-        shape = RoundedCornerShape(11.dp),
+        color = kuro.bgSurface,
+        shape = RoundedCornerShape(10.dp),
         modifier = Modifier
-            .heightIn(min = 40.dp)
-            .border(1.dp, kuro.border, RoundedCornerShape(11.dp))
-            .clip(RoundedCornerShape(11.dp))
+            .heightIn(min = 42.dp)
+            .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
         ) {
             Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
             Text(

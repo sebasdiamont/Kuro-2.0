@@ -91,6 +91,7 @@ import com.example.data.model.ReadingDirection
 import com.example.data.model.Series
 import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.web.WebSeriesCrawler
+import com.example.ui.components.KuroHairlineChip
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 
@@ -184,13 +185,13 @@ fun AutoMangaPipelineModal(
     ) {
         Surface(
             color = kuro.bgSurface,
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(10.dp)
-                .border(1.dp, kuro.border, RoundedCornerShape(22.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
                 .testTag("auto_manga_pipeline_dialog")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -200,16 +201,13 @@ fun AutoMangaPipelineModal(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(kuro.accentSubtle)
-                    ) {
-                        Icon(Icons.Default.Collections, contentDescription = null, tint = kuro.accent)
-                    }
-                    Spacer(Modifier.width(10.dp))
+                    Icon(
+                        Icons.Default.Collections,
+                        contentDescription = null,
+                        tint = kuro.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Descargar manga por enlace",
@@ -238,66 +236,70 @@ fun AutoMangaPipelineModal(
                         )
                     }
                 }
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 if (onSwitchToVideoUrl != null) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(kuro.bgElevated)
-                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-                            .padding(4.dp)
+                            .padding(horizontal = 16.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { onSwitchToVideoUrl.invoke() }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .padding(top = 10.dp)
                                 .testTag("downloader_hub_tab_videos")
                         ) {
-                            Icon(Icons.Default.VideoLibrary, null, tint = kuro.textMuted, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = "Vídeos y más",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = kuro.textSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                modifier = Modifier.padding(bottom = 10.dp)
+                            ) {
+                                Icon(Icons.Default.VideoLibrary, null, tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "Vídeos y más",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = kuro.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(kuro.accentSubtle)
-                                .border(1.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
                                 .testTag("downloader_hub_tab_manga")
                         ) {
-                            Icon(Icons.Default.Collections, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = "Manga por URL",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.accent,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                modifier = Modifier.padding(top = 10.dp, bottom = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Collections, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "Manga por URL",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.accent,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.75f)
+                                    .heightIn(min = 2.dp)
+                                    .background(kuro.accent)
                             )
                         }
                     }
-                    HorizontalDivider(color = kuro.border)
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 }
 
                 when (state.phase) {
@@ -357,59 +359,24 @@ fun AutoMangaPipelineModal(
                                     .testTag("auto_manga_url_input")
                             )
 
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                listOf("MangaDex", "Webtoon", "TMO / Olympus", "Asura / Bato", "Capítulo directo").forEach { tag ->
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(kuro.bgElevated)
-                                            .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = tag,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.textSecondary,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-                            }
+                            Text(
+                                text = "MangaDex · Webtoon · TMO / Olympus · Asura / Bato · Capítulo directo",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted
+                            )
 
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 ReadingDirection.entries.forEach { dir ->
-                                    val active = state.direction == dir
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (active) kuro.accentSubtle else kuro.bgElevated)
-                                            .border(
-                                                1.dp,
-                                                if (active) kuro.accent else kuro.border,
-                                                RoundedCornerShape(12.dp)
-                                            )
-                                            .clickable { onDirectionChange(dir) }
-                                            .padding(horizontal = 8.dp, vertical = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = dir.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (active) kuro.accent else kuro.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    KuroHairlineChip(
+                                        label = dir.label,
+                                        selected = state.direction == dir,
+                                        onClick = { onDirectionChange(dir) },
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                             }
 
@@ -420,7 +387,7 @@ fun AutoMangaPipelineModal(
                                     containerColor = kuro.accent,
                                     contentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
@@ -464,7 +431,7 @@ fun AutoMangaPipelineModal(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .border(
-                                            1.dp,
+                                            0.75.dp,
                                             if (state.errorText != null) kuro.accent.copy(alpha = 0.55f) else kuro.border,
                                             RoundedCornerShape(14.dp)
                                         )
@@ -530,16 +497,16 @@ fun AutoMangaPipelineModal(
                                                 containerColor = kuro.bgCard,
                                                 contentColor = kuro.accent
                                             ),
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .heightIn(min = 48.dp)
-                                                .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                                .border(0.75.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                                                 .testTag("manual_manga_page_resolve_btn")
                                         ) {
                                             Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(8.dp))
-                                            Text("Usar esta página para descargar", fontWeight = FontWeight.Bold)
+                                            Text("Usar esta página para descargar", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -604,7 +571,7 @@ fun AutoMangaPipelineModal(
                         ) {
                             OutlinedButton(
                                 onClick = onDismiss,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
@@ -635,7 +602,9 @@ fun AutoMangaPipelineModal(
                                 LinearProgressIndicator(
                                     color = kuro.accent,
                                     trackColor = kuro.bgElevated,
-                                    modifier = Modifier.fillMaxWidth(0.8f)
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.8f)
+                                        .clip(RoundedCornerShape(4.dp))
                                 )
                             }
                         }
@@ -647,7 +616,7 @@ fun AutoMangaPipelineModal(
                         ) {
                             OutlinedButton(
                                 onClick = onCancelAnalysis,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
@@ -697,13 +666,13 @@ fun AutoMangaPipelineModal(
                                 enabled = state.manualMangaPageUrl.isNotBlank(),
                                 onClick = { onResolveWithManualPage(state.inputUrl, state.manualMangaPageUrl) },
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.bgElevated, contentColor = kuro.accent),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                             ) {
-                                Text("Usar página alternativa", fontWeight = FontWeight.Bold)
+                                Text("Usar página alternativa", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
 
                             OutlinedButton(
@@ -714,7 +683,7 @@ fun AutoMangaPipelineModal(
                                     }
                                     onSearchGoogle(state.inputUrl)
                                 },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
@@ -722,7 +691,7 @@ fun AutoMangaPipelineModal(
                             ) {
                                 Icon(Icons.Default.Language, contentDescription = null, tint = kuro.accent)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Buscar en Google para descargar")
+                                Text("Buscar en Google para descargar", maxLines = 1, softWrap = false)
                             }
 
                             OutlinedButton(
@@ -731,7 +700,7 @@ fun AutoMangaPipelineModal(
                                     onDismiss()
                                     onOpenInBrowser(target)
                                 },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
@@ -739,12 +708,12 @@ fun AutoMangaPipelineModal(
                             ) {
                                 Icon(Icons.Default.OpenInNew, contentDescription = null, tint = kuro.accent)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Abrir enlace en Navegador Web")
+                                Text("Abrir enlace en Navegador Web", maxLines = 1, softWrap = false)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(
                                     onClick = onResetToInput,
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                 ) {
                                     Text("Cambiar URL", maxLines = 1, softWrap = false)
@@ -755,7 +724,7 @@ fun AutoMangaPipelineModal(
                                         containerColor = kuro.accent,
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = null)
@@ -797,10 +766,10 @@ fun AutoMangaPipelineModal(
                             item {
                                 Surface(
                                     color = kuro.bgCard,
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                                        .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                                 ) {
                                     Column(
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -842,23 +811,11 @@ fun AutoMangaPipelineModal(
                                             modifier = Modifier.horizontalScroll(rememberScrollState())
                                         ) {
                                             ReadingDirection.entries.forEach { dir ->
-                                                val active = state.direction == dir
-                                                Box(
-                                                    contentAlignment = Alignment.Center,
-                                                    modifier = Modifier
-                                                        .heightIn(min = 48.dp)
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(if (active) kuro.accentSubtle else kuro.bgElevated)
-                                                        .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                        .clickable { onDirectionChange(dir) }
-                                                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                                                ) {
-                                                    Text(
-                                                        text = dir.label,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = if (active) kuro.accent else kuro.textSecondary
-                                                    )
-                                                }
+                                                KuroHairlineChip(
+                                                    label = dir.label,
+                                                    selected = state.direction == dir,
+                                                    onClick = { onDirectionChange(dir) }
+                                                )
                                             }
                                         }
                                         if (seriesList.isNotEmpty()) {
@@ -868,33 +825,17 @@ fun AutoMangaPipelineModal(
                                                 modifier = Modifier.horizontalScroll(rememberScrollState())
                                             ) {
                                                 Text("Serie:", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
-                                                val indivActive = state.selectedSeriesId == null
-                                                Box(
-                                                    contentAlignment = Alignment.Center,
-                                                    modifier = Modifier
-                                                        .heightIn(min = 40.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(if (indivActive) kuro.accentSubtle else kuro.bgElevated)
-                                                        .border(1.dp, if (indivActive) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
-                                                        .clickable { onSelectSeries(null) }
-                                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                                ) {
-                                                    Text("Individual", style = MaterialTheme.typography.labelSmall, color = if (indivActive) kuro.accent else kuro.textSecondary)
-                                                }
+                                                KuroHairlineChip(
+                                                    label = "Individual",
+                                                    selected = state.selectedSeriesId == null,
+                                                    onClick = { onSelectSeries(null) }
+                                                )
                                                 seriesList.forEach { ser ->
-                                                    val serActive = state.selectedSeriesId == ser.id
-                                                    Box(
-                                                        contentAlignment = Alignment.Center,
-                                                        modifier = Modifier
-                                                            .heightIn(min = 40.dp)
-                                                            .clip(RoundedCornerShape(8.dp))
-                                                            .background(if (serActive) kuro.accentSubtle else kuro.bgElevated)
-                                                            .border(1.dp, if (serActive) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
-                                                            .clickable { onSelectSeries(ser.id) }
-                                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                                    ) {
-                                                        Text(ser.title, style = MaterialTheme.typography.labelSmall, color = if (serActive) kuro.accent else kuro.textSecondary, maxLines = 1)
-                                                    }
+                                                    KuroHairlineChip(
+                                                        label = ser.title,
+                                                        selected = state.selectedSeriesId == ser.id,
+                                                        onClick = { onSelectSeries(ser.id) }
+                                                    )
                                                 }
                                             }
                                         }
@@ -905,10 +846,10 @@ fun AutoMangaPipelineModal(
                             item {
                                 Surface(
                                     color = kuro.bgCard,
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                                        .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                                 ) {
                                     Column(
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -972,7 +913,7 @@ fun AutoMangaPipelineModal(
                                                 shape = RoundedCornerShape(12.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
                                             ) {
                                                 Column(
                                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -988,16 +929,16 @@ fun AutoMangaPipelineModal(
                                                         OutlinedButton(
                                                             onClick = onSelectFromCurrentChapterOnly,
                                                             shape = RoundedCornerShape(10.dp),
-                                                            modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                                            modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                                                         ) {
-                                                            Text("Desde este cap. →", style = MaterialTheme.typography.labelSmall, color = kuro.accent)
+                                                            Text("Desde este cap. →", style = MaterialTheme.typography.labelSmall, color = kuro.accent, maxLines = 1, softWrap = false)
                                                         }
                                                         OutlinedButton(
                                                             onClick = onSelectCurrentChapterSingle,
                                                             shape = RoundedCornerShape(10.dp),
-                                                            modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                                            modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                                                         ) {
-                                                            Text("Solo este capítulo", style = MaterialTheme.typography.labelSmall, color = kuro.textPrimary)
+                                                            Text("Solo este capítulo", style = MaterialTheme.typography.labelSmall, color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                                         }
                                                     }
                                                 }
@@ -1033,7 +974,7 @@ fun AutoMangaPipelineModal(
                                             ) {
                                                 Icon(Icons.Default.CheckBox, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
-                                                Text("Rango", color = kuro.accent)
+                                                Text("Rango", color = kuro.accent, maxLines = 1, softWrap = false)
                                             }
                                         }
 
@@ -1044,7 +985,7 @@ fun AutoMangaPipelineModal(
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(kuro.accentSubtle.copy(alpha = 0.45f))
-                                                .border(1.dp, kuro.accent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                                                .border(0.75.dp, kuro.accent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
                                                 .padding(horizontal = 10.dp, vertical = 8.dp)
                                         ) {
                                             Icon(Icons.Default.SwapVert, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
@@ -1082,8 +1023,8 @@ fun AutoMangaPipelineModal(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .border(
-                                            1.dp,
-                                            if (isSelected) kuro.accent.copy(alpha = 0.55f) else kuro.border,
+                                            0.75.dp,
+                                            if (isSelected) kuro.accent.copy(alpha = 0.5f) else kuro.borderSubtle,
                                             RoundedCornerShape(12.dp)
                                         )
                                         .clip(RoundedCornerShape(12.dp))
@@ -1215,7 +1156,7 @@ fun AutoMangaPipelineModal(
                                     OutlinedButton(
                                         enabled = !state.isLoadingMorePages,
                                         onClick = { onLoadNextPage(draft.nextPageUrl) },
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                     ) {
                                         if (state.isLoadingMorePages) {
@@ -1224,17 +1165,16 @@ fun AutoMangaPipelineModal(
                                             Icon(Icons.Default.NavigateNext, null, tint = kuro.accent)
                                         }
                                         Spacer(Modifier.width(6.dp))
-                                        Text(if (state.isLoadingMorePages) "Cargando más capítulos..." else "Cargar página siguiente")
+                                        Text(if (state.isLoadingMorePages) "Cargando más capítulos..." else "Cargar página siguiente", maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
                         }
 
+                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                         Surface(
-                            color = kuro.bgCard,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(0.5.dp, kuro.border)
+                            color = kuro.bgSurface,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1253,6 +1193,7 @@ fun AutoMangaPipelineModal(
                                     )
                                     Text(
                                         text = "1 archivo completo (.CBZ)",
+                                        fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = kuro.textSecondary
                                     )
@@ -1274,7 +1215,7 @@ fun AutoMangaPipelineModal(
                                         containerColor = kuro.accent,
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 50.dp)
@@ -1285,6 +1226,7 @@ fun AutoMangaPipelineModal(
                                     Text(
                                         text = "Iniciar descarga automática (${selectedOrdered.size} cap.)",
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -1300,6 +1242,7 @@ fun AutoMangaPipelineModal(
         AlertDialog(
             onDismissRequest = { editingChapterTarget = null },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
                     text = "URL de ${target.title}",

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +64,7 @@ fun CrawlExtractionReportDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -97,7 +99,7 @@ fun CrawlExtractionReportDialog(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                        .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -116,57 +118,61 @@ fun CrawlExtractionReportDialog(
                 }
 
                 if (report.failedChapters.isNotEmpty() || report.lockedSkipped.isNotEmpty()) {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 200.dp)
+                            .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
                     ) {
-                        items(report.failedChapters, key = { "fail_${it.link.url}" }) { item ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(kuro.danger.copy(alpha = 0.10f))
-                                    .border(0.5.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                                    .padding(8.dp)
-                            ) {
-                                Text(
-                                    text = item.link.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = kuro.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = item.reason,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = kuro.danger
-                                )
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 200.dp)
+                        ) {
+                            items(report.failedChapters, key = { "fail_${it.link.url}" }) { item ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(kuro.danger.copy(alpha = 0.08f))
+                                        .padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = item.link.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = item.reason,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.danger
+                                    )
+                                }
+                                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                             }
-                        }
-                        items(report.lockedSkipped, key = { "lock_${it.link.url}" }) { item ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(kuro.bgSurface)
-                                    .border(0.5.dp, kuro.border, RoundedCornerShape(10.dp))
-                                    .padding(8.dp)
-                            ) {
-                                Text(
-                                    text = item.link.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = kuro.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = item.reason,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = kuro.warning
-                                )
+                            items(report.lockedSkipped, key = { "lock_${it.link.url}" }) { item ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = item.link.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = kuro.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = item.reason,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.warning
+                                    )
+                                }
+                                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                             }
                         }
                     }
@@ -249,6 +255,7 @@ fun WebCaptureRetryDialog(
     AlertDialog(
         onDismissRequest = { if (!isRetrying) onDismiss() },
         containerColor = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -277,10 +284,10 @@ fun WebCaptureRetryDialog(
                 if (originalResCount > 0 || smallOnlyCount > 0) {
                     Surface(
                         color = kuro.bgElevated,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                            .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -309,8 +316,8 @@ fun WebCaptureRetryDialog(
                         trackColor = kuro.bgElevated,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(99.dp))
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(4.dp))
                     )
                     Text(
                         text = "Reintentando ${progress.first}/${progress.second}...",
@@ -319,34 +326,41 @@ fun WebCaptureRetryDialog(
                         color = kuro.accent
                     )
                 }
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 180.dp)
-                ) {
-                    items(failedImages, key = { it.id }) { img ->
-                        Column(
+                if (failedImages.isNotEmpty()) {
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
+                    ) {
+                        LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(kuro.bgElevated)
-                                .border(0.5.dp, kuro.border, RoundedCornerShape(10.dp))
-                                .padding(8.dp)
+                                .heightIn(max = 180.dp)
                         ) {
-                            Text(
-                                text = img.highResUrl ?: img.viewerPageUrl ?: img.url,
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = img.lastError ?: "No se pudo descargar",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = kuro.danger
-                            )
+                            items(failedImages, key = { it.id }) { img ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = img.highResUrl ?: img.viewerPageUrl ?: img.url,
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = img.lastError ?: "No se pudo descargar",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.danger
+                                    )
+                                }
+                                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+                            }
                         }
                     }
                 }

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -168,6 +169,8 @@ fun MangaDetailsModal(
                     Icon(Icons.Default.Close, "Cerrar detalles", tint = kuro.textMuted)
                 }
             }
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Cover + Meta
             Row(modifier = Modifier.fillMaxWidth()) {
@@ -177,7 +180,8 @@ fun MangaDetailsModal(
                     modifier = Modifier
                         .width(106.dp)
                         .height(152.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                         .clickable(onClick = onChangeCover)
                 )
                 Spacer(modifier = Modifier.width(14.dp))
@@ -196,44 +200,35 @@ fun MangaDetailsModal(
                         color = kuro.textSecondary
                     )
                     if (series != null) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(kuro.accentSubtle)
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = "${series.title}${manga.volumeLabel?.let { " · $it" } ?: ""}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.accent
-                            )
-                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${series.title}${manga.volumeLabel?.let { " · $it" } ?: ""}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = kuro.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Estado: ${manga.status.label}",
+                        text = "${manga.status.label} · ${if (manga.storageType == StorageType.INTERNAL) "Copia interna" else "Referencia"}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = kuro.textMuted
+                        color = if (manga.storageType == StorageType.INTERNAL) kuro.textSecondary else kuro.success
                     )
-                    Text(
-                        text = if (manga.storageType == StorageType.INTERNAL) "Almacenamiento: Copia interna" else "Almacenamiento: Referencia al archivo",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (manga.storageType == StorageType.INTERNAL) kuro.accentSecondary else kuro.success
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     LinearProgressIndicator(
                         progress = { manga.progressPercent / 100f },
                         color = if (manga.isFinished) kuro.success else kuro.accent,
                         trackColor = kuro.bgElevated,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
+                            .height(4.dp)
                             .clip(RoundedCornerShape(99.dp))
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(5.dp))
                     Text(
-                        text = "Página ${manga.currentPage} de ${manga.pageCount} (${manga.progressPercent}%)",
+                        text = "Pág. ${manga.currentPage}/${manga.pageCount} · ${manga.progressPercent}%",
                         fontFamily = KuroMonoFont,
                         style = MaterialTheme.typography.labelSmall,
                         color = kuro.textMuted
@@ -244,15 +239,15 @@ fun MangaDetailsModal(
             if (!manga.isAvailable) {
                 Spacer(modifier = Modifier.height(14.dp))
                 Surface(
-                    color = kuro.danger.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(14.dp),
+                    color = kuro.danger.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.danger.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                        .border(0.75.dp, kuro.danger.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.ErrorOutline, null, tint = kuro.danger)
+                            Icon(Icons.Default.ErrorOutline, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
                             Text("Archivo original no accesible", style = MaterialTheme.typography.titleSmall, color = kuro.danger)
                         }
                         Spacer(modifier = Modifier.height(4.dp))
@@ -281,11 +276,11 @@ fun MangaDetailsModal(
                 val complete = offlineRecord.isComplete && offlineRecord.failedItems.isEmpty()
                 val tone = if (complete) kuro.success else kuro.warning
                 Surface(
-                    color = tone.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(14.dp),
+                    color = tone.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, tone.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                        .border(0.75.dp, tone.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
@@ -358,11 +353,11 @@ fun MangaDetailsModal(
             if (isOptimizingStorage) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Surface(
-                    color = kuro.accentSubtle.copy(alpha = 0.35f),
-                    shape = RoundedCornerShape(14.dp),
+                    color = kuro.accentSubtle.copy(alpha = 0.25f),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -386,7 +381,7 @@ fun MangaDetailsModal(
                                 trackColor = kuro.bgElevated,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
+                                    .height(4.dp)
                                     .clip(RoundedCornerShape(99.dp))
                             )
                             Text(
@@ -401,7 +396,7 @@ fun MangaDetailsModal(
                                 trackColor = kuro.bgElevated,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
+                                    .height(4.dp)
                                     .clip(RoundedCornerShape(99.dp))
                             )
                         }
@@ -415,11 +410,11 @@ fun MangaDetailsModal(
             Button(
                 onClick = onRead,
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 52.dp)
+                    .heightIn(min = 50.dp)
                     .testTag("details_read_button")
             ) {
                 Icon(Icons.Default.PlayArrow, null)
@@ -522,7 +517,7 @@ fun MangaDetailsModal(
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = onConvertToInternal,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -535,6 +530,8 @@ fun MangaDetailsModal(
 
             if (manga.description.isNotBlank()) {
                 Spacer(modifier = Modifier.height(16.dp))
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+                Spacer(modifier = Modifier.height(12.dp))
                 Text("Sinopsis / Notas", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -546,29 +543,20 @@ fun MangaDetailsModal(
 
             if (manga.tags.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(12.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    manga.tags.forEach { tag ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(kuro.bgElevated)
-                                .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text(tag, style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary, maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = manga.tags.joinToString(" · "),
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textMuted
+                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))
             OutlinedButton(
                 onClick = onDelete,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
@@ -839,10 +827,10 @@ private fun QuickActionChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (active) kuro.accentSubtle else kuro.bgElevated)
-            .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+            .heightIn(min = 46.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) kuro.accentSubtle else kuro.bgSurface)
+            .border(0.75.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {

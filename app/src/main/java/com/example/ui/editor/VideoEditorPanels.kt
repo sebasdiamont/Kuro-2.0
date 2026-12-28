@@ -130,7 +130,7 @@ fun VideoEditorToolInspector(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(kuro.bgCard)
-                .border(0.5.dp, kuro.border)
+                .border(0.75.dp, kuro.border)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
@@ -139,12 +139,13 @@ fun VideoEditorToolInspector(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .heightIn(min = 38.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(if (selected) kuro.accent else Color.Transparent)
                         .border(
-                            width = 1.dp,
-                            color = if (selected) kuro.accent else kuro.border.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(10.dp)
+                            width = 0.75.dp,
+                            color = if (selected) kuro.accent else kuro.border.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(8.dp)
                         )
                         .clickable { onSelectTab(tab) }
                         .padding(horizontal = 12.dp, vertical = 7.dp)
@@ -154,7 +155,9 @@ fun VideoEditorToolInspector(
                         text = tab.label,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimary else kuro.textSecondary
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else kuro.textSecondary,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -1098,10 +1101,10 @@ fun VideoEditorImportSheetDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             color = kuro.bgSurface,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1153,11 +1156,11 @@ fun VideoEditorKuroLibraryPickerDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             color = kuro.bgSurface,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 460.dp)
-                .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -1178,7 +1181,7 @@ fun VideoEditorKuroLibraryPickerDialog(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                                    .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         onSelectVideo(v)
@@ -1219,11 +1222,11 @@ fun VideoEditorProjectsDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             color = kuro.bgSurface,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 540.dp)
-                .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -1327,7 +1330,7 @@ private fun ImportActionRow(
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+            .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
             .clip(RoundedCornerShape(12.dp))
             .clickable { onClick() }
     ) {
@@ -1408,9 +1411,10 @@ private fun InspectorChoiceChip(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .clip(RoundedCornerShape(9.dp))
+            .heightIn(min = 38.dp)
+            .clip(RoundedCornerShape(8.dp))
             .background(if (active) kuro.accent else kuro.bgCard)
-            .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
+            .border(0.75.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
             .clickable { onClick() }
             .padding(horizontal = 11.dp, vertical = 7.dp)
     ) {
@@ -1418,7 +1422,9 @@ private fun InspectorChoiceChip(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-            color = if (active) MaterialTheme.colorScheme.onPrimary else kuro.textSecondary
+            color = if (active) MaterialTheme.colorScheme.onPrimary else kuro.textSecondary,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

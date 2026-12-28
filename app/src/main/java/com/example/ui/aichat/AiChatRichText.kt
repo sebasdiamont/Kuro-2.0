@@ -132,7 +132,7 @@ fun CharacterAvatarBadge(
             .clip(CircleShape)
             .background(kuro.accentSubtle)
             .border(
-                width = if (highlightBorder) 2.dp else 1.dp,
+                width = if (highlightBorder) 1.25.dp else 0.75.dp,
                 color = if (highlightBorder) kuro.accent else kuro.borderSubtle,
                 shape = CircleShape
             )
@@ -217,7 +217,7 @@ fun AiChatRichMessageContent(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
@@ -246,7 +246,7 @@ fun AiChatRichMessageContent(
                                     )
                                 }
                             }
-                            HorizontalDivider(color = kuro.border)
+                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -346,10 +346,10 @@ fun AiChatSegmentedTabs(
     val kuro = LocalKuroColors.current
     Surface(
         color = kuro.bgInput,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         modifier = modifier
             .fillMaxWidth()
-            .border(0.8.dp, kuro.border.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -361,21 +361,21 @@ fun AiChatSegmentedTabs(
                 val selected = selectedIndex == idx
                 Surface(
                     color = if (selected) kuro.bgElevated else Color.Transparent,
-                    shape = RoundedCornerShape(9.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .then(
                             if (selected) {
                                 Modifier.border(
-                                    0.8.dp,
-                                    kuro.accent.copy(alpha = 0.55f),
-                                    RoundedCornerShape(9.dp)
+                                    1.25.dp,
+                                    kuro.accent,
+                                    RoundedCornerShape(8.dp)
                                 )
                             } else {
                                 Modifier
                             }
                         )
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { onSelect(idx) }
                 ) {
                     Box(
@@ -388,6 +388,7 @@ fun AiChatSegmentedTabs(
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             color = if (selected) kuro.textPrimary else kuro.textSecondary,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -410,10 +411,10 @@ fun AiChatExpandableCard(
     var expanded by remember { mutableStateOf(initiallyExpanded) }
     Surface(
         color = kuro.bgCard.copy(alpha = 0.88f),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         modifier = modifier
             .fillMaxWidth()
-            .border(0.8.dp, kuro.border.copy(alpha = 0.48f), RoundedCornerShape(16.dp))
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -427,7 +428,7 @@ fun AiChatExpandableCard(
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = title,
@@ -437,18 +438,15 @@ fun AiChatExpandableCard(
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         if (!badge.isNullOrBlank()) {
-                            Surface(
-                                color = kuro.accentSubtle,
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = badge,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = kuro.accentSecondary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
+                            Text(
+                                text = "· $badge",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = KuroMonoFont,
+                                fontWeight = FontWeight.SemiBold,
+                                color = kuro.accentSecondary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                     if (!subtitle.isNullOrBlank()) {
@@ -475,7 +473,7 @@ fun AiChatExpandableCard(
                         .fillMaxWidth()
                         .padding(start = 15.dp, end = 15.dp, bottom = 15.dp)
                 ) {
-                    HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     content()
                 }
             }
@@ -493,10 +491,10 @@ fun AiChatSectionCard(
     val kuro = LocalKuroColors.current
     Surface(
         color = kuro.bgCard.copy(alpha = 0.88f),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         modifier = modifier
             .fillMaxWidth()
-            .border(0.8.dp, kuro.border.copy(alpha = 0.48f), RoundedCornerShape(16.dp))
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(11.dp),
@@ -644,9 +642,9 @@ fun AiChatAppearanceEditorContent(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(kuro.bgBase)
-                .border(0.8.dp, kuro.border.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
         ) {
             if (hasBg) {
                 val bgMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && appearance.backgroundBlurDp > 0.5f) {
@@ -721,14 +719,14 @@ fun AiChatAppearanceEditorContent(
                             val selected = appearance.themeId == preset.id
                             Surface(
                                 color = if (selected) kuro.accentSubtle else kuro.bgElevated,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier
                                     .border(
-                                        0.9.dp,
-                                        if (selected) kuro.accent else kuro.border.copy(alpha = 0.45f),
-                                        RoundedCornerShape(10.dp)
+                                        if (selected) 1.25.dp else 0.75.dp,
+                                        if (selected) kuro.accent else kuro.borderSubtle,
+                                        RoundedCornerShape(8.dp)
                                     )
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable(enabled = enabled) { onChange(appearance.applyingPreset(preset)) }
                             ) {
                                 Row(
@@ -745,7 +743,9 @@ fun AiChatAppearanceEditorContent(
                                     Text(
                                         text = preset.labelEs,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) kuro.textPrimary else kuro.textSecondary
+                                        color = if (selected) kuro.textPrimary else kuro.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -784,11 +784,11 @@ fun AiChatAppearanceEditorContent(
                                         .size(24.dp)
                                         .clip(CircleShape)
                                         .background(parseHexColor(hex, kuro.accent))
-                                        .border(1.dp, kuro.borderSubtle, CircleShape)
+                                        .border(0.75.dp, kuro.borderSubtle, CircleShape)
                                 )
                             }
                         }
-                        if (i < entries.lastIndex) HorizontalDivider(color = kuro.border.copy(alpha = 0.4f))
+                        if (i < entries.lastIndex) HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     }
                 }
             }
@@ -799,16 +799,18 @@ fun AiChatAppearanceEditorContent(
                         OutlinedButton(
                             onClick = onPickBackground,
                             enabled = enabled,
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (appearance.backgroundImagePath.isNullOrBlank()) "Elegir imagen" else "Cambiar imagen")
+                            Text(if (appearance.backgroundImagePath.isNullOrBlank()) "Elegir imagen" else "Cambiar imagen", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         if (!appearance.backgroundImagePath.isNullOrBlank()) {
                             OutlinedButton(
                                 onClick = onClearBackground,
                                 enabled = enabled,
+                                shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = kuro.danger)
                             ) {
                                 Icon(Icons.Default.Delete, contentDescription = "Quitar fondo", modifier = Modifier.size(16.dp))
@@ -849,7 +851,7 @@ fun AiChatAppearanceEditorContent(
                         onValueChange = { onChange(appearance.copy(fontSizeSp = it.roundToInt().toFloat())) },
                         enabled = enabled
                     )
-                    HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     AiChatToggleRow(
                         title = "Resaltado de colores del texto",
                         subtitle = "Diferencia diálogos, cursivas, negritas y código.",
@@ -857,7 +859,7 @@ fun AiChatAppearanceEditorContent(
                         onCheckedChange = { onChange(appearance.copy(highlightColorsEnabled = it)) },
                         enabled = enabled
                     )
-                    HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     AiChatToggleRow(
                         title = "Desplazamiento automático",
                         subtitle = "Sigue los mensajes nuevos mientras se generan.",
@@ -865,7 +867,7 @@ fun AiChatAppearanceEditorContent(
                         onCheckedChange = { onChange(appearance.copy(autoScroll = it)) },
                         enabled = enabled
                     )
-                    HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     AiChatToggleRow(
                         title = "Transmisión progresiva (streaming)",
                         subtitle = "Muestra la respuesta palabra por palabra.",
@@ -939,7 +941,8 @@ fun AiChatColorPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = kuro.bgElevated,
+        containerColor = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
         title = { Text(title, color = kuro.textPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -949,7 +952,7 @@ fun AiChatColorPickerDialog(
                         .height(42.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(previewColor)
-                        .border(1.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                 )
                 OutlinedTextField(
                     value = hexInput,
@@ -1002,7 +1005,7 @@ fun AiChatColorPickerDialog(
                                 .size(28.dp)
                                 .clip(CircleShape)
                                 .background(c)
-                                .border(if (isSel) 2.dp else 1.dp, if (isSel) kuro.accent else kuro.borderSubtle, CircleShape)
+                                .border(if (isSel) 1.25.dp else 0.75.dp, if (isSel) kuro.accent else kuro.borderSubtle, CircleShape)
                                 .clickable {
                                     hexInput = sw
                                     red = ((c.toArgb() shr 16) and 0xFF).toFloat()
@@ -1021,11 +1024,12 @@ fun AiChatColorPickerDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(AiChatUrlValidator.normalizeHexColor(hexInput, initialHex)) },
+                shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-            ) { Text("Aplicar") }
+            ) { Text("Aplicar", maxLines = 1, softWrap = false) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar", color = kuro.textSecondary) }
+            TextButton(onClick = onDismiss) { Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false) }
         }
     )
 }

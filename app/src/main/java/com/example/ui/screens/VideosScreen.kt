@@ -73,8 +73,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -116,6 +115,7 @@ import com.example.data.model.VideoFolder
 import com.example.data.model.VideoItem
 import com.example.data.model.VideoStorageMode
 import com.example.ui.components.KuroEmptyStateCard
+import com.example.ui.components.KuroHairlineChip
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.KuroStrings
 import com.example.ui.theme.LocalKuroColors
@@ -319,9 +319,9 @@ fun VideosScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(kuro.bgInput)
-                        .border(1.dp, if (searchQuery.isNotBlank()) kuro.accent else kuro.border, RoundedCornerShape(14.dp))
+                        .border(0.75.dp, if (searchQuery.isNotBlank()) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
                         .padding(horizontal = 14.dp)
                 ) {
                     Icon(
@@ -400,10 +400,10 @@ fun VideosScreen(
             AnimatedVisibility(visible = selectionMode) {
                 Surface(
                     color = kuro.bgCard,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        .border(0.75.dp, kuro.accent.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -455,12 +455,7 @@ fun VideosScreen(
                 }
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .background(kuro.border.copy(alpha = 0.6f))
-        )
+        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
         // Folder Chips
         LazyRow(
@@ -468,40 +463,55 @@ fun VideosScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
-                FilterChip(
+                KuroHairlineChip(
+                    label = "${s.allLabel} (${videos.size})",
                     selected = selectedFolderId == null,
-                    onClick = { selectedFolderId = null },
-                    label = { Text("${s.allLabel} (${videos.size})", maxLines = 1, softWrap = false) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = kuro.accentSubtle,
-                        selectedLabelColor = kuro.accent
-                    )
+                    onClick = { selectedFolderId = null }
                 )
             }
             items(folders, key = { it.id }) { folder ->
                 val count = videos.count { it.folderId == folder.id }
                 val isSelected = selectedFolderId == folder.id
-                FilterChip(
-                    selected = isSelected,
-                    onClick = { selectedFolderId = if (isSelected) null else folder.id },
-                    label = { Text("${folder.name} ($count)", maxLines = 1, softWrap = false) },
-                    leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    trailingIcon = if (isSelected) {
-                        {
-                            Icon(
-                                Icons.Default.Close,
-                                contentDescription = s.t("Eliminar carpeta", "Delete folder"),
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable { deleteFolderTarget = folder }
-                            )
-                        }
-                    } else null,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = kuro.accentSubtle,
-                        selectedLabelColor = kuro.accent
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSelected) kuro.accent.copy(alpha = 0.14f) else kuro.bgSurface)
+                        .border(
+                            width = if (isSelected) 1.dp else 0.75.dp,
+                            color = if (isSelected) kuro.accent.copy(alpha = 0.85f) else kuro.border.copy(alpha = 0.75f),
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .clickable { selectedFolderId = if (isSelected) null else folder.id }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Folder,
+                        contentDescription = null,
+                        tint = if (isSelected) kuro.accent else kuro.textMuted,
+                        modifier = Modifier.size(15.dp)
                     )
-                )
+                    Text(
+                        text = "${folder.name} ($count)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isSelected) kuro.accent else kuro.textSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = s.t("Eliminar carpeta", "Delete folder"),
+                            tint = kuro.accent,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable { deleteFolderTarget = folder }
+                        )
+                    }
+                }
             }
         }
 
@@ -546,15 +556,15 @@ fun VideosScreen(
 
                         Surface(
                             color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.28f) else kuro.bgCard,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
-                                    width = if (isSelected) 1.75.dp else 1.dp,
+                                    width = if (isSelected) 1.5.dp else 0.75.dp,
                                     color = if (isSelected) kuro.accent else kuro.border,
-                                    shape = RoundedCornerShape(16.dp)
+                                    shape = RoundedCornerShape(14.dp)
                                 )
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .combinedClickable(
                                     onClick = {
                                         if (selectionMode) {
@@ -808,6 +818,7 @@ fun VideosScreen(
         AlertDialog(
             onDismissRequest = { showImportModeDialog = false },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text(s.t("Importar vídeos", "Import videos"), color = kuro.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -821,7 +832,7 @@ fun VideosScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, if (pendingImportMode == VideoStorageMode.INTERNAL) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                            .border(0.75.dp, if (pendingImportMode == VideoStorageMode.INTERNAL) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { pendingImportMode = VideoStorageMode.INTERNAL }
                     ) {
@@ -842,7 +853,7 @@ fun VideosScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, if (pendingImportMode == VideoStorageMode.REFERENCE) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                            .border(0.75.dp, if (pendingImportMode == VideoStorageMode.REFERENCE) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { pendingImportMode = VideoStorageMode.REFERENCE }
                     ) {
@@ -881,6 +892,7 @@ fun VideosScreen(
         AlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text(s.t("Nueva carpeta de vídeos", "New video folder"), color = kuro.textPrimary) },
             text = {
                 OutlinedTextField(
@@ -910,6 +922,7 @@ fun VideosScreen(
         AlertDialog(
             onDismissRequest = { deleteFolderTarget = null },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text(s.t("¿Eliminar carpeta \"${folder.name}\"?", "Delete folder \"${folder.name}\"?"), color = kuro.textPrimary) },
             text = {
                 Text(
@@ -940,6 +953,7 @@ fun VideosScreen(
         AlertDialog(
             onDismissRequest = { renameTarget = null },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text(s.t("Renombrar vídeo", "Rename video"), color = kuro.textPrimary) },
             text = {
                 OutlinedTextField(
@@ -971,6 +985,7 @@ fun VideosScreen(
         AlertDialog(
             onDismissRequest = { showMoveDialog = false },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text(s.t("Mover ${selectedIds.size} vídeo(s) a...", "Move ${selectedIds.size} video(s) to..."), color = kuro.textPrimary) },
             text = {
                 Column(
@@ -992,6 +1007,7 @@ fun VideosScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
+                            .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 onMoveVideos(selectedIds, null)
@@ -1009,6 +1025,7 @@ fun VideosScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
+                                .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     onMoveVideos(selectedIds, f.id)
@@ -1040,7 +1057,7 @@ fun VideosScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                                    .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
                             ) {
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1063,7 +1080,7 @@ fun VideosScreen(
                                     ) {
                                         Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text(s.t("Configurar Privado", "Set up Private"))
+                                        Text(s.t("Configurar Privado", "Set up Private"), maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -1075,7 +1092,7 @@ fun VideosScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                             ) {
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1120,7 +1137,7 @@ fun VideosScreen(
                                     ) {
                                         Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text(s.t("Desbloquear baúl", "Unlock vault"))
+                                        Text(s.t("Desbloquear baúl", "Unlock vault"), maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -1133,7 +1150,7 @@ fun VideosScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable {
                                         onMoveVideosToVault(selectedIds, null)
@@ -1157,7 +1174,7 @@ fun VideosScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
-                                        .border(1.dp, kuro.accent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                                        .border(0.75.dp, kuro.accent.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
                                         .clip(RoundedCornerShape(10.dp))
                                         .clickable {
                                             onMoveVideosToVault(selectedIds, vf.id)
@@ -1187,6 +1204,7 @@ fun VideosScreen(
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text(s.t("Eliminar ${selectedIds.size} vídeo(s)", "Delete ${selectedIds.size} video(s)"), color = kuro.textPrimary) },
             text = {
                 Text(
@@ -1223,15 +1241,15 @@ private fun VideoStudioActionChip(
     val kuro = LocalKuroColors.current
     Surface(
         color = if (highlighted) accent.copy(alpha = 0.14f) else kuro.bgCard,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         modifier = Modifier
-            .heightIn(min = 42.dp)
+            .heightIn(min = 44.dp)
             .border(
-                1.dp,
-                if (highlighted) accent.copy(alpha = 0.55f) else kuro.border,
-                RoundedCornerShape(12.dp)
+                0.75.dp,
+                if (highlighted) accent.copy(alpha = 0.6f) else kuro.border,
+                RoundedCornerShape(10.dp)
             )
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
@@ -1278,8 +1296,8 @@ fun LibrarySectionSwitcherStrip(
             .background(kuro.bgBase)
     ) {
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -1288,24 +1306,22 @@ fun LibrarySectionSwitcherStrip(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { onSelectSection(key) }
-                        .padding(horizontal = 2.dp)
+                        .padding(horizontal = 10.dp)
                         .testTag("shelf_tab_$key")
                 ) {
+                    Spacer(modifier = Modifier.height(10.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) kuro.accent.copy(alpha = 0.12f) else Color.Transparent)
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
                             tint = if (selected) kuro.accent else kuro.textMuted,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
                             text = label,
@@ -1316,10 +1332,10 @@ fun LibrarySectionSwitcherStrip(
                             softWrap = false
                         )
                     }
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Box(
                         modifier = Modifier
-                            .width(if (selected) 28.dp else 0.dp)
+                            .width(if (selected) 24.dp else 0.dp)
                             .height(2.5.dp)
                             .clip(CircleShape)
                             .background(if (selected) kuro.accent else Color.Transparent)
@@ -1330,8 +1346,8 @@ fun LibrarySectionSwitcherStrip(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(1.dp)
-                .background(kuro.border.copy(alpha = 0.65f))
+                .height(0.75.dp)
+                .background(kuro.borderSubtle)
         )
     }
 }

@@ -110,20 +110,13 @@ fun AiRamBudgetSelector(
                 style = MaterialTheme.typography.labelSmall,
                 color = kuro.textMuted
             )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(kuro.accentSubtle)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = if (s.isEnglish) resolvedProfile.tierLabelEn else resolvedProfile.tierLabelEs,
-                    fontFamily = KuroMonoFont,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = kuro.accent
-                )
-            }
+            Text(
+                text = if (s.isEnglish) resolvedProfile.tierLabelEn else resolvedProfile.tierLabelEs,
+                fontFamily = KuroMonoFont,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = kuro.accent
+            )
         }
 
         FlowRow(
@@ -317,19 +310,13 @@ fun AiModelDownloadList(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(kuro.success.copy(alpha = 0.16f))
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = if (s.isEnglish) "Ready" else "Listo",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = kuro.success
-                                    )
-                                }
+                                Text(
+                                    text = if (s.isEnglish) "Ready" else "Listo",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.success
+                                )
                                 IconButton(
                                     onClick = { onDeleteModel(spec) },
                                     modifier = Modifier

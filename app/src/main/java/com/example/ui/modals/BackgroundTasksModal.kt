@@ -40,7 +40,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -51,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.example.ui.components.KuroHairlineChip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -107,13 +108,13 @@ fun BackgroundTaskMiniBanner(
     val speedLabel = KuroDownloadWorker.formatSpeedBytesPerSec(active.currentSpeedBytesPerSec)
 
     Surface(
-        color = kuro.bgCard,
-        shape = RoundedCornerShape(14.dp),
+        color = kuro.bgSurface,
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-            .clip(RoundedCornerShape(14.dp))
+            .border(0.75.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onOpenTasks)
             .testTag("background_task_mini_banner")
     ) {
@@ -226,11 +227,11 @@ fun TaskTelemetryCard(
     }
 
     Surface(
-        color = kuro.bgElevated,
-        shape = RoundedCornerShape(16.dp),
+        color = kuro.bgSurface,
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+            .border(0.75.dp, borderColor, RoundedCornerShape(14.dp))
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -285,27 +286,6 @@ fun TaskTelemetryCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                if (!task.translateTargetLang.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(kuro.infoAccent.copy(alpha = 0.14f))
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Default.Translate, null, tint = kuro.infoAccent, modifier = Modifier.size(12.dp))
-                            Text(
-                                text = "${task.sourceLang.uppercase()}→${task.translateTargetLang.uppercase()}",
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.infoAccent
-                            )
-                        }
-                    }
                 }
                 if (!isRunning) {
                     IconButton(onClick = { showRemoveTaskConfirm = true }, modifier = Modifier.size(48.dp)) {
@@ -463,11 +443,11 @@ fun TaskTelemetryCard(
                     (priority + rest).take(4)
                 }
                 Surface(
-                    color = kuro.bgBase,
+                    color = kuro.bgCard,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                        .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -494,7 +474,10 @@ fun TaskTelemetryCard(
                                 Text("Ver todos (${task.chapterStates.size})", color = kuro.accent)
                             }
                         }
-                        previewChapters.forEach { ch ->
+                        previewChapters.forEachIndexed { previewIdx, ch ->
+                            if (previewIdx > 0) {
+                                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+                            }
                             val chColor = when (ch.status) {
                                 ChapterDownloadStatus.COMPLETED -> kuro.success
                                 ChapterDownloadStatus.FAILED -> kuro.danger
@@ -586,11 +569,11 @@ fun TaskTelemetryCard(
             // Document Translation stage + output path summary
             if (task.taskKind == BackgroundTaskKind.DOCUMENT_TRANSLATION) {
                 Surface(
-                    color = kuro.bgBase,
+                    color = kuro.bgCard,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                        .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -623,66 +606,46 @@ fun TaskTelemetryCard(
             ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     NovelAcquisitionSource.entries.forEach { src ->
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = src.shortLabel,
                             selected = task.preferredSource.equals(src.id, ignoreCase = true),
-                            onClick = { onSwitchSource(task.id, src.id) },
-                            label = {
-                                Text(
-                                    src.shortLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
+                            onClick = { onSwitchSource(task.id, src.id) }
                         )
                     }
                 }
             }
 
             if (task.stageDurationsMs.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                val summaryStages = task.stageDurationsMs.entries.joinToString(" · ") { (stageKey, durMs) ->
+                    val friendly = when (stageKey) {
+                        "ANALYZING_SOURCE" -> "Análisis"
+                        "DOWNLOADING_CONTENT" -> "Descarga"
+                        "VERIFYING_DOWNLOAD" -> "Verif."
+                        "EXTRACTING_CLEANING" -> "Extracc."
+                        "BACKING_UP_ORIGINAL" -> "Respaldo"
+                        "TRANSLATING" -> "Traducc."
+                        "BUILDING_EPUB_CBZ" -> "Empaq."
+                        "VALIDATING_FINAL" -> "Validac."
+                        "SAVING_OFFLINE" -> "Guardado"
+                        "TOTAL" -> "Total"
+                        else -> stageKey
+                    }
+                    "$friendly ${formatMsCompact(durMs)}"
+                }
+                Text(
+                    text = summaryStages,
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                ) {
-                    task.stageDurationsMs.entries.forEach { (stageKey, durMs) ->
-                        val friendly = when (stageKey) {
-                            "ANALYZING_SOURCE" -> "Análisis"
-                            "DOWNLOADING_CONTENT" -> "Descarga"
-                            "VERIFYING_DOWNLOAD" -> "Verif."
-                            "EXTRACTING_CLEANING" -> "Extracc."
-                            "BACKING_UP_ORIGINAL" -> "Respaldo"
-                            "TRANSLATING" -> "Traducc."
-                            "BUILDING_EPUB_CBZ" -> "Empaq."
-                            "VALIDATING_FINAL" -> "Validac."
-                            "SAVING_OFFLINE" -> "Guardado"
-                            "TOTAL" -> "Total"
-                            else -> stageKey
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (stageKey == "TOTAL") kuro.accentSubtle else kuro.bgBase)
-                                .border(
-                                    0.5.dp,
-                                    if (stageKey == "TOTAL") kuro.accent.copy(alpha = 0.45f) else kuro.border,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .padding(horizontal = 7.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = "$friendly ${formatMsCompact(durMs)}",
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (stageKey == "TOTAL") kuro.accent else kuro.textSecondary
-                            )
-                        }
-                    }
-                }
+                )
             }
 
             FlowRow(
@@ -900,7 +863,7 @@ fun BackgroundTasksModal(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle, modifier = Modifier.padding(vertical = 10.dp))
 
             val activeCount = tasks.count { it.status == BackgroundTaskStatus.RUNNING || it.status == BackgroundTaskStatus.QUEUED }
             val resumableCount = tasks.count { it.status == BackgroundTaskStatus.PAUSED || it.status == BackgroundTaskStatus.FAILED }
@@ -945,11 +908,11 @@ fun BackgroundTasksModal(
 
             if (tasks.isEmpty()) {
                 Surface(
-                    color = kuro.bgElevated,
-                    shape = RoundedCornerShape(16.dp),
+                    color = kuro.bgSurface,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                        .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,

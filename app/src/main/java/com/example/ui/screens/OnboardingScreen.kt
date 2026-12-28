@@ -239,12 +239,6 @@ fun OnboardingScreen(
         modifier = modifier
             .fillMaxSize()
             .background(kuro.bgBase)
-            .background(
-                Brush.radialGradient(
-                    listOf(kuro.accent.copy(alpha = 0.14f), Color.Transparent),
-                    radius = 850f
-                )
-            )
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -311,20 +305,12 @@ fun OnboardingScreen(
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(kuro.bgCard)
-                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = "${pagerState.currentPage + 1} / ${slides.size}",
-                        fontFamily = KuroMonoFont,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.textSecondary
-                    )
-                }
+                Text(
+                    text = "${pagerState.currentPage + 1} / ${slides.size}",
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textMuted
+                )
             }
 
             // Central Pager with safe scrolling & clean spatial hierarchy
@@ -357,35 +343,28 @@ fun OnboardingScreen(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(96.dp)
-                                    .clip(RoundedCornerShape(26.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(
-                                                kuro.accent.copy(alpha = 0.22f),
-                                                kuro.bgCard
-                                            )
-                                        )
-                                    )
+                                    .size(84.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(kuro.bgSurface)
                                     .border(
-                                        1.2.dp,
-                                        kuro.accent.copy(alpha = 0.48f),
-                                        RoundedCornerShape(26.dp)
+                                        0.75.dp,
+                                        kuro.accent.copy(alpha = 0.4f),
+                                        RoundedCornerShape(18.dp)
                                     )
                             ) {
                                 if (slide.glyphText != null) {
                                     Text(
                                         text = slide.glyphText,
-                                        fontSize = 46.sp,
+                                        fontSize = 42.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = kuro.textPrimary
+                                        color = kuro.accent
                                     )
                                 } else if (slide.icon != null) {
                                     Icon(
                                         imageVector = slide.icon,
                                         contentDescription = slide.title,
                                         tint = kuro.accent,
-                                        modifier = Modifier.size(44.dp)
+                                        modifier = Modifier.size(38.dp)
                                     )
                                 }
                             }
@@ -598,30 +577,14 @@ fun OnboardingScreen(
 
                                     Spacer(modifier = Modifier.height(4.dp))
 
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    Text(
+                                        text = slide.highlights.joinToString("  ·  "),
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.accent,
+                                        textAlign = TextAlign.Center,
                                         modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        slide.highlights.forEach { tag ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(kuro.bgElevated)
-                                                    .padding(horizontal = 11.dp, vertical = 6.dp)
-                                            ) {
-                                                Text(
-                                                    text = tag,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = kuro.textPrimary,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
+                                    )
 
                                     if (index == AI_SLIDE_INDEX) {
                                         Spacer(modifier = Modifier.height(4.dp))

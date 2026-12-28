@@ -53,6 +53,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -99,6 +100,7 @@ import com.example.data.model.ReadingDirection
 import com.example.data.model.Series
 import com.example.data.model.StagedWebChapter
 import com.example.data.model.WebCaptureDraft
+import com.example.ui.components.KuroHairlineChip
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -183,57 +185,59 @@ fun WebCaptureReviewModal(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // Header
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(kuro.bgSurface)
-                        .border(0.5.dp, kuro.border)
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        IconButton(
-                            onClick = {
-                                if (isCreating) {
-                                    onCancelCreate()
-                                }
-                                onDismiss()
-                            },
-                            modifier = Modifier
-                                .defaultMinSize(48.dp, 48.dp)
-                                .testTag("capture_close_button")
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = if (isCreating) "Cancelar descarga" else "Cerrar", tint = kuro.textPrimary)
-                        }
-                        if (isCreating) {
-                            OutlinedButton(
-                                onClick = { onDismiss() },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                Column(modifier = Modifier.fillMaxWidth().background(kuro.bgSurface)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            IconButton(
+                                onClick = {
+                                    if (isCreating) {
+                                        onCancelCreate()
+                                    }
+                                    onDismiss()
+                                },
                                 modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .heightIn(min = 34.dp)
-                                    .testTag("capture_top_background_btn")
+                                    .defaultMinSize(48.dp, 48.dp)
+                                    .testTag("capture_close_button")
                             ) {
-                                Text("Segundo plano", color = kuro.accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Icon(Icons.Default.Close, contentDescription = if (isCreating) "Cancelar descarga" else "Cerrar", tint = kuro.textPrimary)
+                            }
+                            if (isCreating) {
+                                OutlinedButton(
+                                    onClick = { onDismiss() },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .heightIn(min = 38.dp)
+                                        .testTag("capture_top_background_btn")
+                                ) {
+                                    Text("Segundo plano", color = kuro.accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            Column {
+                                Text(
+                                    text = "${s.captureReviewTitle} · ${if (s.isEnglish) "Ch. $nextChapterNumber" else "Cap. $nextChapterNumber"}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary
+                                )
+                                Text(
+                                    text = "$selectedCount / ${images.size} ${if (s.isEnglish) "selected" else "seleccionadas"}" +
+                                        if (stagedChapters.isNotEmpty()) " · ${stagedChapters.size} cap. guardados" else "",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.accent
+                                )
                             }
                         }
-                        Column {
-                            Text(
-                                text = "${s.captureReviewTitle} · ${if (s.isEnglish) "Ch. $nextChapterNumber" else "Cap. $nextChapterNumber"}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.textPrimary
-                            )
-                            Text(
-                                text = "$selectedCount / ${images.size} ${if (s.isEnglish) "selected" else "seleccionadas"}" +
-                                    if (stagedChapters.isNotEmpty()) " · ${stagedChapters.size} cap. guardados" else "",
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.accent
-                            )
-                        }
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 }
 
                 LazyColumn(
@@ -244,11 +248,11 @@ fun WebCaptureReviewModal(
                     if (stagedChapters.isNotEmpty()) {
                         item {
                             Surface(
-                                color = kuro.accentSubtle.copy(alpha = 0.45f),
+                                color = kuro.accentSubtle.copy(alpha = 0.35f),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
                             ) {
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -273,9 +277,10 @@ fun WebCaptureReviewModal(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .heightIn(min = 36.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
                                                     .background(kuro.bgCard)
-                                                    .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                                    .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
                                                     .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
                                             ) {
                                                 Text(
@@ -287,7 +292,7 @@ fun WebCaptureReviewModal(
                                                 IconButton(
                                                     enabled = !isCreating,
                                                     onClick = { onRemoveStagedChapter(ch.id) },
-                                                    modifier = Modifier.size(22.dp)
+                                                    modifier = Modifier.size(24.dp)
                                                 ) {
                                                     Icon(Icons.Default.Close, contentDescription = "Quitar", tint = kuro.textMuted, modifier = Modifier.size(13.dp))
                                                 }
@@ -303,10 +308,10 @@ fun WebCaptureReviewModal(
                     item {
                         Surface(
                             color = kuro.bgCard,
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                                .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -350,21 +355,12 @@ fun WebCaptureReviewModal(
                                     modifier = Modifier.horizontalScroll(rememberScrollState())
                                 ) {
                                     ReadingDirection.entries.forEach { dir ->
-                                        val sel = direction == dir
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                .clickable(enabled = !isCreating) { direction = dir }
-                                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                        ) {
-                                            Text(
-                                                text = dir.localizedLabel(s),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (sel) kuro.accent else kuro.textSecondary
-                                            )
-                                        }
+                                        KuroHairlineChip(
+                                            label = dir.localizedLabel(s),
+                                            selected = direction == dir,
+                                            enabled = !isCreating,
+                                            onClick = { direction = dir }
+                                        )
                                     }
                                 }
 
@@ -379,38 +375,19 @@ fun WebCaptureReviewModal(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = kuro.textMuted
                                         )
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (selectedSeriesId == null) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (selectedSeriesId == null) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                .clickable(enabled = !isCreating) { selectedSeriesId = null }
-                                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        ) {
-                                            Text(
-                                                text = if (s.isEnglish) "Standalone" else "Individual",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (selectedSeriesId == null) kuro.accent else kuro.textSecondary
-                                            )
-                                        }
+                                        KuroHairlineChip(
+                                            label = if (s.isEnglish) "Standalone" else "Individual",
+                                            selected = selectedSeriesId == null,
+                                            enabled = !isCreating,
+                                            onClick = { selectedSeriesId = null }
+                                        )
                                         seriesList.forEach { ser ->
-                                            val sel = selectedSeriesId == ser.id
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable(enabled = !isCreating) { selectedSeriesId = ser.id }
-                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                                            ) {
-                                                Text(
-                                                    text = ser.title,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (sel) kuro.accent else kuro.textSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
+                                            KuroHairlineChip(
+                                                label = ser.title,
+                                                selected = selectedSeriesId == ser.id,
+                                                enabled = !isCreating,
+                                                onClick = { selectedSeriesId = ser.id }
+                                            )
                                         }
                                     }
                                 }
@@ -467,16 +444,16 @@ fun WebCaptureReviewModal(
                     itemsIndexed(images, key = { _, item -> item.id }) { idx, img ->
                         Surface(
                             color = if (img.selected) kuro.bgCard else kuro.bgSurface.copy(alpha = 0.6f),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItem()
                                 .border(
-                                    1.dp,
-                                    if (img.selected) kuro.accent.copy(alpha = 0.45f) else kuro.border,
-                                    RoundedCornerShape(16.dp)
+                                    0.75.dp,
+                                    if (img.selected) kuro.accent.copy(alpha = 0.45f) else kuro.border.copy(alpha = 0.75f),
+                                    RoundedCornerShape(12.dp)
                                 )
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable(enabled = !isCreating) {
                                     images = images.mapIndexed { i, it ->
                                         if (i == idx) it.copy(selected = !it.selected) else it
@@ -539,47 +516,26 @@ fun WebCaptureReviewModal(
                                     } else {
                                         "Imagen Web"
                                     }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = dimLabel,
-                                            fontFamily = KuroMonoFont,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (img.selected) kuro.accent else kuro.textMuted
-                                        )
-                                        if (img.isLowQuality) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(kuro.warning.copy(alpha = 0.18f))
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (img.selected) "Baja calidad" else "Baja calidad · Omitida",
-                                                    fontFamily = KuroMonoFont,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = kuro.warning
-                                                )
-                                            }
-                                        } else if (!img.highResUrl.isNullOrBlank() || !img.viewerPageUrl.isNullOrBlank()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(kuro.accentSubtle)
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (!img.highResUrl.isNullOrBlank()) "HD" else "Original",
-                                                    fontFamily = KuroMonoFont,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = kuro.accent
-                                                )
-                                            }
-                                        }
+                                    val statusSuffix = when {
+                                        img.isLowQuality && img.selected -> " · Baja calidad"
+                                        img.isLowQuality -> " · Baja calidad · Omitida"
+                                        !img.highResUrl.isNullOrBlank() -> " · HD"
+                                        !img.viewerPageUrl.isNullOrBlank() -> " · Original"
+                                        else -> ""
                                     }
+                                    Text(
+                                        text = "$dimLabel$statusSuffix",
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = when {
+                                            img.isLowQuality -> kuro.warning
+                                            img.selected -> kuro.accent
+                                            else -> kuro.textMuted
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     if (img.isLowQuality && img.qualityReason.isNotBlank()) {
                                         Text(
                                             text = img.qualityReason,
@@ -687,11 +643,11 @@ fun WebCaptureReviewModal(
                 // Bottom Action Bar
                 Surface(
                     color = kuro.bgSurface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(0.5.dp, kuro.border)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+                        Column(modifier = Modifier.padding(16.dp)) {
                         if (isCreating && progress != null) {
                             val fraction = if (progress.second > 0) progress.first.toFloat() / progress.second else 0f
                             LinearProgressIndicator(
@@ -700,8 +656,8 @@ fun WebCaptureReviewModal(
                                 trackColor = kuro.bgElevated,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(99.dp))
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(4.dp))
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
@@ -724,7 +680,7 @@ fun WebCaptureReviewModal(
                             ) {
                                 OutlinedButton(
                                     onClick = onDismiss,
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
@@ -737,7 +693,7 @@ fun WebCaptureReviewModal(
                                         onCancelCreate()
                                         onDismiss()
                                     },
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
@@ -767,7 +723,7 @@ fun WebCaptureReviewModal(
                                         images
                                     )
                                 },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
@@ -800,7 +756,7 @@ fun WebCaptureReviewModal(
                                     onClick = {
                                         onCreate(title, author, direction, selectedSeriesId, chapterTitle, images, false)
                                     },
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
@@ -820,7 +776,7 @@ fun WebCaptureReviewModal(
                                         containerColor = kuro.accent,
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
@@ -831,6 +787,7 @@ fun WebCaptureReviewModal(
                                     Text(s.captureCreateAndReadBtn, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -843,10 +800,10 @@ fun WebCaptureReviewModal(
         Dialog(onDismissRequest = { zoomedImage = null }) {
             Surface(
                 color = kuro.bgCard,
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                    .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(16.dp))
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(
@@ -899,12 +856,12 @@ private fun QuickToolChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(8.dp))
             .background(kuro.bgCard)
-            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+            .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(8.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .let { if (testTag != null) it.testTag(testTag) else it }
     ) {
         Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
@@ -1222,74 +1179,79 @@ fun WebCaptureFinalizeDialog(
                 .testTag("web_finalize_review_dialog")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(kuro.bgSurface)
-                        .border(0.5.dp, kuro.border)
-                        .padding(horizontal = 8.dp, vertical = 10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        IconButton(
-                            onClick = {
-                                if (isCreating) {
-                                    onCancelCreate()
-                                }
-                                onDismiss()
-                            },
-                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = if (isCreating) "Cancelar descarga" else "Cerrar", tint = kuro.textPrimary)
-                        }
-                        if (isCreating) {
-                            OutlinedButton(
-                                onClick = { onDismiss() },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .heightIn(min = 34.dp)
-                                    .testTag("finalize_top_background_btn")
+                Column(modifier = Modifier.fillMaxWidth().background(kuro.bgSurface)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            IconButton(
+                                onClick = {
+                                    if (isCreating) {
+                                        onCancelCreate()
+                                    }
+                                    onDismiss()
+                                },
+                                modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                             ) {
-                                Text("Segundo plano", color = kuro.accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Icon(Icons.Default.Close, contentDescription = if (isCreating) "Cancelar descarga" else "Cerrar", tint = kuro.textPrimary)
+                            }
+                            if (isCreating) {
+                                OutlinedButton(
+                                    onClick = { onDismiss() },
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .heightIn(min = 38.dp)
+                                        .testTag("finalize_top_background_btn")
+                                ) {
+                                    Text("Segundo plano", color = kuro.accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            Column {
+                                Text(
+                                    text = "Revisar y finalizar manga",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary
+                                )
+                                Text(
+                                    text = "${stagedChapters.size} capítulo(s) · $totalPages página(s) válidas",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.accent
+                                )
                             }
                         }
-                        Column {
-                            Text(
-                                text = "Revisar y finalizar manga",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.textPrimary
-                            )
-                            Text(
-                                text = "${stagedChapters.size} capítulo(s) · $totalPages página(s) válidas",
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.accent
-                            )
+                        if (stagedChapters.isNotEmpty() && !isCreating) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (confirmDiscard) {
+                                        onDiscardAll()
+                                    } else {
+                                        confirmDiscard = true
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("finalize_cancel_discard_btn")
+                            ) {
+                                Text(
+                                    text = if (confirmDiscard) "¿Confirmar descarte?" else "Cancelar sin guardar",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.danger,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
-                    if (stagedChapters.isNotEmpty() && !isCreating) {
-                        OutlinedButton(
-                            onClick = {
-                                if (confirmDiscard) {
-                                    onDiscardAll()
-                                } else {
-                                    confirmDiscard = true
-                                }
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .testTag("finalize_cancel_discard_btn")
-                        ) {
-                            Text(
-                                text = if (confirmDiscard) "¿Confirmar descarte?" else "Cancelar sin guardar",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.danger
-                            )
-                        }
-                    }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 }
 
                 LazyColumn(
@@ -1300,10 +1262,10 @@ fun WebCaptureFinalizeDialog(
                     item {
                         Surface(
                             color = kuro.bgCard,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                                .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1331,21 +1293,12 @@ fun WebCaptureFinalizeDialog(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     ReadingDirection.entries.forEach { dir ->
-                                        val sel = direction == dir
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                .clickable(enabled = !isCreating) { direction = dir }
-                                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                        ) {
-                                            Text(
-                                                text = dir.localizedLabel(s),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (sel) kuro.accent else kuro.textSecondary
-                                            )
-                                        }
+                                        KuroHairlineChip(
+                                            label = dir.localizedLabel(s),
+                                            selected = direction == dir,
+                                            enabled = !isCreating,
+                                            onClick = { direction = dir }
+                                        )
                                     }
                                 }
                                 if (seriesList.isNotEmpty()) {
@@ -1354,38 +1307,19 @@ fun WebCaptureFinalizeDialog(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         modifier = Modifier.horizontalScroll(rememberScrollState())
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (selectedSeriesId == null) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (selectedSeriesId == null) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                .clickable(enabled = !isCreating) { selectedSeriesId = null }
-                                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        ) {
-                                            Text(
-                                                text = "Individual",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (selectedSeriesId == null) kuro.accent else kuro.textSecondary
-                                            )
-                                        }
+                                        KuroHairlineChip(
+                                            label = "Individual",
+                                            selected = selectedSeriesId == null,
+                                            enabled = !isCreating,
+                                            onClick = { selectedSeriesId = null }
+                                        )
                                         seriesList.forEach { ser ->
-                                            val sel = selectedSeriesId == ser.id
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable(enabled = !isCreating) { selectedSeriesId = ser.id }
-                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                                            ) {
-                                                Text(
-                                                    text = ser.title,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (sel) kuro.accent else kuro.textSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
+                                            KuroHairlineChip(
+                                                label = ser.title,
+                                                selected = selectedSeriesId == ser.id,
+                                                enabled = !isCreating,
+                                                onClick = { selectedSeriesId = ser.id }
+                                            )
                                         }
                                     }
                                 }
@@ -1396,11 +1330,11 @@ fun WebCaptureFinalizeDialog(
                     if (totalDisabled > 0) {
                         item {
                             Surface(
-                                color = kuro.warning.copy(alpha = 0.12f),
+                                color = kuro.warning.copy(alpha = 0.10f),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.warning.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                    .border(0.75.dp, kuro.warning.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
                             ) {
                                 Text(
                                     text = if (totalOmittedLowQuality > 0) {
@@ -1419,11 +1353,11 @@ fun WebCaptureFinalizeDialog(
                     if (failedChapters.isNotEmpty()) {
                         item {
                             Surface(
-                                color = kuro.danger.copy(alpha = 0.12f),
+                                color = kuro.danger.copy(alpha = 0.10f),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .border(0.75.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                             ) {
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1452,7 +1386,7 @@ fun WebCaptureFinalizeDialog(
                                     ) {
                                         Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Reintentar capítulos fallidos (${failedChapters.size})", color = kuro.accent)
+                                        Text("Reintentar capítulos fallidos (${failedChapters.size})", color = kuro.accent, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -1474,10 +1408,10 @@ fun WebCaptureFinalizeDialog(
                         val lowQualityCount = ch.images.count { !it.selected && it.isLowQuality }
                         Surface(
                             color = kuro.bgCard,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                                .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1550,14 +1484,14 @@ fun WebCaptureFinalizeDialog(
 
                 Surface(
                     color = kuro.bgSurface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(0.5.dp, kuro.border)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(16.dp)
-                    ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(16.dp)
+                        ) {
                         if (isCreating) {
                             val fraction = if (progress != null && progress.second > 0) {
                                 (progress.first.toFloat() / progress.second).coerceIn(0f, 1f)
@@ -1566,7 +1500,7 @@ fun WebCaptureFinalizeDialog(
                                 progress = { fraction },
                                 color = kuro.accent,
                                 trackColor = kuro.bgElevated,
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp))
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp))
                             )
                             Text(
                                 text = if (progress != null) "Empaquetando CBZ (${progress.first}/${progress.second} imágenes)..." else "Generando manga CBZ...",
@@ -1583,7 +1517,7 @@ fun WebCaptureFinalizeDialog(
                             ) {
                                 OutlinedButton(
                                     onClick = onDismiss,
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
@@ -1596,7 +1530,7 @@ fun WebCaptureFinalizeDialog(
                                         onCancelCreate()
                                         onDismiss()
                                     },
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
@@ -1615,7 +1549,7 @@ fun WebCaptureFinalizeDialog(
                                 OutlinedButton(
                                     enabled = canBuild,
                                     onClick = { onBuildNow(title, author, direction, selectedSeriesId, false) },
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1.1f)
                                         .heightIn(min = 48.dp)
@@ -1638,7 +1572,7 @@ fun WebCaptureFinalizeDialog(
                                         containerColor = kuro.accent,
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1.25f)
                                         .heightIn(min = 48.dp)
@@ -1649,6 +1583,7 @@ fun WebCaptureFinalizeDialog(
                                     Text("Guardar y leer", maxLines = 1, softWrap = false)
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -1703,58 +1638,59 @@ private fun StagedChapterPagesEditorDialog(
                 .testTag("staged_chapter_pages_editor")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(kuro.bgSurface)
-                        .border(0.5.dp, kuro.border)
-                        .padding(horizontal = 8.dp, vertical = 10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
-                        }
-                        Column {
-                            Text(
-                                text = "Editar páginas · Cap. ${chapter.chapterNumber}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.textPrimary
-                            )
-                            Text(
-                                text = "$selectedCount / ${images.size} activas" +
-                                    if (lowQualityDisabledCount > 0) " · $lowQualityDisabledCount baja calidad omitida(s)" else "",
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.accent
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = {
-                            onSave(
-                                chapter.copy(
-                                    title = chapterTitle.trim().ifBlank { chapter.title },
-                                    images = images
-                                )
-                            )
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = kuro.accent,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        shape = RoundedCornerShape(12.dp),
+                Column(modifier = Modifier.fillMaxWidth().background(kuro.bgSurface)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("staged_chapter_editor_save")
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
                     ) {
-                        Text("Guardar cambios", maxLines = 1, softWrap = false)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
+                            }
+                            Column {
+                                Text(
+                                    text = "Editar páginas · Cap. ${chapter.chapterNumber}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary
+                                )
+                                Text(
+                                    text = "$selectedCount / ${images.size} activas" +
+                                        if (lowQualityDisabledCount > 0) " · $lowQualityDisabledCount baja calidad omitida(s)" else "",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.accent
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                onSave(
+                                    chapter.copy(
+                                        title = chapterTitle.trim().ifBlank { chapter.title },
+                                        images = images
+                                    )
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = kuro.accent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("staged_chapter_editor_save")
+                        ) {
+                            Text("Guardar cambios", maxLines = 1, softWrap = false)
+                        }
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 }
 
                 LazyColumn(
@@ -1825,7 +1761,7 @@ private fun StagedChapterPagesEditorDialog(
                                 img.selected -> kuro.bgCard
                                 else -> kuro.bgSurface.copy(alpha = 0.65f)
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .then(
@@ -1843,16 +1779,16 @@ private fun StagedChapterPagesEditorDialog(
                                     }
                                 )
                                 .border(
-                                    if (isDragged) 1.5.dp else 1.dp,
+                                    if (isDragged) 1.5.dp else 0.75.dp,
                                     when {
                                         isDragged -> kuro.accent
                                         img.selected -> kuro.accent.copy(alpha = 0.45f)
                                         img.isLowQuality -> kuro.warning.copy(alpha = 0.4f)
-                                        else -> kuro.border
+                                        else -> kuro.border.copy(alpha = 0.75f)
                                     },
-                                    RoundedCornerShape(14.dp)
+                                    RoundedCornerShape(12.dp)
                                 )
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .pointerInput(img.id) {
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = {
@@ -1972,33 +1908,23 @@ private fun StagedChapterPagesEditorDialog(
                                 Spacer(modifier = Modifier.width(10.dp))
 
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = if (img.width > 0 && img.height > 0) "${img.width} × ${img.height}" else "Imagen Web",
-                                            fontFamily = KuroMonoFont,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (img.selected) kuro.accent else kuro.textMuted
-                                        )
-                                        if (img.isLowQuality) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(kuro.warning.copy(alpha = 0.18f))
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (img.selected) "Baja calidad" else "Baja calidad · Omitida",
-                                                    fontFamily = KuroMonoFont,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = kuro.warning
-                                                )
-                                            }
-                                        }
-                                    }
+                                    val dimLabel = if (img.width > 0 && img.height > 0) "${img.width} × ${img.height}" else "Imagen Web"
+                                    val qualityTag = if (img.isLowQuality) {
+                                        if (img.selected) " · Baja calidad" else " · Baja calidad · Omitida"
+                                    } else ""
+                                    Text(
+                                        text = "$dimLabel$qualityTag",
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = when {
+                                            img.isLowQuality -> kuro.warning
+                                            img.selected -> kuro.accent
+                                            else -> kuro.textMuted
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     if (img.isLowQuality && img.qualityReason.isNotBlank()) {
                                         Text(
                                             text = img.qualityReason,
@@ -2087,10 +2013,10 @@ private fun StagedChapterPagesEditorDialog(
         Dialog(onDismissRequest = { zoomedImage = null }) {
             Surface(
                 color = kuro.bgCard,
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                    .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(16.dp))
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(

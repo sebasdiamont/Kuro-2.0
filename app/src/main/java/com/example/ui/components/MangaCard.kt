@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -103,17 +104,17 @@ fun MangaCoverImage(
         Box(
             contentAlignment = Alignment.Center,
             modifier = modifier.background(
-                Brush.linearGradient(listOf(kuro.bgElevated, kuro.bgBase))
+                Brush.linearGradient(listOf(kuro.bgElevated, kuro.bgSurface))
             )
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "讀",
-                    fontSize = 24.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
-                    color = kuro.accent.copy(alpha = 0.5f)
+                    color = kuro.accent.copy(alpha = 0.55f)
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = s.t("Sin portada", "No cover"),
                     style = MaterialTheme.typography.labelSmall,
@@ -162,195 +163,217 @@ fun MangaCard(
     }
     val typeAccent = if (isBook) kuro.infoAccent else kuro.accent
     val unitLabel = if (manga.format.isBookFormat) s.t("Cap.", "Ch.") else s.t("Pág.", "Pg.")
-    val borderColor = if (isSelected) kuro.accent else kuro.border
-    val borderWidth = if (isSelected) 1.75.dp else 1.dp
+    val formatTag = if (isBook && langCode.isNotBlank()) {
+        "${manga.format.ext.uppercase()} · $langCode"
+    } else {
+        manga.format.ext.uppercase()
+    }
 
     if (viewMode == ViewMode.LIST) {
         Surface(
-            color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.42f) else kuro.bgCard,
-            shape = RoundedCornerShape(16.dp),
+            color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.35f) else Color.Transparent,
+            shape = RoundedCornerShape(12.dp),
             modifier = modifier
                 .fillMaxWidth()
-                .border(borderWidth, borderColor, RoundedCornerShape(16.dp))
-                .clip(RoundedCornerShape(16.dp))
+                .then(
+                    if (isSelected) Modifier.border(1.25.dp, kuro.accent, RoundedCornerShape(12.dp))
+                    else Modifier
+                )
+                .clip(RoundedCornerShape(12.dp))
                 .combinedClickable(
                     onClick = { onOpen(manga) },
                     onLongClick = { onLongSelect?.invoke(manga) }
                 )
                 .testTag("manga_card_${manga.id}")
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(62.dp)
-                        .height(88.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(kuro.bgBase)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp)
                 ) {
-                    MangaCoverImage(manga.coverPath, manga.title, Modifier.fillMaxSize())
                     Box(
                         modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(4.dp)
+                            .width(58.dp)
+                            .height(84.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(9.dp))
+                            .background(kuro.bgSurface)
                     ) {
-                        val listTopLabel = if (isBook && langCode.isNotBlank()) {
-                            "${manga.format.ext.uppercase()}·$langCode"
-                        } else {
-                            manga.format.ext.uppercase()
-                        }
-                        BadgePill(
-                            text = listTopLabel,
-                            bg = if (isBook) kuro.infoAccent.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.78f),
-                            fg = Color.White
-                        )
-                    }
-                    if (progress > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .background(Color.Black.copy(alpha = 0.65f))
-                        ) {
+                        MangaCoverImage(manga.coverPath, manga.title, Modifier.fillMaxSize())
+                        if (progress > 0) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(progressFraction)
-                                    .background(if (isFinished) kuro.success else typeAccent)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = manga.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = kuro.textPrimary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (manga.isFavorite) {
-                            Icon(
-                                imageVector = Icons.Default.Favorite,
-                                contentDescription = s.t("Favorito", "Favorite"),
-                                tint = kuro.warning,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = buildString {
-                            if (manga.author.isNotBlank()) {
-                                append(manga.author)
-                                append(" · ")
-                            }
-                            append(if (isBook) "$unitLabel ${manga.currentPage}/${manga.pageCount.coerceAtLeast(1)}" else s.t("${manga.pageCount} págs.", "${manga.pageCount} pp."))
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = kuro.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        BadgePill(
-                            text = if (isFinished) s.t("Leído", "Done") else if (progress > 0) "$progress%" else s.t("Nuevo", "New"),
-                            bg = if (isFinished) kuro.success.copy(alpha = 0.16f) else kuro.bgElevated,
-                            fg = if (isFinished) kuro.success else if (progress > 0) typeAccent else kuro.textSecondary
-                        )
-                        BadgePill(
-                            text = if (isInternal) s.t("Interno", "Internal") else s.t("Ref.", "Ref."),
-                            bg = kuro.bgElevated,
-                            fg = kuro.textMuted
-                        )
-                        if (!manga.isAvailable) {
-                            BadgePill(text = s.t("Falta", "Missing"), bg = kuro.danger.copy(alpha = 0.18f), fg = kuro.danger)
-                        } else if (isOfflineIncomplete) {
-                            BadgePill(text = s.t("Inc.", "Inc."), bg = kuro.warning.copy(alpha = 0.18f), fg = kuro.warning)
-                        }
-                    }
-                }
-
-                if (selectionMode) {
-                    Icon(
-                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                        contentDescription = if (isSelected) s.t("Seleccionado", "Selected") else s.t("No seleccionado", "Not selected"),
-                        tint = if (isSelected) kuro.accent else kuro.textMuted,
-                        modifier = Modifier
-                            .padding(end = 6.dp)
-                            .size(24.dp)
-                    )
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = { onRead(manga) },
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .testTag("read_button_${manga.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = s.t("Leer ${manga.title}", "Read ${manga.title}"),
-                                tint = typeAccent
-                            )
-                        }
-                        Box {
-                            IconButton(
-                                onClick = { showMenu = true },
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .testTag("menu_button_${manga.id}")
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .background(Color.Black.copy(alpha = 0.55f))
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.MoreVert,
-                                    contentDescription = s.t("Más opciones", "More options"),
-                                    tint = kuro.textMuted
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(progressFraction)
+                                        .background(if (isFinished) kuro.success else typeAccent)
                                 )
                             }
-                            MangaCardDropdown(
-                                expanded = showMenu,
-                                onDismiss = { showMenu = false },
-                                manga = manga,
-                                onToggleFavorite = onToggleFavorite,
-                                onToggleRead = onToggleRead,
-                                onAddToCollection = onAddToCollection,
-                                onEdit = onEdit,
-                                onTranslate = onTranslate,
-                                onEnhance = onEnhance,
-                                onMoveToVault = onMoveToVault,
-                                onSaveToDevice = onSaveToDevice,
-                                onDelete = onDelete
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(13.dp))
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = manga.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (manga.isFavorite) {
+                                Icon(
+                                    imageVector = Icons.Default.Favorite,
+                                    contentDescription = s.t("Favorito", "Favorite"),
+                                    tint = kuro.warning,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = buildString {
+                                if (manga.author.isNotBlank()) {
+                                    append(manga.author)
+                                    append(" · ")
+                                }
+                                append(
+                                    if (isBook) "$unitLabel ${manga.currentPage}/${manga.pageCount.coerceAtLeast(1)}"
+                                    else s.t("${manga.pageCount} págs.", "${manga.pageCount} pp.")
+                                )
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+
+                        // Clean unboxed editorial metadata row (Zero-Pill discipline)
+                        val progressText = when {
+                            isFinished -> s.t("Leído", "Done")
+                            progress > 0 -> "$progress%"
+                            else -> s.t("Nuevo", "New")
+                        }
+                        val storageText = if (isInternal) s.t("Interno", "Internal") else s.t("Ref.", "Ref.")
+                        val statusColor = when {
+                            !manga.isAvailable -> kuro.danger
+                            isOfflineIncomplete -> kuro.warning
+                            isFinished -> kuro.success
+                            progress > 0 -> typeAccent
+                            else -> kuro.textMuted
+                        }
+                        val metaSummary = buildString {
+                            append(formatTag)
+                            append(" · ")
+                            append(progressText)
+                            append(" · ")
+                            append(storageText)
+                            if (!manga.isAvailable) {
+                                append(" · ")
+                                append(s.t("Archivo faltante", "Missing file"))
+                            } else if (isOfflineIncomplete) {
+                                append(" · ")
+                                append(s.t("Incompleto", "Incomplete"))
+                            }
+                        }
+                        Text(
+                            text = metaSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (selectionMode) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = if (isSelected) s.t("Seleccionado", "Selected") else s.t("No seleccionado", "Not selected"),
+                            tint = if (isSelected) kuro.accent else kuro.textMuted,
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .size(24.dp)
+                        )
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { onRead(manga) },
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .testTag("read_button_${manga.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = s.t("Leer ${manga.title}", "Read ${manga.title}"),
+                                    tint = typeAccent
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { showMenu = true },
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                        .testTag("menu_button_${manga.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = s.t("Más opciones", "More options"),
+                                        tint = kuro.textMuted
+                                    )
+                                }
+                                MangaCardDropdown(
+                                    expanded = showMenu,
+                                    onDismiss = { showMenu = false },
+                                    manga = manga,
+                                    onToggleFavorite = onToggleFavorite,
+                                    onToggleRead = onToggleRead,
+                                    onAddToCollection = onAddToCollection,
+                                    onEdit = onEdit,
+                                    onTranslate = onTranslate,
+                                    onEnhance = onEnhance,
+                                    onMoveToVault = onMoveToVault,
+                                    onSaveToDevice = onSaveToDevice,
+                                    onDelete = onDelete
+                                )
+                            }
                         }
                     }
                 }
+                HorizontalDivider(
+                    thickness = 0.75.dp,
+                    color = kuro.border.copy(alpha = 0.4f)
+                )
             }
         }
     } else {
         val compact = viewMode == ViewMode.GRID_COMPACT
-        val cornerRadius = if (compact) 14.dp else 16.dp
+        val cornerRadius = if (compact) 11.dp else 13.dp
         Surface(
-            color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.36f) else kuro.bgCard,
+            color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.3f) else kuro.bgSurface,
             shape = RoundedCornerShape(cornerRadius),
             modifier = modifier
                 .fillMaxWidth()
-                .border(borderWidth, borderColor, RoundedCornerShape(cornerRadius))
+                .border(
+                    width = if (isSelected) 1.5.dp else 0.75.dp,
+                    color = if (isSelected) kuro.accent else kuro.border.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(cornerRadius)
+                )
                 .clip(RoundedCornerShape(cornerRadius))
                 .combinedClickable(
                     onClick = { onOpen(manga) },
@@ -362,50 +385,51 @@ fun MangaCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(0.70f)
+                        .aspectRatio(0.69f)
                         .background(kuro.bgBase)
                 ) {
                     MangaCoverImage(manga.coverPath, manga.title, Modifier.fillMaxSize())
 
+                    // Measured scrim strictly for bottom legibility
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color.Black.copy(alpha = 0.28f),
+                                        Color.Black.copy(alpha = 0.25f),
                                         Color.Transparent,
                                         Color.Transparent,
-                                        Color.Black.copy(alpha = 0.72f)
+                                        Color.Black.copy(alpha = 0.76f)
                                     )
                                 )
                             )
                     )
 
-                    // Top bar badges (format & status)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    // Single clean top corner format label (no multi-pill sandwich)
+                    Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(if (compact) 6.dp else 8.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (isBook) kuro.infoAccent.copy(alpha = 0.9f)
+                                else Color.Black.copy(alpha = 0.7f)
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        val topFormatLabel = if (isBook && langCode.isNotBlank() && !compact) {
-                            "${manga.format.ext.uppercase()}·$langCode"
-                        } else {
-                            manga.format.ext.uppercase()
-                        }
-                        BadgePill(
-                            text = topFormatLabel,
-                            bg = if (isBook) kuro.infoAccent.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.78f),
-                            fg = Color.White
+                        Text(
+                            text = if (compact) manga.format.ext.uppercase() else formatTag,
+                            fontFamily = KuroMonoFont,
+                            fontSize = if (compact) 8.5.sp else 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false
                         )
-                        if (isFinished && !compact) {
-                            BadgePill(text = "OK", bg = kuro.success.copy(alpha = 0.92f), fg = Color.White)
-                        }
                     }
 
-                    // Top-right favorite / error / selection
+                    // Top-right selection / warning / favorite indicator
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -420,46 +444,37 @@ fun MangaCard(
                                     modifier = Modifier
                                         .size(22.dp)
                                         .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.65f))
+                                        .background(Color.Black.copy(alpha = 0.6f))
                                 )
                             }
                             !manga.isAvailable -> {
-                                BadgePill(text = s.t("Falta", "Missing"), bg = kuro.danger, fg = Color.White)
-                            }
-                            isOfflineIncomplete -> {
-                                BadgePill(text = s.t("Inc.", "Inc."), bg = kuro.warning, fg = Color.White)
+                                Icon(
+                                    imageVector = Icons.Default.ErrorOutline,
+                                    contentDescription = s.t("Archivo faltante", "Missing file"),
+                                    tint = kuro.danger,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.75f))
+                                        .padding(2.dp)
+                                )
                             }
                             manga.isFavorite -> {
-                                Box(
-                                    contentAlignment = Alignment.Center,
+                                Icon(
+                                    imageVector = Icons.Default.Favorite,
+                                    contentDescription = s.t("Favorito", "Favorite"),
+                                    tint = kuro.warning,
                                     modifier = Modifier
-                                        .size(24.dp)
+                                        .size(20.dp)
                                         .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.65f))
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Favorite,
-                                        contentDescription = s.t("Favorito", "Favorite"),
-                                        tint = kuro.warning,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
+                                        .background(Color.Black.copy(alpha = 0.6f))
+                                        .padding(3.dp)
+                                )
                             }
                         }
                     }
 
-                    if (!manga.isAvailable && !compact) {
-                        Icon(
-                            imageVector = Icons.Default.ErrorOutline,
-                            contentDescription = s.t("Archivo no disponible", "File unavailable"),
-                            tint = kuro.danger,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(34.dp)
-                        )
-                    }
-
-                    // Bottom bar: quick read + progress
+                    // Bottom bar: clean tabular percentage & quick read play icon
                     if (!selectionMode) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -467,28 +482,22 @@ fun MangaCard(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
                                 .fillMaxWidth()
-                                .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 6.dp else 8.dp)
+                                .padding(horizontal = if (compact) 7.dp else 9.dp, vertical = if (compact) 7.dp else 9.dp)
                         ) {
-                            if (progress > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color.Black.copy(alpha = 0.72f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "$progress%",
-                                        fontFamily = KuroMonoFont,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isFinished) kuro.success else Color.White,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            } else {
-                                Spacer(Modifier.width(1.dp))
-                            }
+                            Text(
+                                text = when {
+                                    isFinished -> s.t("Leído", "Done")
+                                    progress > 0 -> "$progress%"
+                                    isOfflineIncomplete -> s.t("Inc.", "Inc.")
+                                    else -> ""
+                                },
+                                fontFamily = KuroMonoFont,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isFinished) kuro.success else Color.White.copy(alpha = 0.92f),
+                                maxLines = 1,
+                                softWrap = false
+                            )
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
@@ -513,8 +522,8 @@ fun MangaCard(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
                                 .fillMaxWidth()
-                                .height(3.dp)
-                                .background(Color.Black.copy(alpha = 0.55f))
+                                .height(2.5.dp)
+                                .background(Color.Black.copy(alpha = 0.5f))
                         ) {
                             Box(
                                 modifier = Modifier
@@ -526,16 +535,16 @@ fun MangaCard(
                     }
                 }
 
-                // Footer metadata
+                // Editorial typographic footer
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            start = if (compact) 8.dp else 10.dp,
+                            start = if (compact) 9.dp else 11.dp,
                             end = 2.dp,
-                            top = if (compact) 7.dp else 8.dp,
-                            bottom = if (compact) 7.dp else 8.dp
+                            top = if (compact) 7.dp else 9.dp,
+                            bottom = if (compact) 7.dp else 9.dp
                         )
                 ) {
                     Column(
@@ -575,7 +584,7 @@ fun MangaCard(
                             IconButton(
                                 onClick = { showMenu = true },
                                 modifier = Modifier
-                                    .size(48.dp)
+                                    .size(44.dp)
                                     .testTag("menu_button_${manga.id}")
                             ) {
                                 Icon(
@@ -608,32 +617,6 @@ fun MangaCard(
 }
 
 @Composable
-private fun BadgePill(
-    text: String,
-    bg: Color,
-    fg: Color,
-    modifier: Modifier = Modifier
-) {
-    val compact = text.length > 6
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(7.dp))
-            .background(bg)
-            .padding(horizontal = if (compact) 4.dp else 6.dp, vertical = 2.dp)
-    ) {
-        Text(
-            text = text,
-            fontFamily = KuroMonoFont,
-            fontSize = if (compact) 8.sp else 9.sp,
-            fontWeight = FontWeight.Bold,
-            color = fg,
-            maxLines = 1,
-            softWrap = false
-        )
-    }
-}
-
-@Composable
 private fun MangaCardDropdown(
     expanded: Boolean,
     onDismiss: () -> Unit,
@@ -655,7 +638,7 @@ private fun MangaCardDropdown(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        containerColor = kuro.bgCard
+        containerColor = kuro.bgSurface
     ) {
         if (supportsEnhance) {
             DropdownMenuItem(

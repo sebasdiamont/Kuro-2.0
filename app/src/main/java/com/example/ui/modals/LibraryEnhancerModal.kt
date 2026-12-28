@@ -56,10 +56,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import com.example.ui.components.KuroHairlineChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -297,13 +296,13 @@ fun LibraryEnhancerModal(
     ) {
         Surface(
             color = kuro.bgBase,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(10.dp)
-                .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
                 .testTag("library_enhancer_dialog")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -345,7 +344,7 @@ fun LibraryEnhancerModal(
                         )
                     }
                 }
-                HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
+                HorizontalDivider(color = kuro.borderSubtle, thickness = 0.75.dp)
 
                 if (selectedManga == null) {
                     Box(
@@ -417,11 +416,11 @@ fun LibraryEnhancerModal(
                 ) {
                     // Selected File Card + Switch File / Pick Device Images
                     Surface(
-                        color = kuro.bgCard,
-                        shape = RoundedCornerShape(16.dp),
+                        color = kuro.bgSurface,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                            .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -520,11 +519,11 @@ fun LibraryEnhancerModal(
 
                     // Quality Diagnostic Card
                     Surface(
-                        color = kuro.bgCard,
+                        color = kuro.bgSurface,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                            .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -631,11 +630,11 @@ fun LibraryEnhancerModal(
                     }
 
                     Surface(
-                        color = kuro.bgCard,
-                        shape = RoundedCornerShape(16.dp),
+                        color = kuro.bgSurface,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                            .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -727,18 +726,12 @@ fun LibraryEnhancerModal(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         supportedScales.forEach { sc ->
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = sc.labelEs,
                                 selected = outputScale == sc,
                                 enabled = !state.isProcessing && !state.isPreviewLoading,
                                 onClick = { outputScale = sc },
-                                label = { Text(sc.labelEs, maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                ),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("enhancer_scale_${sc.factor}x")
+                                modifier = Modifier.testTag("enhancer_scale_${sc.factor}x")
                             )
                         }
                     }
@@ -756,18 +749,12 @@ fun LibraryEnhancerModal(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         AiTileQualityMode.entries.forEach { tm ->
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = tm.labelEs,
                                 selected = tileMode == tm,
                                 enabled = !state.isProcessing && !state.isPreviewLoading,
                                 onClick = { tileMode = tm },
-                                label = { Text(tm.labelEs, maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                ),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("enhancer_tile_${tm.tileSize}")
+                                modifier = Modifier.testTag("enhancer_tile_${tm.tileSize}")
                             )
                         }
                     }
@@ -775,11 +762,11 @@ fun LibraryEnhancerModal(
 
                     // Image Preview + Explicit "Mejorar imagen" Button below the image
                     Surface(
-                        color = kuro.bgCard,
-                        shape = RoundedCornerShape(16.dp),
+                        color = kuro.bgSurface,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                            .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -838,15 +825,10 @@ fun LibraryEnhancerModal(
                             if (preview != null) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     PreviewCompareMode.entries.forEach { mode ->
-                                        FilterChip(
+                                        KuroHairlineChip(
+                                            label = mode.label,
                                             selected = compareMode == mode,
-                                            onClick = { compareMode = mode },
-                                            label = { Text(mode.label, maxLines = 1, softWrap = false) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = kuro.accentSubtle,
-                                                selectedLabelColor = kuro.accent
-                                            ),
-                                            modifier = Modifier.heightIn(min = 48.dp)
+                                            onClick = { compareMode = mode }
                                         )
                                     }
                                 }
@@ -859,7 +841,7 @@ fun LibraryEnhancerModal(
                                     .height(270.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(kuro.bgBase)
-                                    .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                                    .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
                             ) {
                                 when {
                                     preview != null -> {
@@ -914,8 +896,9 @@ fun LibraryEnhancerModal(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
                                             .padding(8.dp)
-                                            .clip(RoundedCornerShape(99.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(Color.Black.copy(alpha = 0.80f))
+                                            .border(0.75.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
                                             .padding(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
                                         Row(
@@ -1065,11 +1048,11 @@ fun LibraryEnhancerModal(
 
                     // Scope & Preservation Options
                     Surface(
-                        color = kuro.bgCard,
+                        color = kuro.bgSurface,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                            .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1101,7 +1084,7 @@ fun LibraryEnhancerModal(
                             }
 
                             if (selectedManga.storageType == StorageType.INTERNAL && !state.isDeviceSource) {
-                                HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
+                                HorizontalDivider(color = kuro.borderSubtle, thickness = 0.75.dp)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1307,7 +1290,7 @@ fun LibraryEnhancerModal(
                 }
 
                 // Bottom Action Bar
-                HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
+                HorizontalDivider(color = kuro.borderSubtle, thickness = 0.75.dp)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1446,61 +1429,54 @@ fun LibraryEnhancerModal(
             title = { Text("Elegir archivo de la biblioteca", color = kuro.textPrimary) },
             text = {
                 LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 360.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(kuro.bgSurface)
+                        .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
                 ) {
                     items(visualLibraryItems, key = { it.id }) { item ->
                         val isCur = item.id == selectedManga?.id
-                        Surface(
-                            color = if (isCur) kuro.accentSubtle.copy(alpha = 0.45f) else kuro.bgElevated,
-                            shape = RoundedCornerShape(12.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .border(
-                                    1.dp,
-                                    if (isCur) kuro.accent else kuro.border,
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isCur) kuro.accentSubtle else kuro.bgSurface)
                                 .clickable {
                                     onSelectManga(item.id)
                                     showFilePickerDialog = false
                                 }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(10.dp)
-                            ) {
-                                MangaCoverImage(
-                                    coverPath = item.coverPath,
-                                    title = item.title,
-                                    modifier = Modifier
-                                        .width(38.dp)
-                                        .height(52.dp)
-                                        .clip(RoundedCornerShape(6.dp))
+                            MangaCoverImage(
+                                coverPath = item.coverPath,
+                                title = item.title,
+                                modifier = Modifier
+                                    .width(38.dp)
+                                    .height(52.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isCur) kuro.accent else kuro.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = kuro.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${item.format.displayLabel} · ${item.pageCount} pág.",
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.textMuted
-                                    )
-                                }
+                                Text(
+                                    text = "${item.format.displayLabel} · ${item.pageCount} pág.",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textMuted
+                                )
                             }
                         }
+                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     }
                 }
             },

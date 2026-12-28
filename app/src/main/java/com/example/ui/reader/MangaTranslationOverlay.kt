@@ -1547,13 +1547,13 @@ fun MangaTranslationProgressWindow(
             modifier = Modifier.fillMaxSize()
         ) {
             Surface(
-                color = Color(0xFF12121A).copy(alpha = 0.90f),
-                shape = RoundedCornerShape(20.dp),
+                color = Color(0xFF12121A).copy(alpha = 0.92f),
+                shape = RoundedCornerShape(16.dp),
                 shadowElevation = 10.dp,
                 modifier = Modifier
                     .widthIn(min = 280.dp, max = 350.dp)
                     .padding(horizontal = 20.dp)
-                    .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                    .border(0.75.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                     .testTag("manga_translation_progress_window")
             ) {
                 Column(
@@ -1624,7 +1624,7 @@ fun MangaTranslationProgressWindow(
                         trackColor = Color.White.copy(alpha = 0.14f),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(7.dp)
+                            .height(4.dp)
                             .clip(RoundedCornerShape(4.dp))
                     )
 
@@ -1674,19 +1674,19 @@ fun MangaTranslationProgressWindow(
                                 onClick = onRetryFailedPages,
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.weight(1f).heightIn(min = 38.dp)
+                                modifier = Modifier.weight(1f).heightIn(min = 40.dp)
                             ) {
                                 Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Reintentar (${progress.errorPages})", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                Text("Reintentar (${progress.errorPages})", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
                                 onClick = onSkipFailedPages,
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.heightIn(min = 38.dp)
+                                modifier = Modifier.heightIn(min = 40.dp)
                             ) {
-                                Text("Omitir", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall)
+                                Text("Omitir", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -1700,26 +1700,26 @@ fun MangaTranslationProgressWindow(
                                 onClick = onResumeTranslation,
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                             ) {
                                 Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Reanudar", style = MaterialTheme.typography.labelMedium)
+                                Text("Reanudar", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                             }
                         } else {
                             OutlinedButton(
                                 onClick = onCancelTranslation,
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f).heightIn(min = 40.dp).testTag("manga_progress_cancel_button")
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("manga_progress_cancel_button")
                             ) {
-                                Text("Cancelar pendientes", color = kuro.danger, style = MaterialTheme.typography.labelMedium)
+                                Text("Cancelar pendientes", color = kuro.danger, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                             }
                         }
                         TextButton(
                             onClick = onCloseModal,
-                            modifier = Modifier.heightIn(min = 40.dp)
+                            modifier = Modifier.heightIn(min = 44.dp)
                         ) {
-                            Text("Segundo plano", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium)
+                            Text("Segundo plano", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1745,12 +1745,12 @@ fun MangaTranslationCompactTopBar(
     ) {
         Surface(
             color = Color(0xFF12121A).copy(alpha = 0.90f),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             shadowElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
-                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .border(0.75.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                 .clickable(onClick = onExpandModal)
                 .testTag("manga_translation_compact_bar")
         ) {
@@ -1836,12 +1836,12 @@ fun MangaTranslationHiddenIndicatorPill(
         modifier = modifier
     ) {
         Surface(
-            color = Color(0xFF14141C).copy(alpha = 0.86f),
-            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFF14141C).copy(alpha = 0.88f),
+            shape = RoundedCornerShape(10.dp),
             shadowElevation = 4.dp,
             modifier = Modifier
-                .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
-                .clip(RoundedCornerShape(20.dp))
+                .border(0.75.dp, kuro.accent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .clickable(onClick = onRestore)
                 .testTag("manga_translation_hidden_indicator")
         ) {
@@ -1905,21 +1905,21 @@ fun MangaTranslateFloatingButton(
     val hasError = isEnabled && (progress.errorPages > 0 || progress.missingModelCodes.isNotEmpty())
 
     Surface(
-        color = if (isEnabled) kuro.accent else Color(0xFF14141B).copy(alpha = 0.90f),
-        shape = RoundedCornerShape(24.dp),
+        color = if (isEnabled) kuro.accent else Color(0xFF14141B).copy(alpha = 0.92f),
+        shape = RoundedCornerShape(12.dp),
         shadowElevation = 6.dp,
         modifier = modifier
             .heightIn(min = 48.dp)
             .border(
-                width = 1.dp,
+                width = 0.75.dp,
                 color = when {
                     hasError -> kuro.danger
                     isEnabled -> Color.White.copy(alpha = 0.35f)
                     else -> Color.White.copy(alpha = 0.24f)
                 },
-                shape = RoundedCornerShape(24.dp)
+                shape = RoundedCornerShape(12.dp)
             )
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .testTag("reader_translate_manga_fab")
     ) {
@@ -1951,21 +1951,14 @@ fun MangaTranslateFloatingButton(
                 softWrap = false
             )
             if (isEnabled && progress.totalPages > 0) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.Black.copy(alpha = 0.28f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "${progress.completedPages}/${progress.totalPages}",
-                        fontFamily = KuroMonoFont,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                Text(
+                    text = "· ${progress.completedPages}/${progress.totalPages}",
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.9f),
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
@@ -2111,7 +2104,7 @@ fun MangaTranslatorSettingsContent(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
                 .background(kuro.bgElevated)
-                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Row(
@@ -2119,16 +2112,7 @@ fun MangaTranslatorSettingsContent(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(kuro.accentSubtle)
-                        .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                ) {
-                    Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(17.dp))
-                }
+                Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(19.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = activeEngineLabel,
@@ -2152,9 +2136,9 @@ fun MangaTranslatorSettingsContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(statusColor.copy(alpha = 0.14f))
-                    .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(statusColor.copy(alpha = 0.12f))
+                    .border(0.75.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                     .padding(horizontal = 9.dp, vertical = 5.dp)
             ) {
                 Icon(statusIcon, null, tint = statusColor, modifier = Modifier.size(13.dp))
@@ -2170,7 +2154,7 @@ fun MangaTranslatorSettingsContent(
         }
 
         // Always-Visible Quick Overlay Mode Selector (Zero scrolling, zero buried tabs)
-        TranslatorCard(borderColor = kuro.accent.copy(alpha = 0.32f)) {
+        TranslatorCard(borderColor = kuro.accent.copy(alpha = 0.35f)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2188,27 +2172,19 @@ fun MangaTranslatorSettingsContent(
                         color = kuro.textPrimary
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(kuro.accentSubtle)
-                        .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(7.dp))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = when (activePresentationKey) {
-                            "experimental" -> "EXPERIMENTAL"
-                            "blurred_bg" -> "DIFUMINADO"
-                            else -> "SÓLIDO"
-                        },
-                        fontFamily = KuroMonoFont,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.accent,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                Text(
+                    text = when (activePresentationKey) {
+                        "experimental" -> "EXPERIMENTAL"
+                        "blurred_bg" -> "DIFUMINADO"
+                        else -> "SÓLIDO"
+                    },
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.accent,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
 
             Row(
@@ -2253,9 +2229,9 @@ fun MangaTranslatorSettingsContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(kuro.bgElevated)
-                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                 .horizontalScroll(rememberScrollState())
                 .padding(4.dp)
         ) {
@@ -2266,7 +2242,7 @@ fun MangaTranslatorSettingsContent(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
                         .heightIn(min = 36.dp)
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(if (sel) kuro.accent else Color.Transparent)
                         .clickable { subTab = idx }
                         .padding(horizontal = 11.dp, vertical = 6.dp)
@@ -2382,7 +2358,7 @@ fun MangaTranslatorSettingsContent(
                         }
                     }
 
-                    HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                     TranslatorSwitchRow(
                         title = "Modo avanzado (APIs y modelos)",
@@ -2556,9 +2532,9 @@ fun MangaTranslatorSettingsContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(11.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(kuro.accentSubtle)
-                            .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
+                            .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Text(
@@ -2571,7 +2547,7 @@ fun MangaTranslatorSettingsContent(
                             onClick = { onSelectProvider(MLKIT_OFFLINE_PROVIDER_ID) },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Text("Activar Local", color = kuro.accent, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                            Text("Activar Local", color = kuro.accent, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -2581,9 +2557,9 @@ fun MangaTranslatorSettingsContent(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(11.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(kuro.bgElevated)
-                        .border(1.dp, kuro.border, RoundedCornerShape(11.dp))
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                         .padding(4.dp)
                 ) {
                     listOf(
@@ -2686,7 +2662,7 @@ fun MangaTranslatorSettingsContent(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(kuro.bgCard)
-                                        .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                         .padding(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -2789,7 +2765,7 @@ fun MangaTranslatorSettingsContent(
                                     .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                    .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                    .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(10.dp))
                                     .clickable {
                                         onUpdateReaderSettings { it.copy(mangaTranslationBlocksPerBatch = count) }
                                     }
@@ -2817,7 +2793,7 @@ fun MangaTranslatorSettingsContent(
                         color = kuro.textMuted
                     )
 
-                    HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                     Text(
                         text = "Agrupación de burbujas",
@@ -3137,9 +3113,9 @@ fun MangaTranslatorSettingsContent(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier
                                     .heightIn(min = 40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                    .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                    .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                     .clickable { onUpdateReaderSettings { it.copy(mangaTranslationColorMode = key) } }
                                     .padding(horizontal = 10.dp, vertical = 7.dp)
                             ) {
@@ -3148,7 +3124,7 @@ fun MangaTranslatorSettingsContent(
                                         .size(12.dp)
                                         .clip(CircleShape)
                                         .background(swatch)
-                                        .border(1.dp, kuro.border, CircleShape)
+                                        .border(0.75.dp, kuro.borderSubtle, CircleShape)
                                 )
                                 Text(
                                     text = lbl,
@@ -3178,9 +3154,9 @@ fun MangaTranslatorSettingsContent(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(9.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
+                                            .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                             .clickable {
                                                 textHexDraft = hex
                                                 onUpdateReaderSettings { it.copy(mangaTranslationTextColorHex = hex) }
@@ -3192,7 +3168,7 @@ fun MangaTranslatorSettingsContent(
                                                 .size(11.dp)
                                                 .clip(CircleShape)
                                                 .background(parseHexColor(hex, Color.Black))
-                                                .border(1.dp, kuro.border, CircleShape)
+                                                .border(0.75.dp, kuro.borderSubtle, CircleShape)
                                         )
                                         Text(lbl, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
                                     }
@@ -3219,9 +3195,9 @@ fun MangaTranslatorSettingsContent(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(9.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
+                                            .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                             .clickable {
                                                 bgHexDraft = hex
                                                 onUpdateReaderSettings { it.copy(mangaTranslationBgColorHex = hex) }
@@ -3455,7 +3431,8 @@ fun MangaTranslatorSettingsContent(
         AlertDialog(
             onDismissRequest = { confirmClearCache = false },
             containerColor = kuro.bgCard,
-            title = { Text("¿Vaciar toda la caché?", color = kuro.textPrimary) },
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("¿Vaciar toda la caché?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     "Se eliminarán todas las traducciones guardadas (${formatByteSize(cacheInventory.totalBytes)}). Las imágenes originales de tus mangas no se verán afectadas.",
@@ -3469,12 +3446,13 @@ fun MangaTranslatorSettingsContent(
                         onClearAllCache()
                         confirmClearCache = false
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Vaciar caché") }
+                ) { Text("Vaciar caché", maxLines = 1, softWrap = false) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearCache = false }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                 }
             }
         )
@@ -3492,7 +3470,7 @@ private fun TranslatorCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(kuro.bgElevated)
-            .border(1.dp, borderColor ?: kuro.border, RoundedCornerShape(14.dp))
+            .border(0.75.dp, borderColor ?: kuro.borderSubtle, RoundedCornerShape(14.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
         content = content
@@ -3509,7 +3487,7 @@ private fun PresentationModeTile(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
-    val borderColor = if (selected) kuro.accent else kuro.border
+    val borderColor = if (selected) kuro.accent else kuro.borderSubtle
     val bgColor = if (selected) kuro.accentSubtle else kuro.bgCard
 
     Column(
@@ -3518,7 +3496,7 @@ private fun PresentationModeTile(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(bgColor)
-            .border(if (selected) 1.75.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
+            .border(if (selected) 1.25.dp else 0.75.dp, borderColor, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 7.dp, vertical = 8.dp)
     ) {
@@ -3770,21 +3748,13 @@ private fun TranslatorSliderHeader(
         modifier = modifier.fillMaxWidth()
     ) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(7.dp))
-                .background(kuro.bgCard)
-                .border(1.dp, kuro.border, RoundedCornerShape(7.dp))
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-        ) {
-            Text(
-                text = valueLabel,
-                fontFamily = KuroMonoFont,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = kuro.accent
-            )
-        }
+        Text(
+            text = valueLabel,
+            fontFamily = KuroMonoFont,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = kuro.accent
+        )
     }
 }
 
@@ -3800,9 +3770,9 @@ private fun EngineChoiceTile(
     Box(
         modifier = modifier
             .heightIn(min = 58.dp)
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(if (selected) kuro.accentSubtle else kuro.bgCard)
-            .border(if (selected) 1.5.dp else 1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(11.dp))
+            .border(if (selected) 1.25.dp else 0.75.dp, if (selected) kuro.accent else kuro.borderSubtle, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
@@ -3857,7 +3827,7 @@ private fun CollapsibleStyleCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(kuro.bgElevated)
-            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -3872,15 +3842,7 @@ private fun CollapsibleStyleCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(kuro.accentSubtle)
-                ) {
-                    Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
-                }
+                Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                 Column {
                     Text(
                         text = title,
@@ -3960,9 +3922,9 @@ private fun LangChoiceChip(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .heightIn(min = 42.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(if (selected) kuro.accentSubtle else kuro.bgCard)
-            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+            .border(if (selected) 1.25.dp else 0.75.dp, if (selected) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {

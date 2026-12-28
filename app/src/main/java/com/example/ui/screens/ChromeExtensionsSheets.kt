@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -201,20 +200,12 @@ fun ChromeExtensionsManagerSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(kuro.accent.copy(alpha = 0.16f))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Extension,
-                            contentDescription = null,
-                            tint = kuro.accent,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Extension,
+                        contentDescription = null,
+                        tint = kuro.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
                     Column {
                         Text(
                             text = s.t("Extensiones de Chrome", "Chrome Extensions"),
@@ -227,6 +218,7 @@ fun ChromeExtensionsManagerSheet(
                                 "${extensions.count { it.enabled }} activas · ${extensions.size} instaladas",
                                 "${extensions.count { it.enabled }} active · ${extensions.size} installed"
                             ),
+                            fontFamily = KuroMonoFont,
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textMuted
                         )
@@ -234,7 +226,7 @@ fun ChromeExtensionsManagerSheet(
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedButton(
                         onClick = {
@@ -242,7 +234,7 @@ fun ChromeExtensionsManagerSheet(
                             onOpenChromeWebStore()
                         },
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.heightIn(min = 34.dp)
+                        modifier = Modifier.heightIn(min = 40.dp)
                     ) {
                         Icon(Icons.Default.Public, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(5.dp))
@@ -250,22 +242,25 @@ fun ChromeExtensionsManagerSheet(
                             text = "Web Store",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.accent,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Default.Close, null, tint = kuro.textSecondary, modifier = Modifier.size(18.dp))
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Default.Close, null, tint = kuro.textSecondary, modifier = Modifier.size(20.dp))
                     }
                 }
             }
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
             // Install Section
             Surface(
-                color = kuro.bgElevated,
+                color = kuro.bgSurface,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                    .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -432,11 +427,11 @@ fun ChromeExtensionsManagerSheet(
 
                     AnimatedVisibility(visible = showCompatibilityInfo) {
                         Surface(
-                            color = kuro.bgCard,
+                            color = kuro.bgElevated,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(0.7.dp, kuro.border, RoundedCornerShape(10.dp))
+                                .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                         ) {
                             Text(
                                 text = s.t(
@@ -455,11 +450,11 @@ fun ChromeExtensionsManagerSheet(
             // Installed List
             if (extensions.isEmpty()) {
                 Surface(
-                    color = kuro.bgElevated.copy(alpha = 0.7f),
+                    color = kuro.bgSurface,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(0.8.dp, kuro.border, RoundedCornerShape(14.dp))
+                        .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -512,13 +507,13 @@ fun ChromeExtensionsManagerSheet(
                     }
 
                     Surface(
-                        color = kuro.bgElevated,
+                        color = kuro.bgSurface,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(
-                                width = 1.dp,
-                                color = if (ext.enabled) kuro.accent.copy(alpha = 0.45f) else kuro.border,
+                                width = if (ext.enabled) 1.dp else 0.75.dp,
+                                color = if (ext.enabled) kuro.accent.copy(alpha = 0.65f) else kuro.border,
                                 shape = RoundedCornerShape(14.dp)
                             )
                     ) {
@@ -536,8 +531,8 @@ fun ChromeExtensionsManagerSheet(
                                     modifier = Modifier
                                         .size(40.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(kuro.bgCard)
-                                        .border(0.6.dp, kuro.border, RoundedCornerShape(10.dp))
+                                        .background(kuro.bgElevated)
+                                        .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                                 ) {
                                     if (iconBmp != null) {
                                         Image(
@@ -575,19 +570,19 @@ fun ChromeExtensionsManagerSheet(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = kuro.textMuted
                                         )
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(compatColor.copy(alpha = 0.14f))
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(
-                                                text = compatLabel,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = compatColor
-                                            )
-                                        }
+                                        Text(
+                                            text = "·",
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textMuted
+                                        )
+                                        Text(
+                                            text = compatLabel.uppercase(),
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = compatColor
+                                        )
                                     }
                                 }
 
@@ -614,6 +609,8 @@ fun ChromeExtensionsManagerSheet(
                                 )
                             }
 
+                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -623,8 +620,8 @@ fun ChromeExtensionsManagerSheet(
                                     OutlinedButton(
                                         onClick = { onOpenExtensionModal(ext, false) },
                                         enabled = ext.enabled,
-                                        shape = RoundedCornerShape(9.dp),
-                                        modifier = Modifier.heightIn(min = 34.dp)
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.heightIn(min = 38.dp)
                                     ) {
                                         Icon(Icons.Default.OpenInNew, null, tint = kuro.accent, modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(5.dp))
@@ -632,7 +629,9 @@ fun ChromeExtensionsManagerSheet(
                                             text = s.t("Abrir popup", "Open popup"),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = kuro.accent,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }
@@ -640,26 +639,30 @@ fun ChromeExtensionsManagerSheet(
                                     OutlinedButton(
                                         onClick = { onOpenExtensionModal(ext, true) },
                                         enabled = ext.enabled,
-                                        shape = RoundedCornerShape(9.dp),
-                                        modifier = Modifier.heightIn(min = 34.dp)
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.heightIn(min = 38.dp)
                                     ) {
                                         Icon(Icons.Default.Settings, null, tint = kuro.textPrimary, modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(5.dp))
                                         Text(
                                             text = s.t("Opciones", "Options"),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.textPrimary
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }
                                 TextButton(
                                     onClick = { expandedExtId = if (expanded) null else ext.id },
-                                    modifier = Modifier.heightIn(min = 34.dp)
+                                    modifier = Modifier.heightIn(min = 38.dp)
                                 ) {
                                     Text(
                                         text = if (expanded) s.t("Ocultar detalles", "Hide details") else s.t("Detalles", "Details"),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.textSecondary
+                                        color = kuro.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                                 IconButton(
@@ -668,7 +671,7 @@ fun ChromeExtensionsManagerSheet(
                                         onShowMessage(s.t("Extensión eliminada", "Extension removed"))
                                         onReloadActiveTab()
                                     },
-                                    modifier = Modifier.size(34.dp)
+                                    modifier = Modifier.size(40.dp)
                                 ) {
                                     Icon(Icons.Default.DeleteOutline, s.t("Eliminar", "Delete"), tint = kuro.danger, modifier = Modifier.size(18.dp))
                                 }
@@ -676,11 +679,11 @@ fun ChromeExtensionsManagerSheet(
 
                             AnimatedVisibility(visible = expanded) {
                                 Surface(
-                                    color = kuro.bgCard,
+                                    color = kuro.bgElevated,
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .border(0.7.dp, kuro.border, RoundedCornerShape(10.dp))
+                                        .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                                 ) {
                                     Column(
                                         verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -803,11 +806,11 @@ fun ChromeExtensionWebModalDialog(
     ) {
         Surface(
             color = kuro.bgCard,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .heightIn(min = 340.dp, max = 560.dp)
-                .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
                 .testTag("chrome_ext_modal_dialog")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -816,7 +819,7 @@ fun ChromeExtensionWebModalDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -835,6 +838,7 @@ fun ChromeExtensionWebModalDialog(
                             )
                             Text(
                                 text = if (openOptions) s.t("Opciones", "Options") else "Popup",
+                                fontFamily = KuroMonoFont,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.textMuted
                             )
@@ -846,19 +850,19 @@ fun ChromeExtensionWebModalDialog(
                                 reloadSeq++
                                 webViewRef.value?.reload()
                             },
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(40.dp)
                         ) {
-                            Icon(Icons.Default.Refresh, null, tint = kuro.textSecondary, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Default.Refresh, null, tint = kuro.textSecondary, modifier = Modifier.size(18.dp))
                         }
                         IconButton(
                             onClick = onDismiss,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(40.dp)
                         ) {
                             Icon(Icons.Default.Close, null, tint = kuro.textSecondary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
-                HorizontalDivider(color = kuro.border.copy(alpha = 0.7f))
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                     AndroidView(

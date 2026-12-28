@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
@@ -83,7 +84,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -583,7 +584,7 @@ fun SettingsScreen(
                                         }
                                     }
                                 },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -592,15 +593,15 @@ fun SettingsScreen(
                             item {
                                 Surface(
                                     color = kuro.bgCard,
-                                    shape = RoundedCornerShape(20.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .border(
-                                            1.dp,
+                                            0.75.dp,
                                             if (accountState.isSignedIn) kuro.success.copy(alpha = 0.5f) else kuro.accent.copy(alpha = 0.45f),
-                                            RoundedCornerShape(20.dp)
+                                            RoundedCornerShape(14.dp)
                                         )
-                                        .clip(RoundedCornerShape(20.dp))
+                                        .clip(RoundedCornerShape(14.dp))
                                         .clickable { activeCategoryIndex = categories.indexOf(SettingsCategory.CUENTA) }
                                         .testTag("settings_account_card")
                                 ) {
@@ -609,20 +610,12 @@ fun SettingsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         modifier = Modifier.padding(14.dp)
                                     ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(if (accountState.isSignedIn) kuro.success.copy(alpha = 0.16f) else kuro.accentSubtle)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.AccountCircle,
-                                                contentDescription = null,
-                                                tint = if (accountState.isSignedIn) kuro.success else kuro.accent,
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Default.AccountCircle,
+                                            contentDescription = null,
+                                            tint = if (accountState.isSignedIn) kuro.success else kuro.accent,
+                                            modifier = Modifier.size(28.dp)
+                                        )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = if (accountState.isSignedIn) {
@@ -657,9 +650,14 @@ fun SettingsScreen(
                                         Box(
                                             contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .heightIn(min = 36.dp)
+                                                .clip(RoundedCornerShape(8.dp))
                                                 .background(if (accountState.isSignedIn) kuro.bgElevated else kuro.accent)
-                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                .then(
+                                                    if (accountState.isSignedIn) Modifier.border(0.75.dp, kuro.border, RoundedCornerShape(8.dp))
+                                                    else Modifier
+                                                )
+                                                .padding(horizontal = 12.dp, vertical = 7.dp)
                                         ) {
                                             Text(
                                                 text = if (accountState.isSignedIn) {
@@ -670,7 +668,8 @@ fun SettingsScreen(
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (accountState.isSignedIn) kuro.accent else Color.White,
-                                                maxLines = 1
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
                                     }
@@ -686,32 +685,24 @@ fun SettingsScreen(
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.SemiBold,
                                         color = kuro.textSecondary,
-                                        modifier = Modifier.padding(start = 4.dp)
+                                        modifier = Modifier.padding(start = 2.dp)
                                     )
-                                    KuroSurfaceCard(cornerRadius = 20.dp, contentPadding = 12.dp) {
+                                    KuroSurfaceCard(cornerRadius = 14.dp, contentPadding = 6.dp) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .heightIn(min = 52.dp)
-                                                .clip(RoundedCornerShape(14.dp))
+                                                .clip(RoundedCornerShape(10.dp))
                                                 .clickable {
                                                     onUpdateSettings {
                                                         it.copy(useCustomColors = false, theme = quickThemeNext)
                                                     }
                                                 }
-                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                .padding(horizontal = 10.dp, vertical = 8.dp)
                                         ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(RoundedCornerShape(11.dp))
-                                                    .background(kuro.accentSubtle)
-                                            ) {
-                                                Icon(Icons.Default.Palette, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                            }
+                                            Icon(Icons.Default.Palette, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = if (s.isEnglish) "Theme" else "Tema de la app",
@@ -729,16 +720,16 @@ fun SettingsScreen(
                                                 text = if (s.isEnglish) "Change" else "Cambiar",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = kuro.accent
+                                                color = kuro.accent,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
 
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                                                .height(1.dp)
-                                                .background(kuro.border.copy(alpha = 0.6f))
+                                        HorizontalDivider(
+                                            thickness = 0.75.dp,
+                                            color = kuro.borderSubtle,
+                                            modifier = Modifier.padding(start = 42.dp, end = 10.dp)
                                         )
 
                                         Row(
@@ -747,7 +738,7 @@ fun SettingsScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .heightIn(min = 52.dp)
-                                                .clip(RoundedCornerShape(14.dp))
+                                                .clip(RoundedCornerShape(10.dp))
                                                 .clickable {
                                                     val nextLang = when (settings.language.lowercase(Locale.ROOT)) {
                                                         "es" -> "en"
@@ -756,17 +747,9 @@ fun SettingsScreen(
                                                     }
                                                     onUpdateSettings { it.copy(language = nextLang) }
                                                 }
-                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                .padding(horizontal = 10.dp, vertical = 8.dp)
                                         ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(RoundedCornerShape(11.dp))
-                                                    .background(kuro.infoAccent.copy(alpha = 0.14f))
-                                            ) {
-                                                Icon(Icons.Default.Language, null, tint = kuro.infoAccent, modifier = Modifier.size(18.dp))
-                                            }
+                                            Icon(Icons.Default.Language, null, tint = kuro.infoAccent, modifier = Modifier.size(20.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = if (s.isEnglish) "Language" else "Idioma",
@@ -788,16 +771,16 @@ fun SettingsScreen(
                                                 text = if (s.isEnglish) "Change" else "Cambiar",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = kuro.accent
+                                                color = kuro.accent,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
 
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                                                .height(1.dp)
-                                                .background(kuro.border.copy(alpha = 0.6f))
+                                        HorizontalDivider(
+                                            thickness = 0.75.dp,
+                                            color = kuro.borderSubtle,
+                                            modifier = Modifier.padding(start = 42.dp, end = 10.dp)
                                         )
 
                                         Row(
@@ -806,17 +789,9 @@ fun SettingsScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .heightIn(min = 52.dp)
-                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
                                         ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(RoundedCornerShape(11.dp))
-                                                    .background(kuro.success.copy(alpha = 0.14f))
-                                            ) {
-                                                Icon(Icons.Default.Shield, null, tint = kuro.success, modifier = Modifier.size(18.dp))
-                                            }
+                                            Icon(Icons.Default.Shield, null, tint = kuro.success, modifier = Modifier.size(20.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = if (s.isEnglish) "Ad blocker" else "Bloquear anuncios",
@@ -856,7 +831,7 @@ fun SettingsScreen(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp)
                                     )
                                 } else {
-                                    KuroSurfaceCard(cornerRadius = 20.dp, contentPadding = 8.dp) {
+                                    KuroSurfaceCard(cornerRadius = 14.dp, contentPadding = 6.dp) {
                                         filteredCategories.forEachIndexed { rowIdx, cat ->
                                             val originalIdx = categories.indexOf(cat)
                                             SettingsHubRow(
@@ -867,12 +842,10 @@ fun SettingsScreen(
                                                 testTag = "settings_subtab_$originalIdx"
                                             )
                                             if (rowIdx < filteredCategories.lastIndex) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(start = 58.dp, end = 12.dp)
-                                                        .height(1.dp)
-                                                        .background(kuro.border.copy(alpha = 0.55f))
+                                                HorizontalDivider(
+                                                    thickness = 0.75.dp,
+                                                    color = kuro.borderSubtle,
+                                                    modifier = Modifier.padding(start = 42.dp, end = 10.dp)
                                                 )
                                             }
                                         }
@@ -889,9 +862,9 @@ fun SettingsScreen(
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.SemiBold,
                                             color = kuro.textSecondary,
-                                            modifier = Modifier.padding(start = 4.dp)
+                                            modifier = Modifier.padding(start = 2.dp)
                                         )
-                                        KuroSurfaceCard(cornerRadius = 20.dp, contentPadding = 8.dp) {
+                                        KuroSurfaceCard(cornerRadius = 14.dp, contentPadding = 6.dp) {
                                             groupItems.forEachIndexed { rowIdx, cat ->
                                                 val originalIdx = categories.indexOf(cat)
                                                 SettingsHubRow(
@@ -902,12 +875,10 @@ fun SettingsScreen(
                                                     testTag = "settings_subtab_$originalIdx"
                                                 )
                                                 if (rowIdx < groupItems.lastIndex) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(start = 58.dp, end = 12.dp)
-                                                            .height(1.dp)
-                                                            .background(kuro.border.copy(alpha = 0.55f))
+                                                    HorizontalDivider(
+                                                        thickness = 0.75.dp,
+                                                        color = kuro.borderSubtle,
+                                                        modifier = Modifier.padding(start = 42.dp, end = 10.dp)
                                                     )
                                                 }
                                             }
@@ -941,15 +912,7 @@ fun SettingsScreen(
                                         tint = kuro.textPrimary
                                     )
                                 }
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(kuro.accentSubtle)
-                                ) {
-                                    Icon(category.icon, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                }
+                                Icon(category.icon, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = category.localizedTitle(s.isEnglish),
@@ -968,12 +931,7 @@ fun SettingsScreen(
                                     )
                                 }
                             }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(1.dp)
-                                    .background(kuro.border)
-                            )
+                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                         }
                     }
 
@@ -1014,28 +972,37 @@ fun SettingsScreen(
                         SettingsCategory.APARIENCIA -> {
                             item {
                                 SettingsSectionCard(title = s.t("Tema visual base", "Base visual theme"), icon = Icons.Default.Palette) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        AppThemeMode.entries.forEach { mode ->
-                                            val sel = !settings.useCustomColors && settings.theme == mode
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
-                                                    .clickable {
-                                                        onUpdateSettings { it.copy(theme = mode, useCustomColors = false) }
+                                    Surface(
+                                        color = kuro.bgElevated,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
+                                    ) {
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            AppThemeMode.entries.forEachIndexed { idx, mode ->
+                                                val sel = !settings.useCustomColors && settings.theme == mode
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .background(if (sel) kuro.accentSubtle else Color.Transparent)
+                                                        .clickable {
+                                                            onUpdateSettings { it.copy(theme = mode, useCustomColors = false) }
+                                                        }
+                                                        .padding(horizontal = 12.dp, vertical = 11.dp)
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(mode.localizedLabel(s), style = MaterialTheme.typography.titleSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                                        Text(mode.localizedDesc(s), style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
                                                     }
-                                                    .padding(12.dp)
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(mode.localizedLabel(s), style = MaterialTheme.typography.titleSmall, color = if (sel) kuro.accent else kuro.textPrimary)
-                                                    Text(mode.localizedDesc(s), style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                                                    if (sel) {
+                                                        Icon(Icons.Default.Check, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                                    }
                                                 }
-                                                if (sel) {
-                                                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(kuro.accent))
+                                                if (idx < AppThemeMode.entries.lastIndex) {
+                                                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                                 }
                                             }
                                         }
@@ -1074,10 +1041,10 @@ fun SettingsScreen(
                                             val pColor = parseHexColor(preset.colors.primary, kuro.accent)
                                             Surface(
                                                 color = parseHexColor(preset.colors.cards, kuro.bgElevated),
-                                                shape = RoundedCornerShape(12.dp),
+                                                shape = RoundedCornerShape(10.dp),
                                                 modifier = Modifier
-                                                    .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
+                                                    .clip(RoundedCornerShape(10.dp))
                                                     .clickable {
                                                         onUpdateSettings {
                                                             it.copy(
@@ -1093,7 +1060,7 @@ fun SettingsScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                                                 ) {
-                                                    Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(pColor))
+                                                    Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(pColor))
                                                     Text(
                                                         text = preset.localizedName(s),
                                                         style = MaterialTheme.typography.labelMedium,
@@ -1137,32 +1104,42 @@ fun SettingsScreen(
 
                             item {
                                 SettingsSectionCard(title = s.languageSectionTitle, icon = Icons.Default.Language) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        listOf(
-                                            "system" to s.languageAuto,
-                                            "es" to s.languageSpanish,
-                                            "en" to s.languageEnglish
-                                        ).forEach { (code, label) ->
-                                            val sel = settings.language.equals(code, ignoreCase = true)
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
-                                                    .clickable { onUpdateSettings { it.copy(language = code) } }
-                                                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                                                    .testTag("settings_lang_$code")
-                                            ) {
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    color = if (sel) kuro.accent else kuro.textPrimary
-                                                )
-                                                if (sel) {
-                                                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(kuro.accent))
+                                    val langs = listOf(
+                                        "system" to s.languageAuto,
+                                        "es" to s.languageSpanish,
+                                        "en" to s.languageEnglish
+                                    )
+                                    Surface(
+                                        color = kuro.bgElevated,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
+                                    ) {
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            langs.forEachIndexed { idx, (code, label) ->
+                                                val sel = settings.language.equals(code, ignoreCase = true)
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .background(if (sel) kuro.accentSubtle else Color.Transparent)
+                                                        .clickable { onUpdateSettings { it.copy(language = code) } }
+                                                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                                                        .testTag("settings_lang_$code")
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        color = if (sel) kuro.accent else kuro.textPrimary
+                                                    )
+                                                    if (sel) {
+                                                        Icon(Icons.Default.Check, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                                    }
+                                                }
+                                                if (idx < langs.lastIndex) {
+                                                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                                 }
                                             }
                                         }
@@ -1179,25 +1156,18 @@ fun SettingsScreen(
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         ReadingDirection.entries.forEach { dir ->
                                             val sel = settings.defaultReadingDirection == dir
-                                            Box(
-                                                modifier = Modifier
-                                                    .heightIn(min = 42.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable {
-                                                        onUpdateSettings {
-                                                            it.copy(
-                                                                defaultReadingDirection = dir,
-                                                                readerSettings = it.readerSettings.copy(readingDirection = dir)
-                                                            )
-                                                        }
+                                            SettingsHairlineOption(
+                                                label = dir.localizedLabel(s),
+                                                selected = sel,
+                                                onClick = {
+                                                    onUpdateSettings {
+                                                        it.copy(
+                                                            defaultReadingDirection = dir,
+                                                            readerSettings = it.readerSettings.copy(readingDirection = dir)
+                                                        )
                                                     }
-                                                    .padding(vertical = 8.dp, horizontal = 12.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(dir.localizedLabel(s), style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
-                                            }
+                                                }
+                                            )
                                         }
                                     }
 
@@ -1207,20 +1177,13 @@ fun SettingsScreen(
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         ScaleMode.entries.forEach { sc ->
                                             val sel = settings.readerSettings.scaleMode == sc
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .heightIn(min = 42.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable {
-                                                        onUpdateSettings { it.copy(readerSettings = it.readerSettings.copy(scaleMode = sc)) }
-                                                    }
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                                            ) {
-                                                Text(sc.localizedLabel(s), style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
-                                            }
+                                            SettingsHairlineOption(
+                                                label = sc.localizedLabel(s),
+                                                selected = sel,
+                                                onClick = {
+                                                    onUpdateSettings { it.copy(readerSettings = it.readerSettings.copy(scaleMode = sc)) }
+                                                }
+                                            )
                                         }
                                     }
 
@@ -1230,25 +1193,18 @@ fun SettingsScreen(
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         SwipeSensitivity.entries.forEach { sw ->
                                             val sel = settings.swipeSensitivity == sw
-                                            Box(
-                                                modifier = Modifier
-                                                    .heightIn(min = 42.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable {
-                                                        onUpdateSettings {
-                                                            it.copy(
-                                                                swipeSensitivity = sw,
-                                                                readerSettings = it.readerSettings.copy(swipeSensitivity = sw)
-                                                            )
-                                                        }
+                                            SettingsHairlineOption(
+                                                label = sw.localizedLabel(s),
+                                                selected = sel,
+                                                onClick = {
+                                                    onUpdateSettings {
+                                                        it.copy(
+                                                            swipeSensitivity = sw,
+                                                            readerSettings = it.readerSettings.copy(swipeSensitivity = sw)
+                                                        )
                                                     }
-                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(sw.localizedLabel(s), style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
-                                            }
+                                                }
+                                            )
                                         }
                                     }
 
@@ -1295,55 +1251,45 @@ fun SettingsScreen(
                                         builtInFonts.forEach { (css, label) ->
                                             val sel = settings.readerSettings.epubCustomFontPath == null &&
                                                 settings.readerSettings.epubFontFamily == css
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable {
-                                                        onUpdateSettings { st ->
-                                                            st.copy(
-                                                                readerSettings = st.readerSettings.copy(
-                                                                    epubFontFamily = css,
-                                                                    epubCustomFontPath = null
-                                                                )
+                                            SettingsHairlineOption(
+                                                label = label,
+                                                selected = sel,
+                                                onClick = {
+                                                    onUpdateSettings { st ->
+                                                        st.copy(
+                                                            readerSettings = st.readerSettings.copy(
+                                                                epubFontFamily = css,
+                                                                epubCustomFontPath = null
                                                             )
-                                                        }
+                                                        )
                                                     }
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                                            ) {
-                                                Text(label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary)
-                                            }
+                                                }
+                                            )
                                         }
                                         settings.readerSettings.savedCustomFonts
                                             .filter { File(it.filePath).exists() }
                                             .forEach { savedFont ->
                                                 val sel = settings.readerSettings.epubCustomFontPath == savedFont.filePath
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                        .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                        .clickable {
-                                                            onUpdateSettings { st ->
-                                                                st.copy(
-                                                                    readerSettings = st.readerSettings.copy(
-                                                                        epubCustomFontPath = savedFont.filePath,
-                                                                        epubFontFamily = "'KuroCustomFont', serif"
-                                                                    )
+                                                SettingsHairlineOption(
+                                                    label = savedFont.name,
+                                                    selected = sel,
+                                                    onClick = {
+                                                        onUpdateSettings { st ->
+                                                            st.copy(
+                                                                readerSettings = st.readerSettings.copy(
+                                                                    epubCustomFontPath = savedFont.filePath,
+                                                                    epubFontFamily = "'KuroCustomFont', serif"
                                                                 )
-                                                            }
+                                                            )
                                                         }
-                                                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                                                ) {
-                                                    Text(savedFont.name, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1)
-                                                }
+                                                    }
+                                                )
                                             }
                                     }
                                     Spacer(modifier = Modifier.height(10.dp))
                                     OutlinedButton(
                                         onClick = { settingsFontPicker.launch(arrayOf("*/*")) },
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
@@ -1374,19 +1320,12 @@ fun SettingsScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         listOf("copy" to s.internalCopyFull, "reference" to s.t("Solo referencia", "Reference only")).forEach { (key, title) ->
                                             val sel = settings.defaultImportStrategy == key
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .heightIn(min = 48.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable { onUpdateSettings { it.copy(defaultImportStrategy = key) } }
-                                                    .padding(10.dp)
-                                            ) {
-                                                Text(title, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
-                                            }
+                                            SettingsHairlineOption(
+                                                label = title,
+                                                selected = sel,
+                                                onClick = { onUpdateSettings { it.copy(defaultImportStrategy = key) } },
+                                                modifier = Modifier.weight(1f)
+                                            )
                                         }
                                     }
                                     Spacer(modifier = Modifier.height(10.dp))
@@ -1462,37 +1401,23 @@ fun SettingsScreen(
                                             "brave" to "Brave"
                                         ).forEach { (id, label) ->
                                             val sel = settings.webSearchEngine.equals(id, ignoreCase = true)
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .heightIn(min = 42.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable {
-                                                        onUpdateSettings { cur ->
-                                                            if (id == "brave") {
-                                                                cur.copy(
-                                                                    webSearchEngine = id,
-                                                                    braveShieldsEnabled = true,
-                                                                    adGuardBlockPopups = true
-                                                                )
-                                                            } else {
-                                                                cur.copy(webSearchEngine = id)
-                                                            }
+                                            SettingsHairlineOption(
+                                                label = label,
+                                                selected = sel,
+                                                onClick = {
+                                                    onUpdateSettings { cur ->
+                                                        if (id == "brave") {
+                                                            cur.copy(
+                                                                webSearchEngine = id,
+                                                                braveShieldsEnabled = true,
+                                                                adGuardBlockPopups = true
+                                                            )
+                                                        } else {
+                                                            cur.copy(webSearchEngine = id)
                                                         }
                                                     }
-                                                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                                            ) {
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (sel) kuro.accent else kuro.textPrimary,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                            }
+                                                }
+                                            )
                                         }
                                     }
 
@@ -1502,25 +1427,12 @@ fun SettingsScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         listOf("portal" to s.t("Portal Kuro", "Kuro Portal"), "custom" to s.t("URL personalizada", "Custom URL")).forEach { (mode, label) ->
                                             val sel = settings.webHomepageMode == mode
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .heightIn(min = 44.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable { onUpdateSettings { it.copy(webHomepageMode = mode) } }
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                                            ) {
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (sel) kuro.accent else kuro.textPrimary,
-                                                    maxLines = 1
-                                                )
-                                            }
+                                            SettingsHairlineOption(
+                                                label = label,
+                                                selected = sel,
+                                                onClick = { onUpdateSettings { it.copy(webHomepageMode = mode) } },
+                                                modifier = Modifier.weight(1f)
+                                            )
                                         }
                                     }
 
@@ -1642,12 +1554,12 @@ fun SettingsScreen(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .heightIn(min = 48.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clip(RoundedCornerShape(8.dp))
                                                     .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
                                                     .border(
-                                                        1.dp,
+                                                        0.75.dp,
                                                         if (selected) kuro.accent else kuro.border,
-                                                        RoundedCornerShape(10.dp)
+                                                        RoundedCornerShape(8.dp)
                                                     )
                                                     .clickable {
                                                         onUpdateSettings { it.copy(offscreenWebViewConcurrency = conc) }
@@ -1656,6 +1568,7 @@ fun SettingsScreen(
                                             ) {
                                                 Text(
                                                     text = "${conc}x",
+                                                    fontFamily = KuroMonoFont,
                                                     style = MaterialTheme.typography.labelLarge,
                                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                                     color = if (selected) kuro.accent else kuro.textPrimary
@@ -1667,7 +1580,7 @@ fun SettingsScreen(
                                     Button(
                                         onClick = { onNavigateTab(NavTab.DOWNLOADS) },
                                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
@@ -1703,12 +1616,12 @@ fun SettingsScreen(
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         MangaCompressionPreset.entries.forEach { preset ->
-                                            FilterChip(
+                                            SettingsHairlineOption(
+                                                label = preset.localizedShortLabel(s),
                                                 selected = currentPreset == preset,
                                                 onClick = {
                                                     onUpdateSettings { it.copy(mangaOptimizationPreset = preset.id) }
-                                                },
-                                                label = { Text(preset.localizedShortLabel(s), maxLines = 1, softWrap = false) }
+                                                }
                                             )
                                         }
                                     }
@@ -1748,12 +1661,12 @@ fun SettingsScreen(
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         VideoCompressionPreset.entries.forEach { preset ->
-                                            FilterChip(
+                                            SettingsHairlineOption(
+                                                label = preset.localizedShortLabel(s),
                                                 selected = currentVideoPreset == preset,
                                                 onClick = {
                                                     onUpdateSettings { it.copy(videoOptimizationPreset = preset.id) }
-                                                },
-                                                label = { Text(preset.localizedShortLabel(s), maxLines = 1, softWrap = false) }
+                                                }
                                             )
                                         }
                                     }
@@ -2197,65 +2110,73 @@ fun SettingsScreen(
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            FilterChip(
+                                            SettingsHairlineOption(
+                                                label = s.t("Todos (${allDownloads.size})", "All (${allDownloads.size})"),
                                                 selected = selectedDownloadFilter == null,
-                                                onClick = { selectedDownloadFilter = null },
-                                                label = { Text(s.t("Todos (${allDownloads.size})", "All (${allDownloads.size})"), maxLines = 1, softWrap = false) }
+                                                onClick = { selectedDownloadFilter = null }
                                             )
                                             DownloadedStorageCategory.entries.forEach { cat ->
                                                 val count = allDownloads.count { it.category == cat }
                                                 if (count > 0) {
-                                                    FilterChip(
+                                                    SettingsHairlineOption(
+                                                        label = "${cat.localizedLabel(s)} ($count)",
                                                         selected = selectedDownloadFilter == cat,
                                                         onClick = {
                                                             selectedDownloadFilter = if (selectedDownloadFilter == cat) null else cat
-                                                        },
-                                                        label = { Text("${cat.localizedLabel(s)} ($count)", maxLines = 1, softWrap = false) }
+                                                        }
                                                     )
                                                 }
                                             }
                                         }
                                         Spacer(modifier = Modifier.height(8.dp))
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        Surface(
+                                            color = kuro.bgElevated,
+                                            shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(max = 360.dp)
-                                                .verticalScroll(rememberScrollState())
+                                                .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                                         ) {
-                                            filteredDownloads.forEach { entry ->
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(kuro.bgElevated)
-                                                        .padding(horizontal = 10.dp, vertical = 7.dp)
-                                                ) {
-                                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 360.dp)
+                                                    .verticalScroll(rememberScrollState())
+                                            ) {
+                                                filteredDownloads.forEachIndexed { dIdx, entry ->
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                            Text(
+                                                                text = entry.title,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = kuro.textPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = "${entry.category.localizedLabel(s)} · ${entry.subtitle}",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = kuro.textMuted,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
                                                         Text(
-                                                            text = entry.title,
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = kuro.textPrimary,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = "${entry.category.localizedLabel(s)} · ${entry.subtitle}",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = kuro.textMuted,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
+                                                            text = MangaStorageOptimizer.formatBytesReadable(entry.size),
+                                                            fontFamily = KuroMonoFont,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = kuro.accent
                                                         )
                                                     }
-                                                    Text(
-                                                        text = MangaStorageOptimizer.formatBytesReadable(entry.size),
-                                                        fontFamily = KuroMonoFont,
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = kuro.accent
-                                                    )
+                                                    if (dIdx < filteredDownloads.lastIndex) {
+                                                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+                                                    }
                                                 }
                                             }
                                         }
@@ -2294,12 +2215,12 @@ fun SettingsScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         MangaCompressionPreset.entries.forEach { preset ->
-                                            FilterChip(
+                                            SettingsHairlineOption(
+                                                label = preset.localizedShortLabel(s),
                                                 selected = currentPreset == preset,
                                                 onClick = {
                                                     onUpdateSettings { it.copy(mangaOptimizationPreset = preset.id) }
-                                                },
-                                                label = { Text(preset.localizedShortLabel(s), maxLines = 1, softWrap = false) }
+                                                }
                                             )
                                         }
                                     }
@@ -2358,59 +2279,63 @@ fun SettingsScreen(
                                             modifier = Modifier.padding(vertical = 8.dp)
                                         )
                                     } else {
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        Surface(
+                                            color = kuro.bgElevated,
+                                            shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(max = 220.dp)
-                                                .verticalScroll(rememberScrollState())
+                                                .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                                         ) {
-                                            optimizableMangas.forEach { m ->
-                                                val checked = selectedOptimizeIds.contains(m.id)
-                                                val chLabel = if (m.chapters.isNotEmpty()) {
-                                                    s.t("${m.chapters.size} caps.", "${m.chapters.size} ch.")
-                                                } else {
-                                                    s.t("${m.pageCount} págs.", "${m.pageCount} pp.")
-                                                }
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(if (checked) kuro.accentSubtle.copy(alpha = 0.45f) else kuro.bgElevated)
-                                                        .border(
-                                                            1.dp,
-                                                            if (checked) kuro.accent.copy(alpha = 0.55f) else kuro.border,
-                                                            RoundedCornerShape(10.dp)
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 220.dp)
+                                                    .verticalScroll(rememberScrollState())
+                                            ) {
+                                                optimizableMangas.forEachIndexed { mIdx, m ->
+                                                    val checked = selectedOptimizeIds.contains(m.id)
+                                                    val chLabel = if (m.chapters.isNotEmpty()) {
+                                                        s.t("${m.chapters.size} caps.", "${m.chapters.size} ch.")
+                                                    } else {
+                                                        s.t("${m.pageCount} págs.", "${m.pageCount} pp.")
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .background(if (checked) kuro.accentSubtle.copy(alpha = 0.4f) else Color.Transparent)
+                                                            .clickable(enabled = !isOptimizingStorage) {
+                                                                if (checked) selectedOptimizeIds.remove(m.id) else selectedOptimizeIds.add(m.id)
+                                                            }
+                                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                    ) {
+                                                        Checkbox(
+                                                            checked = checked,
+                                                            enabled = !isOptimizingStorage,
+                                                            onCheckedChange = {
+                                                                if (checked) selectedOptimizeIds.remove(m.id) else selectedOptimizeIds.add(m.id)
+                                                            },
+                                                            colors = CheckboxDefaults.colors(checkedColor = kuro.accent)
                                                         )
-                                                        .clickable(enabled = !isOptimizingStorage) {
-                                                            if (checked) selectedOptimizeIds.remove(m.id) else selectedOptimizeIds.add(m.id)
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = m.title,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = kuro.textPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = "${m.format.ext.uppercase()} · $chLabel · ${MangaStorageOptimizer.formatBytesReadable(m.fileSize)}",
+                                                                fontFamily = KuroMonoFont,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = kuro.textMuted
+                                                            )
                                                         }
-                                                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                                                ) {
-                                                    Checkbox(
-                                                        checked = checked,
-                                                        enabled = !isOptimizingStorage,
-                                                        onCheckedChange = {
-                                                            if (checked) selectedOptimizeIds.remove(m.id) else selectedOptimizeIds.add(m.id)
-                                                        },
-                                                        colors = CheckboxDefaults.colors(checkedColor = kuro.accent)
-                                                    )
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = m.title,
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = kuro.textPrimary,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = "${m.format.ext.uppercase()} · $chLabel · ${MangaStorageOptimizer.formatBytesReadable(m.fileSize)}",
-                                                            fontFamily = KuroMonoFont,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = kuro.textMuted
-                                                        )
+                                                    }
+                                                    if (mIdx < optimizableMangas.lastIndex) {
+                                                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                                     }
                                                 }
                                             }
@@ -2451,7 +2376,7 @@ fun SettingsScreen(
                                             onOptimizeMangasStorage(selectedOptimizeIds.toSet(), currentPreset)
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
@@ -2498,12 +2423,12 @@ fun SettingsScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         VideoCompressionPreset.entries.forEach { preset ->
-                                            FilterChip(
+                                            SettingsHairlineOption(
+                                                label = preset.localizedShortLabel(s),
                                                 selected = currentVideoPreset == preset,
                                                 onClick = {
                                                     onUpdateSettings { it.copy(videoOptimizationPreset = preset.id) }
-                                                },
-                                                label = { Text(preset.localizedShortLabel(s), maxLines = 1, softWrap = false) }
+                                                }
                                             )
                                         }
                                     }
@@ -2568,56 +2493,60 @@ fun SettingsScreen(
                                             modifier = Modifier.padding(vertical = 8.dp)
                                         )
                                     } else {
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        Surface(
+                                            color = kuro.bgElevated,
+                                            shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(max = 220.dp)
-                                                .verticalScroll(rememberScrollState())
+                                                .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                                         ) {
-                                            optimizableVideos.forEach { v ->
-                                                val checked = selectedVideoOptimizeIds.contains(v.id)
-                                                val resLabel = if (v.width > 0 && v.height > 0) "${v.width}×${v.height}" else "MP4"
-                                                val durLabel = if (v.durationMs > 0L) formatVideoDuration(v.durationMs) else "--:--"
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(if (checked) kuro.accentSubtle.copy(alpha = 0.45f) else kuro.bgElevated)
-                                                        .border(
-                                                            1.dp,
-                                                            if (checked) kuro.accent.copy(alpha = 0.55f) else kuro.border,
-                                                            RoundedCornerShape(10.dp)
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 220.dp)
+                                                    .verticalScroll(rememberScrollState())
+                                            ) {
+                                                optimizableVideos.forEachIndexed { vIdx, v ->
+                                                    val checked = selectedVideoOptimizeIds.contains(v.id)
+                                                    val resLabel = if (v.width > 0 && v.height > 0) "${v.width}×${v.height}" else "MP4"
+                                                    val durLabel = if (v.durationMs > 0L) formatVideoDuration(v.durationMs) else "--:--"
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .background(if (checked) kuro.accentSubtle.copy(alpha = 0.4f) else Color.Transparent)
+                                                            .clickable(enabled = !isOptimizingVideoStorage) {
+                                                                if (checked) selectedVideoOptimizeIds.remove(v.id) else selectedVideoOptimizeIds.add(v.id)
+                                                            }
+                                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                    ) {
+                                                        Checkbox(
+                                                            checked = checked,
+                                                            enabled = !isOptimizingVideoStorage,
+                                                            onCheckedChange = {
+                                                                if (checked) selectedVideoOptimizeIds.remove(v.id) else selectedVideoOptimizeIds.add(v.id)
+                                                            },
+                                                            colors = CheckboxDefaults.colors(checkedColor = kuro.accent)
                                                         )
-                                                        .clickable(enabled = !isOptimizingVideoStorage) {
-                                                            if (checked) selectedVideoOptimizeIds.remove(v.id) else selectedVideoOptimizeIds.add(v.id)
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = v.title,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = kuro.textPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = "$resLabel · $durLabel · ${MangaStorageOptimizer.formatBytesReadable(v.fileSize)}",
+                                                                fontFamily = KuroMonoFont,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = kuro.textMuted
+                                                            )
                                                         }
-                                                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                                                ) {
-                                                    Checkbox(
-                                                        checked = checked,
-                                                        enabled = !isOptimizingVideoStorage,
-                                                        onCheckedChange = {
-                                                            if (checked) selectedVideoOptimizeIds.remove(v.id) else selectedVideoOptimizeIds.add(v.id)
-                                                        },
-                                                        colors = CheckboxDefaults.colors(checkedColor = kuro.accent)
-                                                    )
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = v.title,
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = kuro.textPrimary,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = "$resLabel · $durLabel · ${MangaStorageOptimizer.formatBytesReadable(v.fileSize)}",
-                                                            fontFamily = KuroMonoFont,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = kuro.textMuted
-                                                        )
+                                                    }
+                                                    if (vIdx < optimizableVideos.lastIndex) {
+                                                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                                     }
                                                 }
                                             }
@@ -2727,59 +2656,63 @@ fun SettingsScreen(
                                             modifier = Modifier.padding(vertical = 8.dp)
                                         )
                                     } else {
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        Surface(
+                                            color = kuro.bgElevated,
+                                            shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(max = 220.dp)
-                                                .verticalScroll(rememberScrollState())
+                                                .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                                         ) {
-                                            mangas.forEach { m ->
-                                                val checked = selectedExportIds.contains(m.id)
-                                                val mb = m.fileSize / (1024f * 1024f)
-                                                val chLabel = if (m.chapters.isNotEmpty()) {
-                                                    s.t("${m.chapters.size} caps.", "${m.chapters.size} ch.")
-                                                } else {
-                                                    s.t("${m.pageCount} págs.", "${m.pageCount} pp.")
-                                                }
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(if (checked) kuro.accentSubtle.copy(alpha = 0.45f) else kuro.bgElevated)
-                                                        .border(
-                                                            1.dp,
-                                                            if (checked) kuro.accent.copy(alpha = 0.55f) else kuro.border,
-                                                            RoundedCornerShape(10.dp)
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 220.dp)
+                                                    .verticalScroll(rememberScrollState())
+                                            ) {
+                                                mangas.forEachIndexed { eIdx, m ->
+                                                    val checked = selectedExportIds.contains(m.id)
+                                                    val mb = m.fileSize / (1024f * 1024f)
+                                                    val chLabel = if (m.chapters.isNotEmpty()) {
+                                                        s.t("${m.chapters.size} caps.", "${m.chapters.size} ch.")
+                                                    } else {
+                                                        s.t("${m.pageCount} págs.", "${m.pageCount} pp.")
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .background(if (checked) kuro.accentSubtle.copy(alpha = 0.4f) else Color.Transparent)
+                                                            .clickable {
+                                                                if (checked) selectedExportIds.remove(m.id) else selectedExportIds.add(m.id)
+                                                            }
+                                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                    ) {
+                                                        Checkbox(
+                                                            checked = checked,
+                                                            onCheckedChange = {
+                                                                if (checked) selectedExportIds.remove(m.id) else selectedExportIds.add(m.id)
+                                                            },
+                                                            colors = CheckboxDefaults.colors(checkedColor = kuro.accent)
                                                         )
-                                                        .clickable {
-                                                            if (checked) selectedExportIds.remove(m.id) else selectedExportIds.add(m.id)
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = m.title,
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = kuro.textPrimary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = "${m.format.ext.uppercase()} · $chLabel · ${String.format("%.1f MB", mb)}",
+                                                                fontFamily = KuroMonoFont,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = kuro.textMuted
+                                                            )
                                                         }
-                                                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                                                ) {
-                                                    Checkbox(
-                                                        checked = checked,
-                                                        onCheckedChange = {
-                                                            if (checked) selectedExportIds.remove(m.id) else selectedExportIds.add(m.id)
-                                                        },
-                                                        colors = CheckboxDefaults.colors(checkedColor = kuro.accent)
-                                                    )
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = m.title,
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = kuro.textPrimary,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = "${m.format.ext.uppercase()} · $chLabel · ${String.format("%.1f MB", mb)}",
-                                                            fontFamily = KuroMonoFont,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = kuro.textMuted
-                                                        )
+                                                    }
+                                                    if (eIdx < mangas.lastIndex) {
+                                                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                                     }
                                                 }
                                             }
@@ -2795,23 +2728,13 @@ fun SettingsScreen(
                                     ) {
                                         BackupExportFormat.entries.forEach { fmt ->
                                             val sel = selectedExportFormat == fmt
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable { selectedExportFormat = fmt }
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                                                    .testTag("export_format_${fmt.ext}")
-                                            ) {
-                                                Text(
-                                                    text = ".${fmt.ext}",
-                                                    fontFamily = KuroMonoFont,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (sel) kuro.accent else kuro.textPrimary
-                                                )
-                                            }
+                                            SettingsHairlineOption(
+                                                label = ".${fmt.ext}",
+                                                selected = sel,
+                                                monospace = true,
+                                                onClick = { selectedExportFormat = fmt },
+                                                modifier = Modifier.testTag("export_format_${fmt.ext}")
+                                            )
                                         }
                                     }
 
@@ -2936,10 +2859,10 @@ fun SettingsScreen(
                                         Box(
                                             contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .size(48.dp)
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(kuro.accentSubtle)
-                                                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(kuro.bgElevated)
+                                                .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                                         ) {
                                             Text(
                                                 text = "讀",
@@ -2950,7 +2873,7 @@ fun SettingsScreen(
                                         }
                                         Column {
                                             Text(
-                                                text = "Kuro Library v2.5.0",
+                                                text = "Kuro Library 3.5",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = kuro.textPrimary
@@ -2971,7 +2894,7 @@ fun SettingsScreen(
                                     Spacer(modifier = Modifier.height(12.dp))
                                     OutlinedButton(
                                         onClick = onReplayOnboarding,
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
@@ -3046,20 +2969,20 @@ fun SettingsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         modifier = Modifier.horizontalScroll(rememberScrollState())
                                     ) {
-                                        FilterChip(
+                                        SettingsHairlineOption(
+                                            label = s.t("Todas (${systemDiagnostics.size})", "All (${systemDiagnostics.size})"),
                                             selected = selectedDiagnosticCategory == null,
-                                            onClick = { selectedDiagnosticCategory = null },
-                                            label = { Text(s.t("Todas (${systemDiagnostics.size})", "All (${systemDiagnostics.size})")) }
+                                            onClick = { selectedDiagnosticCategory = null }
                                         )
                                         KuroErrorCategory.entries.forEach { cat ->
                                             val cnt = errorCounts[cat] ?: 0
                                             if (cnt > 0 || selectedDiagnosticCategory == cat) {
-                                                FilterChip(
+                                                SettingsHairlineOption(
+                                                    label = "${cat.localizedLabel(s)} ($cnt)",
                                                     selected = selectedDiagnosticCategory == cat,
                                                     onClick = {
                                                         selectedDiagnosticCategory = if (selectedDiagnosticCategory == cat) null else cat
-                                                    },
-                                                    label = { Text("${cat.localizedLabel(s)} ($cnt)") }
+                                                    }
                                                 )
                                             }
                                         }
@@ -3070,9 +2993,9 @@ fun SettingsScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .clip(RoundedCornerShape(10.dp))
                                                 .background(kuro.bgElevated)
-                                                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                                                .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                                                 .padding(12.dp)
                                         ) {
                                             Text(
@@ -3082,60 +3005,65 @@ fun SettingsScreen(
                                             )
                                         }
                                     } else {
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        Surface(
+                                            color = kuro.bgBase,
+                                            shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(max = 220.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(kuro.bgBase)
-                                                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                                                .verticalScroll(rememberScrollState())
-                                                .padding(10.dp)
+                                                .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                                         ) {
-                                            filteredDiagnostics.take(40).forEach { ev ->
-                                                val sevColor = when (ev.severity) {
-                                                    DiagnosticSeverity.ERROR -> kuro.danger
-                                                    DiagnosticSeverity.WARN -> kuro.warning
-                                                    DiagnosticSeverity.INFO -> kuro.success
-                                                }
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(kuro.bgCard)
-                                                        .padding(8.dp)
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        modifier = Modifier.fillMaxWidth()
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 220.dp)
+                                                    .verticalScroll(rememberScrollState())
+                                            ) {
+                                                val limitedDiag = filteredDiagnostics.take(40)
+                                                limitedDiag.forEachIndexed { evIdx, ev ->
+                                                    val sevColor = when (ev.severity) {
+                                                        DiagnosticSeverity.ERROR -> kuro.danger
+                                                        DiagnosticSeverity.WARN -> kuro.warning
+                                                        DiagnosticSeverity.INFO -> kuro.success
+                                                    }
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 10.dp, vertical = 8.dp)
                                                     ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        ) {
+                                                            Text(
+                                                                text = "${ev.severity.name} · ${ev.operation} · ${ev.stage}",
+                                                                fontFamily = KuroMonoFont,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = sevColor,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            Text(
+                                                                text = buildString {
+                                                                    append(timeFmt.format(Date(ev.timestampMs)))
+                                                                    ev.durationMs?.let { append(" · ${it}ms") }
+                                                                },
+                                                                fontFamily = KuroMonoFont,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = kuro.textMuted
+                                                            )
+                                                        }
+                                                        Spacer(modifier = Modifier.height(2.dp))
                                                         Text(
-                                                            text = "${ev.severity.name} · ${ev.operation} :: ${ev.stage}",
-                                                            fontFamily = KuroMonoFont,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = sevColor,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                        Text(
-                                                            text = buildString {
-                                                                append(timeFmt.format(Date(ev.timestampMs)))
-                                                                ev.durationMs?.let { append(" · ${it}ms") }
-                                                            },
-                                                            fontFamily = KuroMonoFont,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = kuro.textMuted
+                                                            text = ev.message,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = kuro.textSecondary
                                                         )
                                                     }
-                                                    Spacer(modifier = Modifier.height(2.dp))
-                                                    Text(
-                                                        text = ev.message,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = kuro.textSecondary
-                                                    )
+                                                    if (evIdx < limitedDiag.lastIndex) {
+                                                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+                                                    }
                                                 }
                                             }
                                         }
@@ -3692,24 +3620,16 @@ private fun SettingsHubRow(
     val kuro = LocalKuroColors.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 60.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag(testTag)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(kuro.accentSubtle)
-        ) {
-            Icon(icon, contentDescription = null, tint = kuro.accent, modifier = Modifier.size(19.dp))
-        }
+        Icon(icon, contentDescription = null, tint = kuro.accent, modifier = Modifier.size(20.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -3744,7 +3664,7 @@ private fun SettingsSectionCard(
 ) {
     val kuro = LocalKuroColors.current
     KuroSurfaceCard(
-        cornerRadius = 18.dp,
+        cornerRadius = 14.dp,
         contentPadding = 16.dp
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3756,6 +3676,8 @@ private fun SettingsSectionCard(
                 color = kuro.textPrimary
             )
         }
+        Spacer(modifier = Modifier.height(10.dp))
+        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
         Spacer(modifier = Modifier.height(12.dp))
         content()
     }
@@ -3835,12 +3757,7 @@ private fun SettingsDocumentTranslatorCard(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(kuro.bgElevated)
-                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                 Text(
@@ -3875,24 +3792,21 @@ private fun SettingsDocumentTranslatorCard(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
+        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Simple mode card: ready out-of-the-box with zero technical steps
+        // Simple mode summary
         Column(
             verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(kuro.bgElevated)
-                .border(1.dp, Color(0xFF10B981).copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                .padding(12.dp)
+            modifier = Modifier.fillMaxWidth()
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(16.dp))
                 Text(
                     text = s.t("Servicio gratuito integrado disponible desde el inicio", "Built-in free translation ready out of the box"),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF10B981)
+                    color = kuro.success
                 )
             }
             Text(
@@ -3932,14 +3846,12 @@ private fun SettingsDocumentTranslatorCard(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
+        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+        Spacer(modifier = Modifier.height(10.dp))
+
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(kuro.bgElevated)
-                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                .padding(12.dp)
+            modifier = Modifier.fillMaxWidth()
         ) {
             Text(
                 text = s.t("Motor rápido para libros y novelas", "Quick engine for books & novels"),
@@ -3952,28 +3864,26 @@ private fun SettingsDocumentTranslatorCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                FilterChip(
+                SettingsHairlineOption(
+                    label = s.t("Gratuito", "Free"),
                     selected = bookProvider.id == FREE_BUILTIN_PROVIDER_ID,
                     onClick = {
                         onUpdateSettings { it.copy(bookTranslationProviderId = FREE_BUILTIN_PROVIDER_ID) }
                         onShowMessage(s.t("Motor de libros: Gratuito integrado", "Books engine: Built-in free"))
-                    },
-                    label = { Text(s.t("Gratuito", "Free"), maxLines = 1, softWrap = false) }
+                    }
                 )
-                FilterChip(
+                SettingsHairlineOption(
+                    label = "Local",
                     selected = bookProvider.format == TranslationApiFormat.MLKIT_OFFLINE,
                     onClick = {
                         onUpdateSettings { it.copy(bookTranslationProviderId = MLKIT_OFFLINE_PROVIDER_ID) }
                         showOfflineModels = true
                         val activeLabel = activeLocalProseSpec?.shortName ?: s.t("ML Kit nativo", "Native ML Kit")
                         onShowMessage(s.t("Motor de libros: Local ($activeLabel)", "Books engine: Local ($activeLabel)"))
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Default.PhoneAndroid, null, modifier = Modifier.size(15.dp))
-                    },
-                    label = { Text("Local", maxLines = 1, softWrap = false) }
+                    }
                 )
-                FilterChip(
+                SettingsHairlineOption(
+                    label = "Gemini",
                     selected = bookProvider.format == TranslationApiFormat.GEMINI_API,
                     onClick = {
                         onUpdateSettings { it.copy(bookTranslationProviderId = preferredGemini.id) }
@@ -3981,11 +3891,7 @@ private fun SettingsDocumentTranslatorCard(
                             showProviderManager = true
                         }
                         onShowMessage(s.t("Motor de libros: ${preferredGemini.name}", "Books engine: ${preferredGemini.name}"))
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(15.dp))
-                    },
-                    label = { Text("Gemini", maxLines = 1, softWrap = false) }
+                    }
                 )
             }
             Text(
@@ -4273,6 +4179,8 @@ private fun SettingsDocumentTranslatorCard(
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+        Spacer(modifier = Modifier.height(12.dp))
         Text(s.t("Traductor de documentos web", "Web document translator"), style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
         Spacer(modifier = Modifier.height(6.dp))
         FlowRow(
@@ -4281,13 +4189,13 @@ private fun SettingsDocumentTranslatorCard(
             modifier = Modifier.fillMaxWidth()
         ) {
             DocumentTranslationProvider.entries.forEach { provider ->
-                FilterChip(
+                SettingsHairlineOption(
+                    label = provider.localizedLabel(s),
                     selected = selectedWebProvider == provider,
                     onClick = {
                         onUpdateSettings { it.copy(translatorProviderId = provider.id) }
                         onShowMessage(s.t("Traductor predeterminado: ${provider.localizedLabel(s)}", "Default translator: ${provider.localizedLabel(s)}"))
-                    },
-                    label = { Text(provider.localizedLabel(s), maxLines = 1, softWrap = false) }
+                    }
                 )
             }
         }
@@ -4307,7 +4215,8 @@ private fun SettingsDocumentTranslatorCard(
             modifier = Modifier.fillMaxWidth()
         ) {
             SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { lang ->
-                FilterChip(
+                SettingsHairlineOption(
+                    label = lang.localizedLabel(s),
                     selected = settings.webTranslationTargetLang == lang.code,
                     onClick = {
                         onUpdateSettings {
@@ -4317,8 +4226,7 @@ private fun SettingsDocumentTranslatorCard(
                                 readerSettings = it.readerSettings.copy(mangaTranslationTargetLang = lang.code)
                             )
                         }
-                    },
-                    label = { Text(lang.localizedLabel(s), maxLines = 1, softWrap = false) }
+                    }
                 )
             }
         }
@@ -4361,9 +4269,9 @@ private fun BackupActionRow(title: String, subtitle: String, buttonText: String,
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(kuro.bgElevated)
-            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+            .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
             .padding(12.dp)
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
@@ -4375,10 +4283,42 @@ private fun BackupActionRow(title: String, subtitle: String, buttonText: String,
             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
             shape = RoundedCornerShape(10.dp),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            modifier = Modifier.heightIn(min = 42.dp)
+            modifier = Modifier.heightIn(min = 44.dp)
         ) {
-            Text(buttonText, style = MaterialTheme.typography.labelMedium)
+            Text(buttonText, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
         }
+    }
+}
+
+@Composable
+private fun SettingsHairlineOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    monospace: Boolean = false
+) {
+    val kuro = LocalKuroColors.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
+            .border(0.75.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = label,
+            fontFamily = if (monospace) KuroMonoFont else null,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) kuro.accent else kuro.textPrimary,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

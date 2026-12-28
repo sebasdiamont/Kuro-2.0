@@ -59,6 +59,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -271,7 +272,7 @@ fun ImportModal(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(kuro.bgSurface)
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -302,53 +303,68 @@ fun ImportModal(
                     Icon(Icons.Default.Close, "Cerrar", tint = kuro.textMuted)
                 }
             }
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
-            // 3-Tab Switcher
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            // 3-Tab Switcher (Architectural Underline Strip)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(kuro.bgSurface)
-                    .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
             ) {
-                StudioTab.entries.forEach { tab ->
-                    val selected = activeTab == tab
-                    val icon = when (tab) {
-                        StudioTab.IMPORT -> Icons.Default.UploadFile
-                        StudioTab.CREATE_MANGA -> Icons.Default.Collections
-                        StudioTab.CREATE_EPUB -> Icons.AutoMirrored.Filled.MenuBook
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) kuro.accent else kuro.bgCard)
-                            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
-                            .clickable(enabled = !busy) { activeTab = tab }
-                            .padding(horizontal = 8.dp, vertical = 10.dp)
-                            .testTag("studio_tab_${tab.name.lowercase()}")
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = if (selected) Color.White else kuro.textSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) Color.White else kuro.textPrimary,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                ) {
+                    StudioTab.entries.forEach { tab ->
+                        val selected = activeTab == tab
+                        val icon = when (tab) {
+                            StudioTab.IMPORT -> Icons.Default.UploadFile
+                            StudioTab.CREATE_MANGA -> Icons.Default.Collections
+                            StudioTab.CREATE_EPUB -> Icons.AutoMirrored.Filled.MenuBook
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clickable(enabled = !busy) { activeTab = tab }
+                                .testTag("studio_tab_${tab.name.lowercase()}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = if (selected) kuro.accent else kuro.textMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) kuro.textPrimary else kuro.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.78f)
+                                    .height(2.5.dp)
+                                    .background(if (selected) kuro.accent else Color.Transparent)
+                            )
+                        }
                     }
                 }
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
             }
 
             if (isCreating) {
@@ -427,10 +443,10 @@ fun ImportModal(
                                 enabled = !busy,
                                 onClick = { onPickFiles(strategy) },
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 50.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("import_pick_files_button")
                             ) {
                                 Icon(Icons.Default.UploadFile, null, modifier = Modifier.size(18.dp))
@@ -440,10 +456,10 @@ fun ImportModal(
                             OutlinedButton(
                                 enabled = !busy,
                                 onClick = { onPickFolder(strategy) },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 50.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("import_pick_folder_button")
                             ) {
                                 Icon(Icons.Default.CreateNewFolder, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
@@ -461,28 +477,33 @@ fun ImportModal(
 
                         if (queue.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(16.dp))
-                            Text("Cola de importación (${queue.size})", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                            Text(
+                                text = "Cola de importación (${queue.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = KuroMonoFont,
+                                color = kuro.textPrimary
+                            )
                             Spacer(modifier = Modifier.height(8.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                queue.forEach { item ->
-                                    Surface(
-                                        color = kuro.bgCard,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                                    ) {
+                            Surface(
+                                color = kuro.bgCard,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    queue.forEachIndexed { qIdx, item ->
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(10.dp)
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                         ) {
                                             when (item.status) {
                                                 ImportItemStatus.PENDING, ImportItemStatus.PROCESSING ->
-                                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = kuro.accent)
+                                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = kuro.accent)
                                                 ImportItemStatus.SUCCESS ->
-                                                    Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(20.dp))
+                                                    Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(18.dp))
                                                 ImportItemStatus.ERROR ->
-                                                    Icon(Icons.Default.Error, null, tint = kuro.danger, modifier = Modifier.size(20.dp))
+                                                    Icon(Icons.Default.Error, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
                                             }
                                             Spacer(modifier = Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {
@@ -498,6 +519,9 @@ fun ImportModal(
                                                     )
                                                 }
                                             }
+                                        }
+                                        if (qIdx < queue.lastIndex) {
+                                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                         }
                                     }
                                 }
@@ -556,17 +580,17 @@ fun ImportModal(
                                         Box(
                                             contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .clip(RoundedCornerShape(10.dp))
+                                                .heightIn(min = 44.dp)
+                                                .clip(RoundedCornerShape(8.dp))
                                                 .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                .border(0.75.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
                                                 .clickable { mangaDirection = dir }
                                                 .padding(horizontal = 14.dp, vertical = 10.dp)
                                         ) {
                                             Text(
                                                 text = label,
                                                 style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                                 color = if (selected) kuro.accent else kuro.textPrimary,
                                                 maxLines = 1,
                                                 softWrap = false
@@ -831,12 +855,12 @@ fun ImportModal(
                     }
 
                     // Sticky Create Manga Footer
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(kuro.bgSurface)
-                            .border(1.dp, kuro.border)
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         OutlinedButton(
@@ -851,7 +875,7 @@ fun ImportModal(
                                     false
                                 )
                             },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) {
                             Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
@@ -871,7 +895,7 @@ fun ImportModal(
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f).height(48.dp)
                         ) {
                             Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
@@ -1128,12 +1152,12 @@ fun ImportModal(
                     }
 
                     // Sticky Create EPUB Footer
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(kuro.bgSurface)
-                            .border(1.dp, kuro.border)
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         OutlinedButton(
@@ -1148,7 +1172,7 @@ fun ImportModal(
                                     false
                                 )
                             },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
@@ -1168,7 +1192,7 @@ fun ImportModal(
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
@@ -1261,17 +1285,18 @@ private fun FilterPillChip(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(if (selected) kuro.accent else kuro.bgElevated)
-            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(999.dp))
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
+            .border(0.75.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (selected) kuro.bgBase else kuro.textPrimary,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) kuro.accent else kuro.textPrimary,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis
@@ -1291,9 +1316,9 @@ private fun StrategyOptionCard(
     val kuro = LocalKuroColors.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
-            .border(1.5.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(14.dp))
+            .border(0.75.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(12.dp)
     ) {

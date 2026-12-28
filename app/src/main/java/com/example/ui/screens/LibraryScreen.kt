@@ -170,17 +170,16 @@ fun LibraryScreen(
             onSelectSection = onShelfChange
         )
 
-        // Editorial section title + live count badge + clean select toggle
+        // Editorial section title + unboxed tabular count + select toggle
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Text(
@@ -189,39 +188,32 @@ fun LibraryScreen(
                         "manga" -> "Manga"
                         else -> s.t("Tu biblioteca", "Your library")
                     },
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = kuro.textPrimary,
                     maxLines = 1,
                     softWrap = false
                 )
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(kuro.bgElevated)
-                        .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "${displayList.size}",
-                        fontFamily = KuroMonoFont,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.accent,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                Text(
+                    text = s.t(
+                        "${displayList.size} ${if (displayList.size == 1) "título" else "títulos"}",
+                        "${displayList.size} ${if (displayList.size == 1) "title" else "titles"}"
+                    ),
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textMuted,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
             if (displayList.isNotEmpty()) {
                 Surface(
                     color = if (selectionMode) kuro.accent else kuro.bgSurface,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 40.dp)
                         .border(
-                            1.dp,
+                            0.75.dp,
                             if (selectionMode) kuro.accent else kuro.border,
                             RoundedCornerShape(10.dp)
                         )
@@ -235,7 +227,7 @@ fun LibraryScreen(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Checklist,
@@ -245,7 +237,7 @@ fun LibraryScreen(
                         )
                         Text(
                             text = if (selectionMode) s.t("Listo", "Done") else s.t("Seleccionar", "Select"),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = if (selectionMode) Color.White else kuro.textPrimary,
                             maxLines = 1,
@@ -256,14 +248,14 @@ fun LibraryScreen(
             }
         }
 
-        // Sleek horizontal action dock
+        // Clean single-elevation horizontal action bar
         if (!selectionMode) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 6.dp)
+                    .padding(bottom = 8.dp)
             ) {
                 if ((normalizedShelf == "manga" || normalizedShelf == "all") && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
                     item {
@@ -325,17 +317,17 @@ fun LibraryScreen(
 
         AnimatedVisibility(visible = selectionMode) {
             Surface(
-                color = kuro.bgCard,
-                shape = RoundedCornerShape(14.dp),
+                color = kuro.bgSurface,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .border(0.75.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
+                    modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
                 ) {
                     Text(
                         text = s.t("${selectedIds.size} selec.", "${selectedIds.size} sel."),
@@ -796,33 +788,25 @@ private fun LibraryToolPill(
 ) {
     val kuro = LocalKuroColors.current
     Surface(
-        color = if (highlighted) accent.copy(alpha = 0.14f) else kuro.bgCard,
-        shape = RoundedCornerShape(14.dp),
+        color = if (highlighted) accent.copy(alpha = 0.12f) else kuro.bgSurface,
+        shape = RoundedCornerShape(10.dp),
         modifier = Modifier
-            .heightIn(min = 44.dp)
+            .heightIn(min = 42.dp)
             .border(
-                1.dp,
-                if (highlighted) accent.copy(alpha = 0.5f) else kuro.border,
-                RoundedCornerShape(14.dp)
+                0.75.dp,
+                if (highlighted) accent.copy(alpha = 0.48f) else kuro.border,
+                RoundedCornerShape(10.dp)
             )
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(start = 8.dp, end = 12.dp, top = 7.dp, bottom = 7.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(accent.copy(alpha = if (highlighted) 0.22f else 0.14f))
-            ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
-            }
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,

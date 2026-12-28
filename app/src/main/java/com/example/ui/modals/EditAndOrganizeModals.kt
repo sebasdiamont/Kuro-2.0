@@ -30,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,35 @@ import com.example.data.model.StorageType
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 
+@Composable
+private fun OrganizeSelectorOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) kuro.accentSubtle else kuro.bgSurface)
+            .border(0.75.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) kuro.accent else kuro.textSecondary,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditMetadataModal(
@@ -83,7 +113,15 @@ fun EditMetadataModal(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
-        title = { Text("Editar metadatos", color = kuro.textPrimary) },
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Text(
+                "Editar metadatos",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = kuro.textPrimary
+            )
+        },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -98,6 +136,7 @@ fun EditMetadataModal(
                 OutlinedTextField(value = tagsText, onValueChange = { tagsText = it }, label = { Text("Etiquetas (separadas por coma)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Sinopsis") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
 
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 Text("Estado de lectura", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -105,25 +144,11 @@ fun EditMetadataModal(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     ReadingStatus.entries.forEach { st ->
-                        val sel = status == st
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                .clickable { status = st }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = st.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (sel) kuro.accent else kuro.textSecondary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        OrganizeSelectorOption(
+                            label = st.label,
+                            selected = status == st,
+                            onClick = { status = st }
+                        )
                     }
                 }
 
@@ -134,25 +159,11 @@ fun EditMetadataModal(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     ReadingDirection.entries.forEach { dir ->
-                        val sel = direction == dir
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                .clickable { direction = dir }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = dir.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (sel) kuro.accent else kuro.textSecondary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        OrganizeSelectorOption(
+                            label = dir.label,
+                            selected = direction == dir,
+                            onClick = { direction = dir }
+                        )
                     }
                 }
 
@@ -163,39 +174,17 @@ fun EditMetadataModal(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selectedSeriesId == null) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (selectedSeriesId == null) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                .clickable { selectedSeriesId = null }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text("Ninguna", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary, maxLines = 1, softWrap = false)
-                        }
+                        OrganizeSelectorOption(
+                            label = "Ninguna",
+                            selected = selectedSeriesId == null,
+                            onClick = { selectedSeriesId = null }
+                        )
                         seriesList.forEach { ser ->
-                            val sel = selectedSeriesId == ser.id
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { selectedSeriesId = ser.id }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = ser.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (sel) kuro.accent else kuro.textSecondary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            OrganizeSelectorOption(
+                                label = ser.title,
+                                selected = selectedSeriesId == ser.id,
+                                onClick = { selectedSeriesId = ser.id }
+                            )
                         }
                     }
                 }
@@ -244,6 +233,7 @@ fun EditMetadataModal(
                     onDismiss()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.heightIn(min = 48.dp).testTag("edit_meta_save_button")
             ) { Text("Guardar", maxLines = 1, softWrap = false) }
         },
@@ -268,21 +258,37 @@ fun AddToCollectionModal(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
-        title = { Text("Colecciones de \"${manga.title}\"", color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Text(
+                "Colecciones de \"${manga.title}\"",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = kuro.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
         text = {
-            LazyColumn(modifier = Modifier.height(260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(260.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(kuro.bgSurface)
+                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
+            ) {
                 items(collections, key = { it.id }) { col ->
                     val checked = selectedIds.contains(col.id)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(kuro.bgElevated)
+                            .background(if (checked) kuro.accentSubtle.copy(alpha = 0.25f) else kuro.bgSurface)
                             .clickable {
                                 if (checked) selectedIds.remove(col.id) else selectedIds.add(col.id)
                             }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
                         Checkbox(
                             checked = checked,
@@ -299,6 +305,7 @@ fun AddToCollectionModal(
                             }
                         }
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 }
             }
         },
@@ -308,11 +315,15 @@ fun AddToCollectionModal(
                     onSave(selectedIds.toList())
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.heightIn(min = 48.dp)
             ) { Text("Guardar") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar", color = kuro.textSecondary) }
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = kuro.textSecondary)
+            }
         }
     )
 }
@@ -328,67 +339,81 @@ fun ChapterManagerModal(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
-        title = { Text("Capítulos (${manga.chapters.size})", color = kuro.textPrimary) },
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Text(
+                "Capítulos (${manga.chapters.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = kuro.textPrimary
+            )
+        },
         text = {
             if (manga.chapters.isEmpty()) {
                 Text("Este título se lee como un tomo continuo de ${manga.pageCount} páginas.", color = kuro.textSecondary)
             } else {
-                LazyColumn(modifier = Modifier.height(280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(kuro.bgSurface)
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
+                ) {
                     items(manga.chapters, key = { it.id }) { ch ->
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(kuro.bgElevated)
-                                        .padding(10.dp)
-                                ) {
-                                    IconButton(
-                                        onClick = {
-                                            val updated = manga.chapters.map {
-                                                if (it.id == ch.id) it.copy(isRead = !it.isRead) else it
-                                            }
-                                            onUpdateManga(manga.copy(chapters = updated))
-                                        },
-                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (ch.isRead) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                            contentDescription = "Marcar leído",
-                                            tint = if (ch.isRead) kuro.success else kuro.textMuted
-                                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 8.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    val updated = manga.chapters.map {
+                                        if (it.id == ch.id) it.copy(isRead = !it.isRead) else it
                                     }
-                                    val rangeInfo = if (ch.endPage >= ch.startPage && ch.endPage > 0) {
-                                        "Págs. ${ch.startPage}–${ch.endPage} (${ch.pageCount})"
-                                    } else {
-                                        "${ch.pageCount} pág."
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(ch.title, style = MaterialTheme.typography.titleSmall, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("Cap. ${ch.chapterNumber} · $rangeInfo", fontFamily = KuroMonoFont, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
-                                        val chFolder = ch.folderPath
-                                        if (!chFolder.isNullOrBlank()) {
-                                            Text(
-                                                text = chFolder.substringAfterLast("Manga/", chFolder),
-                                                fontFamily = KuroMonoFont,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.textMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            val jumpPage = if (ch.startPage > 0) ch.startPage else ch.currentPage.coerceAtLeast(1)
-                                            onReadChapter(jumpPage)
-                                            onDismiss()
-                                        },
-                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, "Leer capítulo", tint = kuro.accent)
-                                    }
+                                    onUpdateManga(manga.copy(chapters = updated))
+                                },
+                                modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (ch.isRead) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                    contentDescription = "Marcar leído",
+                                    tint = if (ch.isRead) kuro.success else kuro.textMuted
+                                )
+                            }
+                            val rangeInfo = if (ch.endPage >= ch.startPage && ch.endPage > 0) {
+                                "Págs. ${ch.startPage}–${ch.endPage} (${ch.pageCount})"
+                            } else {
+                                "${ch.pageCount} pág."
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(ch.title, style = MaterialTheme.typography.titleSmall, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Cap. ${ch.chapterNumber} · $rangeInfo", fontFamily = KuroMonoFont, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                                val chFolder = ch.folderPath
+                                if (!chFolder.isNullOrBlank()) {
+                                    Text(
+                                        text = chFolder.substringAfterLast("Manga/", chFolder),
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
+                            }
+                            IconButton(
+                                onClick = {
+                                    val jumpPage = if (ch.startPage > 0) ch.startPage else ch.currentPage.coerceAtLeast(1)
+                                    onReadChapter(jumpPage)
+                                    onDismiss()
+                                },
+                                modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                            ) {
+                                Icon(Icons.Default.PlayArrow, "Leer capítulo", tint = kuro.accent)
+                            }
+                        }
+                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     }
                 }
             }
@@ -414,7 +439,15 @@ fun DeleteMangaModal(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
-        title = { Text("Eliminar \"${manga.title}\"", color = kuro.textPrimary) },
+        shape = RoundedCornerShape(16.dp),
+        title = {
+            Text(
+                "Eliminar \"${manga.title}\"",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = kuro.textPrimary
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -429,7 +462,7 @@ fun DeleteMangaModal(
                 if (isInternal) {
                     OutlinedButton(
                         onClick = onDeleteInternalOnly,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -444,6 +477,7 @@ fun DeleteMangaModal(
             Button(
                 onClick = onDeleteComplete,
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.heightIn(min = 48.dp).testTag("delete_complete_button")
             ) { Text("Eliminar completamente", maxLines = 1, softWrap = false) }
         },

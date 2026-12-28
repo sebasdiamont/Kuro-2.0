@@ -91,23 +91,23 @@ fun BoxScope.WebImageSelectionHud(
 
     // Top compact HUD: title, counts, chapter switcher/creator + rename pencil + Cerrar
     Surface(
-        color = kuro.bgCard.copy(alpha = 0.95f),
-        shape = RoundedCornerShape(16.dp),
-        shadowElevation = 8.dp,
+        color = kuro.bgSurface.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(14.dp),
+        shadowElevation = 6.dp,
         modifier = Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 6.dp)
-            .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
             .testTag("web_sel_hud")
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(
@@ -145,25 +145,19 @@ fun BoxScope.WebImageSelectionHud(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(kuro.accentSubtle)
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = if (state.chapters.size > 1) {
-                            s.t("${state.activeChapterCount} cap · ${state.totalSelectedCount} tot", "${state.activeChapterCount} ch · ${state.totalSelectedCount} tot")
-                        } else {
-                            "${state.totalSelectedCount} sel."
-                        },
-                        fontFamily = KuroMonoFont,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.accent,
-                        maxLines = 1
-                    )
-                }
+                Text(
+                    text = if (state.chapters.size > 1) {
+                        s.t("${state.activeChapterCount} cap · ${state.totalSelectedCount} tot", "${state.activeChapterCount} ch · ${state.totalSelectedCount} tot")
+                    } else {
+                        "${state.totalSelectedCount} sel."
+                    },
+                    fontFamily = KuroMonoFont,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.accent,
+                    maxLines = 1,
+                    softWrap = false
+                )
 
                 TextButton(
                     onClick = {
@@ -174,7 +168,7 @@ fun BoxScope.WebImageSelectionHud(
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     modifier = Modifier
-                        .heightIn(min = 32.dp)
+                        .heightIn(min = 36.dp)
                         .testTag("web_sel_close")
                 ) {
                     Icon(
@@ -189,7 +183,8 @@ fun BoxScope.WebImageSelectionHud(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = kuro.danger,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -207,17 +202,18 @@ fun BoxScope.WebImageSelectionHud(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(
-                                if (isSelectedCh) kuro.accent.copy(alpha = 0.20f) else kuro.bgElevated
+                                if (isSelectedCh) kuro.accent.copy(alpha = 0.14f) else kuro.bgElevated
                             )
                             .border(
-                                width = if (isSelectedCh) 1.3.dp else 0.8.dp,
-                                color = if (isSelectedCh) kuro.accent else kuro.border,
-                                shape = RoundedCornerShape(10.dp)
+                                width = if (isSelectedCh) 1.dp else 0.75.dp,
+                                color = if (isSelectedCh) kuro.accent.copy(alpha = 0.85f) else kuro.border,
+                                shape = RoundedCornerShape(8.dp)
                             )
                             .clickable(enabled = !busy) { onSwitchChapter(ch.id) }
-                            .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
                     ) {
                         Text(
                             text = "${ch.title} (${ch.items.size})",
@@ -225,13 +221,14 @@ fun BoxScope.WebImageSelectionHud(
                             fontWeight = if (isSelectedCh) FontWeight.Bold else FontWeight.Medium,
                             color = if (isSelectedCh) kuro.accent else kuro.textPrimary,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.width(4.dp))
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(28.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable(enabled = !busy) {
                                     renamingChapter = ch
@@ -252,11 +249,12 @@ fun BoxScope.WebImageSelectionHud(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(kuro.bgInput)
-                        .border(1.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                        .heightIn(min = 38.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(kuro.bgSurface)
+                        .border(0.75.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
                         .clickable(enabled = !busy) { onAddChapter() }
-                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                         .testTag("web_sel_add_chapter")
                 ) {
                     Icon(
@@ -271,7 +269,8 @@ fun BoxScope.WebImageSelectionHud(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = kuro.accent,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -280,18 +279,18 @@ fun BoxScope.WebImageSelectionHud(
 
     // Bottom discrete action strip: Seleccionar todo, Deseleccionar todo, Descargar + real progress
     Surface(
-        color = kuro.bgCard.copy(alpha = 0.96f),
-        shape = RoundedCornerShape(16.dp),
-        shadowElevation = 10.dp,
+        color = kuro.bgSurface.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(14.dp),
+        shadowElevation = 8.dp,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 8.dp)
-            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+            .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
     ) {
         Column(
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
         ) {
             if (busy) {
                 val done = downloadProgress?.first ?: 0
@@ -350,7 +349,7 @@ fun BoxScope.WebImageSelectionHud(
                 ) {
                     OutlinedButton(
                         onClick = onBackground,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -368,7 +367,7 @@ fun BoxScope.WebImageSelectionHud(
                     }
                     OutlinedButton(
                         onClick = onCancelDownload,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -404,10 +403,11 @@ fun BoxScope.WebImageSelectionHud(
                     ) {
                         OutlinedButton(
                             onClick = onSelectAll,
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 38.dp)
+                                .heightIn(min = 40.dp)
                                 .testTag("web_sel_select_all")
                         ) {
                             Icon(Icons.Default.SelectAll, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
@@ -418,6 +418,7 @@ fun BoxScope.WebImageSelectionHud(
                                 fontWeight = FontWeight.SemiBold,
                                 color = kuro.textPrimary,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -425,10 +426,11 @@ fun BoxScope.WebImageSelectionHud(
                         OutlinedButton(
                             onClick = onDeselectAll,
                             enabled = state.activeChapterCount > 0,
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 38.dp)
+                                .heightIn(min = 40.dp)
                                 .testTag("web_sel_deselect_all")
                         ) {
                             Icon(Icons.Default.RemoveDone, null, tint = kuro.textSecondary, modifier = Modifier.size(15.dp))
@@ -439,6 +441,7 @@ fun BoxScope.WebImageSelectionHud(
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (state.activeChapterCount > 0) kuro.textPrimary else kuro.textMuted,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -454,6 +457,7 @@ fun BoxScope.WebImageSelectionHud(
                         ) {
                             OutlinedButton(
                                 onClick = onFastZip,
+                                shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -472,6 +476,7 @@ fun BoxScope.WebImageSelectionHud(
                                     fontWeight = FontWeight.Bold,
                                     color = kuro.success,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -479,6 +484,7 @@ fun BoxScope.WebImageSelectionHud(
                             Button(
                                 onClick = onDownload,
                                 enabled = state.totalSelectedCount > 0,
+                                shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = kuro.accent,
                                     contentColor = onAccent
@@ -497,6 +503,7 @@ fun BoxScope.WebImageSelectionHud(
                                     fontWeight = FontWeight.Bold,
                                     color = onAccent,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -505,10 +512,11 @@ fun BoxScope.WebImageSelectionHud(
                         OutlinedButton(
                             onClick = onTestAuto1,
                             enabled = state.totalSelectedCount > 0,
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 38.dp)
+                                .heightIn(min = 40.dp)
                                 .testTag("web_sel_test_auto_1")
                         ) {
                             Icon(
@@ -524,6 +532,7 @@ fun BoxScope.WebImageSelectionHud(
                                 fontWeight = FontWeight.Bold,
                                 color = if (state.totalSelectedCount > 0) kuro.accent else kuro.textMuted,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -532,6 +541,7 @@ fun BoxScope.WebImageSelectionHud(
                         Button(
                             onClick = onTestAuto1,
                             enabled = state.totalSelectedCount > 0,
+                            shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = kuro.accent,
                                 contentColor = onAccent
@@ -539,7 +549,7 @@ fun BoxScope.WebImageSelectionHud(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 42.dp)
+                                .heightIn(min = 44.dp)
                                 .testTag("web_sel_download")
                         ) {
                             Icon(Icons.Default.CloudDownload, null, tint = onAccent, modifier = Modifier.size(18.dp))
@@ -550,6 +560,7 @@ fun BoxScope.WebImageSelectionHud(
                                 fontWeight = FontWeight.Bold,
                                 color = onAccent,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -564,6 +575,7 @@ fun BoxScope.WebImageSelectionHud(
         AlertDialog(
             onDismissRequest = { renamingChapter = null },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(s.t("Renombrar capítulo", "Rename chapter"), color = kuro.textPrimary, fontWeight = FontWeight.Bold)
             },
@@ -585,17 +597,18 @@ fun BoxScope.WebImageSelectionHud(
                         }
                         renamingChapter = null
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = kuro.accent,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     )
                 ) {
-                    Text(s.t("Guardar", "Save"))
+                    Text(s.t("Guardar", "Save"), maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { renamingChapter = null }) {
-                    Text(s.t("Cancelar", "Cancel"), color = kuro.textMuted)
+                    Text(s.t("Cancelar", "Cancel"), color = kuro.textMuted, maxLines = 1, softWrap = false)
                 }
             }
         )
@@ -605,6 +618,7 @@ fun BoxScope.WebImageSelectionHud(
         AlertDialog(
             onDismissRequest = { editingMangaTitle = false },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(s.t("Nombre del manga (.cbz)", "Manga title (.cbz)"), color = kuro.textPrimary, fontWeight = FontWeight.Bold)
             },
@@ -626,17 +640,18 @@ fun BoxScope.WebImageSelectionHud(
                         }
                         editingMangaTitle = false
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = kuro.accent,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     )
                 ) {
-                    Text(s.t("Guardar", "Save"))
+                    Text(s.t("Guardar", "Save"), maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { editingMangaTitle = false }) {
-                    Text(s.t("Cancelar", "Cancel"), color = kuro.textMuted)
+                    Text(s.t("Cancelar", "Cancel"), color = kuro.textMuted, maxLines = 1, softWrap = false)
                 }
             }
         )

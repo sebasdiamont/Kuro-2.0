@@ -54,6 +54,7 @@ import com.example.data.aichat.AiChatUncensoredRepoModel
 import com.example.data.aichat.AiChatUrlValidator
 import com.example.data.aichat.AiChatUserPersona
 import com.example.data.aichat.DEFAULT_AI_CHAT_PROVIDERS
+import com.example.data.gen.ChatImageCleanupTarget
 import com.example.data.gen.GeneratedImageRecord
 import com.example.data.gen.GeneratedImageStore
 import com.example.data.model.TranslationApiFormat
@@ -502,7 +503,13 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
 
             val remainingChars = state.characters.filterNot { it.id == characterId }
             store.saveCharacters(remainingChars)
+            val targets = state.conversationSummaries
+                .filter { it.characterId == characterId }
+                .flatMap { sum ->
+                    store.loadConversation(sum.id)?.messages.orEmpty().mapNotNull { it.toCleanupTarget() }
+                }
             var summaries = store.deleteConversationsForCharacter(characterId)
+            GeneratedImageStore.deleteRecordsMatchingChatImages(getApplication(), targets)
 
             val nextChar = if (state.activeCharacterId == characterId) {
                 remainingChars.firstOrNull()
@@ -828,7 +835,14 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             stopGeneration(conversationId)
             val state = _uiState.value
             val summary = state.conversationSummaries.firstOrNull { it.id == conversationId }
+            val loadedConv = if (state.activeConversation?.id == conversationId) {
+                state.activeConversation
+            } else {
+                store.loadConversation(conversationId)
+            }
+            val targets = loadedConv?.messages.orEmpty().mapNotNull { it.toCleanupTarget() }
             var summaries = store.deleteConversation(conversationId)
+            GeneratedImageStore.deleteRecordsMatchingChatImages(getApplication(), targets)
             var activeConv = state.activeConversation
             var newConfig = state.globalConfig
 
@@ -868,8 +882,12 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
     fun clearAllConversations() {
         viewModelScope.launch {
             activeJobs.keys.toList().forEach { stopGeneration(it) }
-            store.deleteAllConversations()
             val state = _uiState.value
+            val targets = state.conversationSummaries.flatMap { sum ->
+                store.loadConversation(sum.id)?.messages.orEmpty().mapNotNull { it.toCleanupTarget() }
+            }
+            store.deleteAllConversations()
+            GeneratedImageStore.deleteRecordsMatchingChatImages(getApplication(), targets)
             val activeChar = state.activeCharacter
             var summaries = emptyList<AiChatConversationSummary>()
             var activeConv: AiChatConversation? = null
@@ -1123,10 +1141,9 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         val conversation = _uiState.value.activeConversation ?: return
         if (_uiState.value.streamingByConversation.containsKey(conversation.id)) return
 
-        val removedImagePath = conversation.messages
-            .firstOrNull { it.id == messageId }
-            ?.generatedImage
-            ?.localFilePath
+        val removedMessage = conversation.messages.firstOrNull { it.id == messageId }
+        val removedImagePath = removedMessage?.generatedImage?.localFilePath
+        val cleanupTarget = removedMessage?.toCleanupTarget()
         val updated = conversation.copy(
             updatedAtMs = System.currentTimeMillis(),
             messages = conversation.messages.filterNot { it.id == messageId }
@@ -1136,6 +1153,9 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             val summaries = store.saveConversation(updated)
             if (!removedImagePath.isNullOrBlank()) {
                 store.deleteManagedMediaIfUnused(removedImagePath, emptySet())
+            }
+            if (cleanupTarget != null) {
+                GeneratedImageStore.deleteRecordsMatchingChatImages(getApplication(), listOf(cleanupTarget))
             }
             _uiState.update {
                 it.copy(
@@ -1278,7 +1298,8 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                         sourceKind = sourceKind,
                         sourceMessageId = sourceMessageId,
                         sourceExcerpt = sourceExcerpt.take(280),
-                        interpretedByAi = interpretedByAi
+                        interpretedByAi = interpretedByAi,
+                        sourceRecordId = record.id
                     )
                 )
                 val updatedConv = conversation.copy(
@@ -2787,5 +2808,18 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         activeJobs.clear()
         AiChatLocalModelEngine.unloadModelAsync()
         super.onCleared()
+    }
+
+    private fun AiChatMessage.toCleanupTarget(): ChatImageCleanupTarget? {
+        val meta = generatedImage ?: return null
+        return ChatImageCleanupTarget(
+            sourceRecordId = meta.sourceRecordId,
+            positivePrompt = meta.positivePrompt,
+            providerId = meta.providerId,
+            seed = meta.seed,
+            width = meta.width,
+            height = meta.height,
+            createdAtMs = createdAtMs
+        )
     }
 }

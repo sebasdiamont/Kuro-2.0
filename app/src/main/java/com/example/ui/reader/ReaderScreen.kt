@@ -76,6 +76,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -888,9 +889,9 @@ fun ReaderScreen(
                             .navigationBarsPadding()
                             .padding(start = 14.dp, bottom = translateFabBottomOffset + 58.dp)
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.Black.copy(alpha = 0.84f))
-                            .border(1.dp, kuro.accent.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.86f))
+                            .border(0.75.dp, kuro.accent.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
                             .clickable {
                                 webtoonScale = 1f
                                 webtoonOffset = Offset.Zero
@@ -931,9 +932,9 @@ fun ReaderScreen(
                             .navigationBarsPadding()
                             .padding(end = 14.dp, bottom = translateFabBottomOffset + 58.dp)
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color.Black.copy(alpha = 0.84f))
-                            .border(1.dp, kuro.accent.copy(alpha = 0.75f), RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.86f))
+                            .border(0.75.dp, kuro.accent.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
                             .clickable {
                                 if (showCascadePill) cascadeAutoScrollPaused = !cascadeAutoScrollPaused
                                 else autoPageAdvancePaused = !autoPageAdvancePaused
@@ -994,128 +995,133 @@ fun ReaderScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .statusBarsPadding()
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                IconButton(
-                                    onClick = { onClose(currentPage) },
-                                    modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("reader_back_button")
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Cerrar lector", tint = Color.White)
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { showJumpDialog = true }
-                                        .padding(horizontal = 4.dp)
-                                ) {
-                                    Text(
-                                        text = manga.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val activeChapLabel = sortedChapters.getOrNull(activeChapterIndex)?.let {
-                                        "Cap. ${it.chapterNumber} · "
-                                    }.orEmpty()
-                                    Text(
-                                        text = "${activeChapLabel}${readerSettings.readingDirection.label} · Pág. $currentPage/$totalPages",
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.accent,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        settingsInitialTab = 0
-                                        showSettingsSheet = true
-                                    },
-                                    modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("reader_settings_button")
-                                ) {
-                                    Icon(Icons.Default.Settings, "Ajustes del lector", tint = Color.White)
-                                }
-                                if (onMinimize != null) {
-                                    IconButton(
-                                        onClick = { onMinimize(currentPage) },
-                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("reader_minimize_button")
-                                    ) {
-                                        Icon(Icons.Default.KeyboardArrowDown, "Minimizar lector", tint = Color.White)
-                                    }
-                                }
-                            }
-
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .statusBarsPadding()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
                             ) {
-                                if (manga.format == SupportedFormat.PDF && onOpenAudiobook != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    IconButton(
+                                        onClick = { onClose(currentPage) },
+                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("reader_back_button")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Cerrar lector", tint = Color.White)
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { showJumpDialog = true }
+                                            .padding(horizontal = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = manga.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val activeChapLabel = sortedChapters.getOrNull(activeChapterIndex)?.let {
+                                            "Cap. ${it.chapterNumber} · "
+                                        }.orEmpty()
+                                        Text(
+                                            text = "${activeChapLabel}${readerSettings.readingDirection.label} · Pág. $currentPage/$totalPages",
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.accent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            settingsInitialTab = 0
+                                            showSettingsSheet = true
+                                        },
+                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("reader_settings_button")
+                                    ) {
+                                        Icon(Icons.Default.Settings, "Ajustes del lector", tint = Color.White)
+                                    }
+                                    if (onMinimize != null) {
+                                        IconButton(
+                                            onClick = { onMinimize(currentPage) },
+                                            modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("reader_minimize_button")
+                                        ) {
+                                            Icon(Icons.Default.KeyboardArrowDown, "Minimizar lector", tint = Color.White)
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                ) {
+                                    if (manga.format == SupportedFormat.PDF && onOpenAudiobook != null) {
+                                        ReaderHudActionPill(
+                                            icon = Icons.Default.Headphones,
+                                            label = "Escuchar",
+                                            accentTint = kuro.accent,
+                                            onClick = { onOpenAudiobook(currentPage) },
+                                            modifier = Modifier.testTag("reader_pdf_audiobook_button")
+                                        )
+                                    }
+                                    if (sortedChapters.isNotEmpty()) {
+                                        ReaderHudActionPill(
+                                            icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                            label = "Capítulos",
+                                            onClick = { showChaptersSheet = true },
+                                            modifier = Modifier.testTag("reader_chapters_button")
+                                        )
+                                    }
                                     ReaderHudActionPill(
-                                        icon = Icons.Default.Headphones,
-                                        label = "Escuchar",
-                                        accentTint = kuro.accent,
-                                        onClick = { onOpenAudiobook(currentPage) },
-                                        modifier = Modifier.testTag("reader_pdf_audiobook_button")
+                                        icon = Icons.Default.GridView,
+                                        label = "Miniaturas",
+                                        onClick = { showThumbnailsSheet = true },
+                                        modifier = Modifier.testTag("reader_thumbnails_button")
+                                    )
+                                    ReaderHudActionPill(
+                                        icon = Icons.Default.BookmarkAdd,
+                                        label = "Marcar",
+                                        onClick = { onAddBookmark(currentPage, null) },
+                                        modifier = Modifier.testTag("reader_add_bookmark_button")
+                                    )
+                                    ReaderHudActionPill(
+                                        icon = Icons.Default.Bookmark,
+                                        label = if (bookmarks.isNotEmpty()) "Marcadores (${bookmarks.size})" else "Marcadores",
+                                        onClick = { showBookmarksSheet = true },
+                                        modifier = Modifier.testTag("reader_bookmarks_button")
+                                    )
+                                    ReaderHudActionPill(
+                                        icon = Icons.AutoMirrored.Filled.RotateRight,
+                                        label = "Rotar ${readerSettings.mangaRotationDeg}°",
+                                        onClick = {
+                                            onUpdateReaderSettings { it.copy(mangaRotationDeg = (it.mangaRotationDeg + 90) % 360) }
+                                        },
+                                        modifier = Modifier.testTag("reader_rotate_button")
+                                    )
+                                    ReaderHudActionPill(
+                                        icon = Icons.Default.Translate,
+                                        label = "Traductor",
+                                        accentTint = if (isTranslationEnabled) kuro.accent else Color.White,
+                                        onClick = {
+                                            settingsInitialTab = 5
+                                            showSettingsSheet = true
+                                        },
+                                        modifier = Modifier.testTag("reader_translator_settings_button")
                                     )
                                 }
-                                if (sortedChapters.isNotEmpty()) {
-                                    ReaderHudActionPill(
-                                        icon = Icons.AutoMirrored.Filled.FormatListBulleted,
-                                        label = "Capítulos",
-                                        onClick = { showChaptersSheet = true },
-                                        modifier = Modifier.testTag("reader_chapters_button")
-                                    )
-                                }
-                                ReaderHudActionPill(
-                                    icon = Icons.Default.GridView,
-                                    label = "Miniaturas",
-                                    onClick = { showThumbnailsSheet = true },
-                                    modifier = Modifier.testTag("reader_thumbnails_button")
-                                )
-                                ReaderHudActionPill(
-                                    icon = Icons.Default.BookmarkAdd,
-                                    label = "Marcar",
-                                    onClick = { onAddBookmark(currentPage, null) },
-                                    modifier = Modifier.testTag("reader_add_bookmark_button")
-                                )
-                                ReaderHudActionPill(
-                                    icon = Icons.Default.Bookmark,
-                                    label = if (bookmarks.isNotEmpty()) "Marcadores (${bookmarks.size})" else "Marcadores",
-                                    onClick = { showBookmarksSheet = true },
-                                    modifier = Modifier.testTag("reader_bookmarks_button")
-                                )
-                                ReaderHudActionPill(
-                                    icon = Icons.AutoMirrored.Filled.RotateRight,
-                                    label = "Rotar ${readerSettings.mangaRotationDeg}°",
-                                    onClick = {
-                                        onUpdateReaderSettings { it.copy(mangaRotationDeg = (it.mangaRotationDeg + 90) % 360) }
-                                    },
-                                    modifier = Modifier.testTag("reader_rotate_button")
-                                )
-                                ReaderHudActionPill(
-                                    icon = Icons.Default.Translate,
-                                    label = "Traductor",
-                                    accentTint = if (isTranslationEnabled) kuro.accent else Color.White,
-                                    onClick = {
-                                        settingsInitialTab = 5
-                                        showSettingsSheet = true
-                                    },
-                                    modifier = Modifier.testTag("reader_translator_settings_button")
-                                )
                             }
+                            HorizontalDivider(thickness = 0.75.dp, color = Color.White.copy(alpha = 0.14f))
                         }
                     }
                 }
@@ -1213,9 +1219,9 @@ fun ReaderScreen(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(36.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color(0xFF14141B).copy(alpha = 0.78f))
-                            .border(1.dp, kuro.accent.copy(alpha = 0.85f), RoundedCornerShape(50))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF14141B).copy(alpha = 0.82f))
+                            .border(0.75.dp, kuro.accent.copy(alpha = 0.85f), RoundedCornerShape(10.dp))
                             .clickable {
                                 isTranslationEnabled = false
                                 translationCoordinator.stopAndClearSession()
@@ -1244,135 +1250,142 @@ fun ReaderScreen(
                         color = kuro.bgBase.copy(alpha = 0.90f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(thickness = 0.75.dp, color = Color.White.copy(alpha = 0.14f))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                IconButton(
-                                    enabled = currentPage > 1,
-                                    onClick = { currentPage = (currentPage - 1).coerceAtLeast(1) },
-                                    modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.AutoMirrored.Filled.NavigateBefore, "Anterior", tint = Color.White)
-                                }
-                                Slider(
-                                    value = currentPage.toFloat(),
-                                    onValueChange = { currentPage = it.toInt().coerceIn(1, totalPages) },
-                                    valueRange = 1f..totalPages.coerceAtLeast(1).toFloat(),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = kuro.accent,
-                                        activeTrackColor = kuro.accent,
-                                        inactiveTrackColor = Color.DarkGray
-                                    ),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(
-                                    enabled = currentPage < totalPages,
-                                    onClick = { currentPage = (currentPage + 1).coerceAtMost(totalPages) },
-                                    modifier = Modifier.defaultMinSize(48.dp, 48.dp)
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.NavigateNext, "Siguiente", tint = Color.White)
-                                }
-                            }
-
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.White.copy(alpha = 0.14f))
-                                        .clickable { showJumpDialog = true }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                                        .testTag("reader_jump_pill")
-                                ) {
-                                    Text(
-                                        text = "# $currentPage / $totalPages",
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false
+                                    IconButton(
+                                        enabled = currentPage > 1,
+                                        onClick = { currentPage = (currentPage - 1).coerceAtLeast(1) },
+                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.NavigateBefore, "Anterior", tint = Color.White)
+                                    }
+                                    Slider(
+                                        value = currentPage.toFloat(),
+                                        onValueChange = { currentPage = it.toInt().coerceIn(1, totalPages) },
+                                        valueRange = 1f..totalPages.coerceAtLeast(1).toFloat(),
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = kuro.accent,
+                                            activeTrackColor = kuro.accent,
+                                            inactiveTrackColor = Color.DarkGray
+                                        ),
+                                        modifier = Modifier.weight(1f)
                                     )
-                                }
-                                if (sortedChapters.size > 1) {
-                                    val hasPrevCh = activeChapterIndex > 0
-                                    val hasNextCh = activeChapterIndex in 0 until sortedChapters.lastIndex
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(Color.White.copy(alpha = if (hasPrevCh) 0.16f else 0.06f))
-                                            .clickable(enabled = hasPrevCh) {
-                                                val target = sortedChapters[activeChapterIndex - 1]
-                                                currentPage = chapterStartPage(target).coerceIn(1, totalPages)
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                                            .testTag("reader_prev_chapter_button")
+                                    IconButton(
+                                        enabled = currentPage < totalPages,
+                                        onClick = { currentPage = (currentPage + 1).coerceAtMost(totalPages) },
+                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                                     ) {
-                                        Text(
-                                            text = "« Cap.",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (hasPrevCh) Color.White else Color.Gray,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(kuro.accent.copy(alpha = if (hasNextCh) 0.85f else 0.25f))
-                                            .clickable(enabled = hasNextCh) {
-                                                val target = sortedChapters[activeChapterIndex + 1]
-                                                currentPage = chapterStartPage(target).coerceIn(1, totalPages)
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                                            .testTag("reader_next_chapter_button")
-                                    ) {
-                                        Text(
-                                            text = "Cap. »",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (hasNextCh) Color.White else Color.Gray,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
+                                        Icon(Icons.AutoMirrored.Filled.NavigateNext, "Siguiente", tint = Color.White)
                                     }
                                 }
 
-                                ReadingDirection.entries.forEach { dir ->
-                                    val sel = readerSettings.readingDirection == dir
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (sel) kuro.accent else Color.White.copy(alpha = 0.12f))
-                                            .clickable {
-                                                onUpdateReaderSettings { it.copy(readingDirection = dir) }
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color.White.copy(alpha = 0.12f))
+                                            .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(10.dp))
+                                            .clickable { showJumpDialog = true }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                                            .testTag("reader_jump_pill")
                                     ) {
                                         Text(
-                                            text = dir.label,
+                                            text = "# $currentPage / $totalPages",
+                                            fontFamily = KuroMonoFont,
                                             style = MaterialTheme.typography.labelMedium,
                                             color = Color.White,
                                             maxLines = 1,
                                             softWrap = false
                                         )
+                                    }
+                                    if (sortedChapters.size > 1) {
+                                        val hasPrevCh = activeChapterIndex > 0
+                                        val hasNextCh = activeChapterIndex in 0 until sortedChapters.lastIndex
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color.White.copy(alpha = if (hasPrevCh) 0.14f else 0.05f))
+                                                .border(0.75.dp, Color.White.copy(alpha = if (hasPrevCh) 0.2f else 0.08f), RoundedCornerShape(10.dp))
+                                                .clickable(enabled = hasPrevCh) {
+                                                    val target = sortedChapters[activeChapterIndex - 1]
+                                                    currentPage = chapterStartPage(target).coerceIn(1, totalPages)
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                                .testTag("reader_prev_chapter_button")
+                                        ) {
+                                            Text(
+                                                text = "« Cap.",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (hasPrevCh) Color.White else Color.Gray,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(kuro.accent.copy(alpha = if (hasNextCh) 0.85f else 0.25f))
+                                                .border(0.75.dp, Color.White.copy(alpha = if (hasNextCh) 0.25f else 0.08f), RoundedCornerShape(10.dp))
+                                                .clickable(enabled = hasNextCh) {
+                                                    val target = sortedChapters[activeChapterIndex + 1]
+                                                    currentPage = chapterStartPage(target).coerceIn(1, totalPages)
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                                .testTag("reader_next_chapter_button")
+                                        ) {
+                                            Text(
+                                                text = "Cap. »",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (hasNextCh) Color.White else Color.Gray,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+
+                                    ReadingDirection.entries.forEach { dir ->
+                                        val sel = readerSettings.readingDirection == dir
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (sel) kuro.accent else Color.White.copy(alpha = 0.10f))
+                                                .border(0.75.dp, if (sel) Color.White.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    onUpdateReaderSettings { it.copy(readingDirection = dir) }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        ) {
+                                            Text(
+                                                text = dir.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1386,7 +1399,8 @@ fun ReaderScreen(
                     AlertDialog(
                         onDismissRequest = { showJumpDialog = false },
                         containerColor = kuro.bgCard,
-                        title = { Text("Ir a página (1 - $totalPages)", color = kuro.textPrimary) },
+                        shape = RoundedCornerShape(16.dp),
+                        title = { Text("Ir a página (1 - $totalPages)", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
                         text = {
                             OutlinedTextField(
                                 value = inputPage,
@@ -1403,11 +1417,12 @@ fun ReaderScreen(
                                     if (p != null) currentPage = p
                                     showJumpDialog = false
                                 },
+                                shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                            ) { Text("Ir") }
+                            ) { Text("Ir", maxLines = 1, softWrap = false) }
                         },
                         dismissButton = {
-                            TextButton(onClick = { showJumpDialog = false }) { Text("Cancelar", color = kuro.textSecondary) }
+                            TextButton(onClick = { showJumpDialog = false }) { Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false) }
                         }
                     )
                 }
@@ -1438,8 +1453,10 @@ fun ReaderScreen(
                                         onAddBookmark(currentPage, noteText.trim().takeIf { it.isNotEmpty() })
                                         noteText = ""
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                                ) { Text("Guardar") }
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("Guardar", maxLines = 1, softWrap = false) }
                             }
                             Spacer(modifier = Modifier.height(12.dp))
                             if (bookmarks.isEmpty()) {
@@ -1453,6 +1470,7 @@ fun ReaderScreen(
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(kuro.bgElevated)
+                                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                                 .clickable {
                                                     currentPage = bm.pageNumber.coerceIn(1, totalPages)
                                                     showBookmarksSheet = false
@@ -1482,6 +1500,7 @@ fun ReaderScreen(
                             AlertDialog(
                                 onDismissRequest = { confirmDeleteBookmarkId = null },
                                 containerColor = kuro.bgCard,
+                                shape = RoundedCornerShape(16.dp),
                                 title = { Text("¿Eliminar marcador?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
                                 text = { Text("Se borrará el marcador de la página $confirmDeleteBookmarkPage.", color = kuro.textSecondary) },
                                 confirmButton = {
@@ -1490,12 +1509,13 @@ fun ReaderScreen(
                                             onDeleteBookmark(targetBmId)
                                             confirmDeleteBookmarkId = null
                                         },
+                                        shape = RoundedCornerShape(10.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                                    ) { Text("Eliminar") }
+                                    ) { Text("Eliminar", maxLines = 1, softWrap = false) }
                                 },
                                 dismissButton = {
                                     TextButton(onClick = { confirmDeleteBookmarkId = null }) {
-                                        Text("Cancelar", color = kuro.textSecondary)
+                                        Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                                     }
                                 }
                             )
@@ -1528,7 +1548,7 @@ fun ReaderScreen(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(10.dp))
-                                            .border(if (isCurrent) 2.dp else 1.dp, if (isCurrent) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .border(if (isCurrent) 1.5.dp else 0.75.dp, if (isCurrent) kuro.accent else kuro.borderSubtle, RoundedCornerShape(10.dp))
                                             .clickable {
                                                 currentPage = pageNum
                                                 showThumbnailsSheet = false
@@ -1591,7 +1611,7 @@ fun ReaderScreen(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(if (active) kuro.accentSubtle else kuro.bgElevated)
-                                            .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                                            .border(if (active) 1.25.dp else 0.75.dp, if (active) kuro.accent else kuro.borderSubtle, RoundedCornerShape(12.dp))
                                             .clickable {
                                                 currentPage = startP
                                                 showChaptersSheet = false
@@ -1729,6 +1749,7 @@ fun ReaderScreen(
                     AlertDialog(
                         onDismissRequest = { editingBubbleRequest = null },
                         containerColor = kuro.bgCard,
+                        shape = RoundedCornerShape(16.dp),
                         title = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1758,7 +1779,7 @@ fun ReaderScreen(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(kuro.bgElevated)
-                                            .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                             .padding(10.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
@@ -1795,13 +1816,14 @@ fun ReaderScreen(
                                     )
                                     editingBubbleRequest = null
                                 },
+                                shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                 modifier = Modifier.testTag("manga_edit_bubble_save")
-                            ) { Text("Guardar") }
+                            ) { Text("Guardar", maxLines = 1, softWrap = false) }
                         },
                         dismissButton = {
                             TextButton(onClick = { editingBubbleRequest = null }) {
-                                Text("Cancelar", color = kuro.textSecondary)
+                                Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                             }
                         }
                     )
@@ -1812,6 +1834,7 @@ fun ReaderScreen(
                     AlertDialog(
                         onDismissRequest = { confirmReprocessWithManualEdits = false },
                         containerColor = kuro.bgCard,
+                        shape = RoundedCornerShape(16.dp),
                         title = {
                             Text(
                                 text = "Ediciones manuales detectadas",
@@ -1836,17 +1859,18 @@ fun ReaderScreen(
                                             overwriteManualEdits = false
                                         )
                                     },
+                                    shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Conservar ediciones manuales")
+                                    Text("Conservar ediciones manuales", maxLines = 1, softWrap = false)
                                 }
                                 Row(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     TextButton(onClick = { confirmReprocessWithManualEdits = false }) {
-                                        Text("Cancelar", color = kuro.textSecondary)
+                                        Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                                     }
                                     TextButton(
                                         onClick = {
@@ -1857,7 +1881,7 @@ fun ReaderScreen(
                                             )
                                         }
                                     ) {
-                                        Text("Sobrescribir todo", color = kuro.danger)
+                                        Text("Sobrescribir todo", color = kuro.danger, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -2244,9 +2268,9 @@ private fun ReaderHudActionPill(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.10f))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(0.75.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {

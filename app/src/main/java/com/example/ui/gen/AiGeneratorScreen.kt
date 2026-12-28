@@ -63,8 +63,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -119,6 +117,7 @@ import com.example.data.gen.GeneratedImageStore
 import com.example.data.gen.ImageAspectOption
 import com.example.data.gen.ImageProviderKind
 import com.example.data.gen.ImageProviderProfile
+import com.example.ui.components.KuroHairlineChip
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import java.text.SimpleDateFormat
@@ -187,21 +186,12 @@ fun AiGeneratorScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(kuro.accentSubtle)
-                                .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(11.dp))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                tint = kuro.accent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = kuro.accent,
+                            modifier = Modifier.size(22.dp)
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Generador IA",
@@ -224,6 +214,7 @@ fun AiGeneratorScreen(
                             Text(
                                 text = subtitleText,
                                 style = MaterialTheme.typography.labelSmall,
+                                fontFamily = KuroMonoFont,
                                 color = if (activeProvider.kind != ImageProviderKind.LOCAL_ONNX || readyModelsCount > 0) kuro.success else kuro.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -239,7 +230,7 @@ fun AiGeneratorScreen(
                                 color = kuro.bgCard,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
-                                    .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { onOpenEnhancer() }
                             ) {
@@ -260,7 +251,8 @@ fun AiGeneratorScreen(
                                         fontWeight = FontWeight.SemiBold,
                                         color = kuro.textPrimary,
                                         maxLines = 1,
-                                        softWrap = false
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -295,8 +287,8 @@ fun AiGeneratorScreen(
                                 .weight(1f)
                                 .heightIn(min = 40.dp)
                                 .border(
-                                    1.dp,
-                                    if (active) kuro.accent else kuro.border,
+                                    if (active) 1.25.dp else 0.75.dp,
+                                    if (active) kuro.accent else kuro.borderSubtle,
                                     RoundedCornerShape(10.dp)
                                 )
                                 .clip(RoundedCornerShape(10.dp))
@@ -317,7 +309,7 @@ fun AiGeneratorScreen(
                         }
                     }
                 }
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
             }
         }
 
@@ -329,7 +321,7 @@ fun AiGeneratorScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -580,7 +572,7 @@ private fun CreateSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(
-                        1.dp,
+                        0.75.dp,
                         when {
                             missingRequiredKey -> kuro.warning.copy(alpha = 0.55f)
                             isModelReady -> kuro.success.copy(alpha = 0.45f)
@@ -657,12 +649,18 @@ private fun CreateSection(
                             }
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            TextButton(onClick = onOpenProviderPicker) {
-                                Text("Proveedor")
+                            TextButton(
+                                onClick = onOpenProviderPicker,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text("Proveedor", maxLines = 1, softWrap = false)
                             }
                             if (isLocalOnnx) {
-                                TextButton(onClick = if (isModelReady) onOpenModelPicker else onGoToModels) {
-                                    Text(if (isModelReady) "Modelo" else "Descargar")
+                                TextButton(
+                                    onClick = if (isModelReady) onOpenModelPicker else onGoToModels,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(if (isModelReady) "Modelo" else "Descargar", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -675,10 +673,10 @@ private fun CreateSection(
                             modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
                             activeProvider.availableModels.take(12).forEach { m ->
-                                FilterChip(
+                                KuroHairlineChip(
+                                    label = m,
                                     selected = currentRemoteModel == m,
-                                    onClick = { onSelectProviderModel(activeProvider.id, m) },
-                                    label = { Text(m, fontSize = 11.sp) }
+                                    onClick = { onSelectProviderModel(activeProvider.id, m) }
                                 )
                             }
                         }
@@ -694,7 +692,7 @@ private fun CreateSection(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -707,6 +705,7 @@ private fun CreateSection(
                         placeholder = { Text("Ej.: cyberpunk samurai standing in rain, neon reflections, sharp focus") },
                         minLines = 3,
                         maxLines = 6,
+                        shape = RoundedCornerShape(10.dp),
                         colors = kuroFieldColors(),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -718,6 +717,7 @@ private fun CreateSection(
                         label = { Text("Qué evitar (Prompt negativo)") },
                         minLines = 1,
                         maxLines = 3,
+                        shape = RoundedCornerShape(10.dp),
                         colors = kuroFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -731,14 +731,10 @@ private fun CreateSection(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(GenModelCatalog.stylePresets, key = { it.id }) { style ->
                             val selected = style.id == state.selectedStyleId
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = style.labelEs,
                                 selected = selected,
-                                onClick = { onSelectStyle(style.id) },
-                                label = { Text(style.labelEs, maxLines = 1) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                )
+                                onClick = { onSelectStyle(style.id) }
                             )
                         }
                     }
@@ -754,7 +750,7 @@ private fun CreateSection(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -783,10 +779,13 @@ private fun CreateSection(
                                 )
                             }
                             if (state.referenceImageUri == null) {
-                                OutlinedButton(onClick = onPickReferenceImage) {
+                                OutlinedButton(
+                                    onClick = onPickReferenceImage,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
                                     Icon(Icons.Default.AddPhotoAlternate, null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Elegir")
+                                    Text("Elegir", maxLines = 1, softWrap = false)
                                 }
                             } else {
                                 IconButton(onClick = onClearReferenceImage) {
@@ -807,7 +806,7 @@ private fun CreateSection(
                                     modifier = Modifier
                                         .size(64.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -836,7 +835,7 @@ private fun CreateSection(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -853,10 +852,13 @@ private fun CreateSection(
                             fontWeight = FontWeight.SemiBold,
                             color = kuro.textPrimary
                         )
-                        TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                        TextButton(
+                            onClick = { showAdvanced = !showAdvanced },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
                             Icon(Icons.Default.Tune, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(if (showAdvanced) "Menos ajustes" else "Avanzado")
+                            Text(if (showAdvanced) "Menos ajustes" else "Avanzado", maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -872,27 +874,19 @@ private fun CreateSection(
                         if (isLocalOnnx) {
                             resOptions.forEach { preset ->
                                 val selected = preset.id == state.selectedResolutionId
-                                FilterChip(
+                                KuroHairlineChip(
+                                    label = preset.label,
                                     selected = selected,
-                                    onClick = { onSelectResolution(preset.id) },
-                                    label = { Text(preset.label, fontSize = 11.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = kuro.accentSubtle,
-                                        selectedLabelColor = kuro.accent
-                                    )
+                                    onClick = { onSelectResolution(preset.id) }
                                 )
                             }
                         } else {
                             activeProvider.resolvedAspectOptions().forEach { aspect ->
                                 val selected = aspect == state.selectedAspectOption
-                                FilterChip(
+                                KuroHairlineChip(
+                                    label = aspect.label,
                                     selected = selected,
-                                    onClick = { onSelectAspect(aspect) },
-                                    label = { Text(aspect.label, fontSize = 11.sp) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = kuro.accentSubtle,
-                                        selectedLabelColor = kuro.accent
-                                    )
+                                    onClick = { onSelectAspect(aspect) }
                                 )
                             }
                         }
@@ -907,10 +901,10 @@ private fun CreateSection(
                             Text("Cantidad de imágenes", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 (1..activeProvider.maxBatchCount.coerceIn(1, 4)).forEach { n ->
-                                    FilterChip(
+                                    KuroHairlineChip(
+                                        label = "$n",
                                         selected = state.batchCount == n,
-                                        onClick = { onUpdateBatchCount(n) },
-                                        label = { Text("$n") }
+                                        onClick = { onUpdateBatchCount(n) }
                                     )
                                 }
                             }
@@ -978,10 +972,10 @@ private fun CreateSection(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 GenSchedulerType.entries.forEach { sched ->
-                                    FilterChip(
+                                    KuroHairlineChip(
+                                        label = sched.name,
                                         selected = state.scheduler == sched,
-                                        onClick = { onUpdateScheduler(sched) },
-                                        label = { Text(sched.name, fontSize = 11.sp) }
+                                        onClick = { onUpdateScheduler(sched) }
                                     )
                                 }
                             }
@@ -997,6 +991,7 @@ private fun CreateSection(
                                     label = { Text("Semilla") },
                                     placeholder = { Text("Aleatoria") },
                                     singleLine = true,
+                                    shape = RoundedCornerShape(10.dp),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     colors = kuroFieldColors(),
                                     modifier = Modifier.weight(1f)
@@ -1023,7 +1018,7 @@ private fun CreateSection(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.danger.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                        .border(0.75.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1049,7 +1044,7 @@ private fun CreateSection(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                        .border(0.75.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1080,8 +1075,8 @@ private fun CreateSection(
                             trackColor = kuro.bgElevated,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp))
                         )
                         val timing = buildString {
                             val elapsed = ((prog?.elapsedMs ?: 0L) / 1000.0)
@@ -1090,16 +1085,22 @@ private fun CreateSection(
                                 append(" · Restante est.: ~${(rem / 1000.0).roundToInt()} s")
                             }
                         }
-                        Text(timing, style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                        Text(
+                            text = timing,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = KuroMonoFont,
+                            color = kuro.textSecondary
+                        )
                         prog?.thermalNote?.let { note ->
                             Text(note, style = MaterialTheme.typography.labelSmall, color = kuro.warning)
                         }
                         OutlinedButton(
                             onClick = onCancelGeneration,
+                            shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = kuro.danger),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Cancelar generación")
+                            Text("Cancelar generación", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1118,6 +1119,7 @@ private fun CreateSection(
                 }
                 Button(
                     onClick = ctaAction,
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isModelReady && !missingRequiredKey) kuro.accent else kuro.bgElevated,
                         contentColor = if (isModelReady && !missingRequiredKey) Color.White else kuro.textPrimary
@@ -1133,7 +1135,7 @@ private fun CreateSection(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text(text = ctaLabel, fontWeight = FontWeight.Bold)
+                    Text(text = ctaLabel, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -1147,7 +1149,7 @@ private fun CreateSection(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1180,20 +1182,32 @@ private fun CreateSection(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            OutlinedButton(onClick = { onExportRecord(rec) }, modifier = Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { onExportRecord(rec) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Icon(Icons.Default.SaveAlt, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Guardar", maxLines = 1)
+                                Text("Guardar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
-                            OutlinedButton(onClick = { onShareRecord(rec) }, modifier = Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { onShareRecord(rec) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Icon(Icons.Default.Share, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Compartir", maxLines = 1)
+                                Text("Compartir", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
-                            OutlinedButton(onClick = { onReuseRecord(rec) }, modifier = Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = { onReuseRecord(rec) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Reusar", maxLines = 1)
+                                Text("Reusar", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1280,7 +1294,7 @@ private fun ModelsAndDeviceSection(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                            .border(if (active) 1.25.dp else 0.75.dp, if (active) kuro.accent else kuro.borderSubtle, RoundedCornerShape(10.dp))
                             .clip(RoundedCornerShape(10.dp))
                             .clickable { onSelectSubTab(subTab) }
                     ) {
@@ -1291,6 +1305,7 @@ private fun ModelsAndDeviceSection(
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 color = if (active) kuro.accent else kuro.textSecondary,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1355,6 +1370,7 @@ private fun ModelsAndDeviceSection(
                         leadingIcon = { Icon(Icons.Default.Search, null) },
                         placeholder = { Text("Buscar por nombre, familia (Tiny-SD, SD 1.5, DreamShaper)...") },
                         singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
                         colors = kuroFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1362,26 +1378,26 @@ private fun ModelsAndDeviceSection(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.horizontalScroll(rememberScrollState())
                     ) {
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = "Solo descargados",
                             selected = state.onlyDownloadedFilter,
-                            onClick = onToggleDownloadedOnly,
-                            label = { Text("Solo descargados") }
+                            onClick = onToggleDownloadedOnly
                         )
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = "Mostrar incompatibles",
                             selected = state.showIncompatibleCatalog,
-                            onClick = onToggleShowIncompatible,
-                            label = { Text("Mostrar incompatibles") }
+                            onClick = onToggleShowIncompatible
                         )
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = "Todas las especialidades",
                             selected = state.selectedSpecialty == null,
-                            onClick = { onSelectSpecialty(null) },
-                            label = { Text("Todas las especialidades") }
+                            onClick = { onSelectSpecialty(null) }
                         )
                         GenSpecialty.entries.forEach { spec ->
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = spec.labelEs,
                                 selected = state.selectedSpecialty == spec,
-                                onClick = { onSelectSpecialty(if (state.selectedSpecialty == spec) null else spec) },
-                                label = { Text(spec.labelEs) }
+                                onClick = { onSelectSpecialty(if (state.selectedSpecialty == spec) null else spec) }
                             )
                         }
                     }
@@ -1422,7 +1438,7 @@ private fun DeviceCapabilitiesCard(
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -1459,7 +1475,7 @@ private fun DeviceCapabilitiesCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.padding(top = 10.dp)
                 ) {
-                    HorizontalDivider(color = kuro.border)
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     Spacer(Modifier.height(4.dp))
                     DeviceSpecRow("Procesador / SoC", "${device.socOrHardware} (${device.cpuCores} núcleos)")
                     DeviceSpecRow("GPU / OpenGL ES", device.gpuRenderer)
@@ -1545,7 +1561,7 @@ private fun CustomModelImportCard(
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -1586,6 +1602,7 @@ private fun CustomModelImportCard(
                         onValueChange = onInputChange,
                         label = { Text("URL o repo (ej. RanaLLC/DreamShaper8 o Civitai)") },
                         singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
                         colors = kuroFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1596,24 +1613,33 @@ private fun CustomModelImportCard(
                         Button(
                             onClick = onInspectRemote,
                             enabled = !isInspecting,
+                            shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                             modifier = Modifier.weight(1f)
                         ) {
                             if (isInspecting) {
                                 CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                             } else {
-                                Text("Analizar enlace")
+                                Text("Analizar enlace", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        OutlinedButton(onClick = onPickLocalFile, enabled = !isInspecting) {
+                        OutlinedButton(
+                            onClick = onPickLocalFile,
+                            enabled = !isInspecting,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
                             Icon(Icons.Default.UploadFile, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Archivo")
+                            Text("Archivo", maxLines = 1, softWrap = false)
                         }
-                        OutlinedButton(onClick = onPickLocalFolder, enabled = !isInspecting) {
+                        OutlinedButton(
+                            onClick = onPickLocalFolder,
+                            enabled = !isInspecting,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
                             Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Carpeta")
+                            Text("Carpeta", maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -1628,7 +1654,7 @@ private fun CustomModelImportCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
-                                    1.dp,
+                                    0.75.dp,
                                     if (res.isCompatible) kuro.success.copy(alpha = 0.5f) else kuro.warning.copy(alpha = 0.5f),
                                     RoundedCornerShape(10.dp)
                                 )
@@ -1646,6 +1672,7 @@ private fun CustomModelImportCard(
                                 Text(
                                     text = "Arquitectura: ${res.architecture.label} | Formato: ${res.formatLabel} | Precisión: ${res.precision.label}",
                                     style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = KuroMonoFont,
                                     color = kuro.textSecondary
                                 )
                                 Text(
@@ -1656,6 +1683,7 @@ private fun CustomModelImportCard(
                                 Text(
                                     text = "Motor requerido: ${res.requiredEngine} | RAM est.: ${res.estimatedRamMb} MB",
                                     style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = KuroMonoFont,
                                     color = kuro.textSecondary
                                 )
                                 Text(
@@ -1671,13 +1699,22 @@ private fun CustomModelImportCard(
                                                 importableSpec.files.isEmpty()
                                         Button(
                                             onClick = onInstallInspected,
+                                            shape = RoundedCornerShape(10.dp),
                                             colors = ButtonDefaults.buttonColors(containerColor = kuro.success)
                                         ) {
-                                            Text(if (isLocalNoDownload) "Añadir modelo" else "Añadir y descargar")
+                                            Text(
+                                                text = if (isLocalNoDownload) "Añadir modelo" else "Añadir y descargar",
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
-                                    TextButton(onClick = onClearInspection) {
-                                        Text("Cerrar")
+                                    TextButton(
+                                        onClick = onClearInspection,
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Cerrar", maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -1722,11 +1759,11 @@ private fun ModelCatalogCard(
         modifier = Modifier
             .fillMaxWidth()
             .border(
-                1.dp,
+                if (isSelected) 1.25.dp else 0.75.dp,
                 when {
                     isSelected -> kuro.accent
                     status == GenDownloadStatus.READY -> kuro.success.copy(alpha = 0.45f)
-                    else -> kuro.border
+                    else -> kuro.borderSubtle
                 },
                 RoundedCornerShape(14.dp)
             )
@@ -1753,19 +1790,16 @@ private fun ModelCatalogCard(
                         color = kuro.accentSecondary
                     )
                 }
-                Surface(
-                    color = badgeColor.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.border(1.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = badgeColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = KuroMonoFont,
+                    fontWeight = FontWeight.SemiBold,
+                    color = badgeColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
 
             Text(
@@ -1794,8 +1828,8 @@ private fun ModelCatalogCard(
                         trackColor = kuro.bgElevated,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp))
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(4.dp))
                     )
                     Text(
                         text = "${dlState?.currentFileIndex ?: 0}/${dlState?.totalFiles ?: 0} · ${dlState?.currentFileName.orEmpty()} (${formatSizeGb(dlState?.downloadedBytes ?: 0L)} / ${formatSizeGb(dlState?.totalBytes ?: 0L)})",
@@ -1823,26 +1857,32 @@ private fun ModelCatalogCard(
             ) {
                 when {
                     !model.isCompatible -> {
-                        OutlinedButton(onClick = onOpenDetail, modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = onOpenDetail,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Icon(Icons.Default.Info, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Por qué no es compatible")
+                            Text("Por qué no es compatible", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
                     status == GenDownloadStatus.DOWNLOADING || status == GenDownloadStatus.VERIFYING -> {
                         OutlinedButton(
                             onClick = onCancelDownload,
+                            shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = kuro.danger),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Cancelar descarga")
+                            Text("Cancelar descarga", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
                     status == GenDownloadStatus.READY -> {
                         Button(
                             onClick = onSelect,
+                            shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isSelected) kuro.success else kuro.accent
                             ),
@@ -1850,7 +1890,12 @@ private fun ModelCatalogCard(
                         ) {
                             Icon(Icons.Default.CheckCircle, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (isSelected) "Activo (ir a Crear)" else "Usar modelo")
+                            Text(
+                                text = if (isSelected) "Activo (ir a Crear)" else "Usar modelo",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         IconButton(onClick = onOpenDetail) {
                             Icon(Icons.Default.Info, "Detalles técnicos", tint = kuro.textSecondary)
@@ -1863,6 +1908,7 @@ private fun ModelCatalogCard(
                     else -> {
                         Button(
                             onClick = onDownload,
+                            shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -1873,7 +1919,7 @@ private fun ModelCatalogCard(
                             )
                             Spacer(Modifier.width(6.dp))
                             val btnAction = if (model.isCustom && model.files.isEmpty()) "Importar" else "Descargar"
-                            Text("$btnAction (${formatSizeGb(model.totalSizeBytes)})")
+                            Text("$btnAction (${formatSizeGb(model.totalSizeBytes)})", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         IconButton(onClick = onOpenDetail) {
                             Icon(Icons.Default.Info, "Detalles técnicos", tint = kuro.textSecondary)
@@ -1927,7 +1973,7 @@ private fun HistoryGallerySection(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
                     .clip(RoundedCornerShape(12.dp))
                     .clickable { onOpenFullScreen(rec) }
             ) {
@@ -1955,6 +2001,7 @@ private fun HistoryGallerySection(
                         Text(
                             text = "${rec.providerName} · ${rec.modelName} · ${rec.width}×${rec.height}",
                             style = MaterialTheme.typography.labelSmall,
+                            fontFamily = KuroMonoFont,
                             color = kuro.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1996,6 +2043,7 @@ private fun ModelQuickPickerDialog(
     val kuro = LocalKuroColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         containerColor = kuro.bgElevated,
         title = { Text("Elegir modelo local", color = kuro.textPrimary) },
         text = {
@@ -2008,12 +2056,17 @@ private fun ModelQuickPickerDialog(
                 models.forEach { m ->
                     val ready = downloadStates[m.id]?.status == GenDownloadStatus.READY
                     val rating = ratings[m.id]
+                    val active = m.id == selectedModelId
                     Surface(
-                        color = if (m.id == selectedModelId) kuro.accentSubtle else kuro.bgCard,
+                        color = if (active) kuro.accentSubtle else kuro.bgCard,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, if (m.id == selectedModelId) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                            .border(
+                                if (active) 1.25.dp else 0.75.dp,
+                                if (active) kuro.accent else kuro.borderSubtle,
+                                RoundedCornerShape(10.dp)
+                            )
                             .clip(RoundedCornerShape(10.dp))
                             .clickable { onSelect(m) }
                     ) {
@@ -2026,6 +2079,7 @@ private fun ModelQuickPickerDialog(
                                 Text(
                                     text = if (ready) "Offline listo" else formatSizeGb(m.totalSizeBytes),
                                     style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = KuroMonoFont,
                                     color = if (ready) kuro.success else kuro.textMuted
                                 )
                             }
@@ -2040,10 +2094,14 @@ private fun ModelQuickPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onGoToDownload) { Text("Ir al catálogo") }
+            TextButton(onClick = onGoToDownload, shape = RoundedCornerShape(10.dp)) {
+                Text("Ir al catálogo", maxLines = 1, softWrap = false)
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cerrar") }
+            TextButton(onClick = onDismiss, shape = RoundedCornerShape(10.dp)) {
+                Text("Cerrar", maxLines = 1, softWrap = false)
+            }
         }
     )
 }
@@ -2062,6 +2120,7 @@ private fun ModelTechnicalDetailDialog(
     val ready = dlState?.status == GenDownloadStatus.READY
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         containerColor = kuro.bgElevated,
         title = { Text(model.name, color = kuro.textPrimary) },
         text = {
@@ -2075,7 +2134,8 @@ private fun ModelTechnicalDetailDialog(
                 if (!model.isCompatible) {
                     Surface(
                         color = kuro.danger.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(8.dp)
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.border(0.75.dp, kuro.danger.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
                     ) {
                         Text(
                             text = model.incompatibilityReason,
@@ -2085,7 +2145,7 @@ private fun ModelTechnicalDetailDialog(
                         )
                     }
                 }
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 DeviceSpecRow("Autor", model.author)
                 DeviceSpecRow("Familia", model.familyLabel)
                 DeviceSpecRow("Motor", model.engineType.labelEs)
@@ -2107,17 +2167,27 @@ private fun ModelTechnicalDetailDialog(
         },
         confirmButton = {
             when {
-                !model.isCompatible -> TextButton(onClick = onDismiss) { Text("Entendido") }
-                ready -> Button(onClick = onSelect) { Text("Usar modelo") }
-                else -> Button(onClick = onDownload) { Text("Descargar") }
+                !model.isCompatible -> TextButton(onClick = onDismiss, shape = RoundedCornerShape(10.dp)) {
+                    Text("Entendido", maxLines = 1, softWrap = false)
+                }
+                ready -> Button(onClick = onSelect, shape = RoundedCornerShape(10.dp)) {
+                    Text("Usar modelo", maxLines = 1, softWrap = false)
+                }
+                else -> Button(onClick = onDownload, shape = RoundedCornerShape(10.dp)) {
+                    Text("Descargar", maxLines = 1, softWrap = false)
+                }
             }
         },
         dismissButton = {
             Row {
                 if (ready) {
-                    TextButton(onClick = onDelete) { Text("Eliminar", color = kuro.danger) }
+                    TextButton(onClick = onDelete, shape = RoundedCornerShape(10.dp)) {
+                        Text("Eliminar", color = kuro.danger, maxLines = 1, softWrap = false)
+                    }
                 }
-                TextButton(onClick = onDismiss) { Text("Cerrar") }
+                TextButton(onClick = onDismiss, shape = RoundedCornerShape(10.dp)) {
+                    Text("Cerrar", maxLines = 1, softWrap = false)
+                }
             }
         }
     )
@@ -2168,6 +2238,7 @@ private fun GeneratedImageFullScreenDialog(
                         Icon(Icons.Default.Close, "Cerrar", tint = kuro.textPrimary)
                     }
                 }
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 Box(
                     contentAlignment = Alignment.Center,
@@ -2203,6 +2274,7 @@ private fun GeneratedImageFullScreenDialog(
                     )
                 }
 
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 Surface(color = kuro.bgSurface, modifier = Modifier.fillMaxWidth()) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2228,17 +2300,33 @@ private fun GeneratedImageFullScreenDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f)) {
-                                Text("Guardar", fontSize = 12.sp, maxLines = 1)
+                            OutlinedButton(
+                                onClick = onExport,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Guardar", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
-                            OutlinedButton(onClick = onShare, modifier = Modifier.weight(1f)) {
-                                Text("Compartir", fontSize = 12.sp, maxLines = 1)
+                            OutlinedButton(
+                                onClick = onShare,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Compartir", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
-                            OutlinedButton(onClick = onUseAsReference, modifier = Modifier.weight(1f)) {
-                                Text("Img2Img", fontSize = 12.sp, maxLines = 1)
+                            OutlinedButton(
+                                onClick = onUseAsReference,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Img2Img", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
-                            Button(onClick = onRegenerate, modifier = Modifier.weight(1f)) {
-                                Text("Reusar", fontSize = 12.sp, maxLines = 1)
+                            Button(
+                                onClick = onRegenerate,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Reusar", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

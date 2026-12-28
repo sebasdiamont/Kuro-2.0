@@ -143,13 +143,7 @@ fun CollectionsScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, s.t("Volver a colecciones", "Back to collections"), tint = kuro.textPrimary)
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(colColor)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(activeCol.localizedName(s), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(s.t("${matching.size} título(s)", "${matching.size} title(s)"), fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = colColor)
@@ -178,8 +172,8 @@ fun CollectionsScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(1.dp)
-                    .background(kuro.border)
+                    .height(0.75.dp)
+                    .background(kuro.borderSubtle)
             )
 
             if (matching.isEmpty()) {
@@ -197,7 +191,7 @@ fun CollectionsScreen(
                         columns = GridCells.Fixed(columns),
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(matching, key = { it.id }) { manga ->
@@ -235,9 +229,9 @@ fun CollectionsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(s.collectionsTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                     Text(s.t("${collections.size} estanterías activas", "${collections.size} active shelves"), fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
                 }
@@ -251,9 +245,9 @@ fun CollectionsScreen(
                         )
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 44.dp)
                         .testTag("create_collection_button")
                 ) {
                     Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
@@ -276,61 +270,66 @@ fun CollectionsScreen(
                         val colColor = parseHexColor(col.color, kuro.accent)
                         Surface(
                             color = kuro.bgCard,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItem()
-                                .border(1.dp, colColor.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
-                                .clip(RoundedCornerShape(16.dp))
+                                .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .clickable { onSelectCollection(col.id) }
                                 .testTag("collection_card_${col.id}")
                         ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
+                            Column {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.5.dp)
+                                        .background(colColor)
+                                )
+                                Column(modifier = Modifier.padding(14.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        modifier = Modifier.weight(1f)
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(36.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(colColor.copy(alpha = 0.16f))
-                                        ) {
-                                            Icon(Icons.Default.FolderSpecial, null, tint = colColor, modifier = Modifier.size(18.dp))
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(col.localizedName(s), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("${items.size} ${if (items.size == 1) s.titleSingular else s.titlePlural}", fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = colColor)
-                                        }
-                                    }
-                                    if (col.isPinned) {
-                                        Icon(Icons.Default.PushPin, s.t("Fijada", "Pinned"), tint = colColor, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                                if (col.localizedDescription(s).isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(col.localizedDescription(s), style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (items.isNotEmpty()) {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        items.take(4).forEach { m ->
-                                            MangaCoverImage(
-                                                coverPath = m.coverPath,
-                                                title = m.title,
-                                                modifier = Modifier
-                                                    .width(44.dp)
-                                                    .height(62.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .border(0.5.dp, kuro.border, RoundedCornerShape(8.dp))
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                col.localizedName(s),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = kuro.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
+                                            Text(
+                                                "${items.size} ${if (items.size == 1) s.titleSingular else s.titlePlural}",
+                                                fontFamily = KuroMonoFont,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colColor
+                                            )
+                                        }
+                                        if (col.isPinned) {
+                                            Icon(Icons.Default.PushPin, s.t("Fijada", "Pinned"), tint = colColor, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                    if (col.localizedDescription(s).isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(col.localizedDescription(s), style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (items.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items.take(4).forEach { m ->
+                                                MangaCoverImage(
+                                                    coverPath = m.coverPath,
+                                                    title = m.title,
+                                                    modifier = Modifier
+                                                        .width(44.dp)
+                                                        .height(62.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .border(0.5.dp, kuro.border, RoundedCornerShape(6.dp))
+                                                )
+                                            }
                                         }
                                     }
                                 }

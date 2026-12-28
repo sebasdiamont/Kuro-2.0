@@ -598,6 +598,7 @@ fun KuroLibraryApp(
                     SnackbarHost(snackbarHostState) { data ->
                         Snackbar(
                             snackbarData = data,
+                            shape = RoundedCornerShape(10.dp),
                             containerColor = kuro.bgElevated,
                             contentColor = kuro.textPrimary,
                             actionColor = kuro.accent
@@ -666,13 +667,13 @@ fun KuroLibraryApp(
 
                         if (activeReader != null && uiState.isReaderMinimized) {
                             Surface(
-                                color = kuro.bgCard,
-                                shape = RoundedCornerShape(14.dp),
+                                color = kuro.bgSurface,
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable { viewModel.restoreMinimizedReader() }
                                     .testTag("minimized_reader_banner")
                             ) {
@@ -903,7 +904,8 @@ fun KuroLibraryApp(
                                                     onOpenMediaDownloader = { viewModel.openVideoUrlDownloader() },
                                                     recentVideos = videos,
                                                     recentPhotos = homeRecentPhotos,
-                                                    onOpenVideo = viewModel::playVideo
+                                                    onOpenVideo = viewModel::playVideo,
+                                                    onDeleteRecentPhoto = { photo -> genViewModel.deleteRecordById(photo.id) }
                                                 )
                                             }
 

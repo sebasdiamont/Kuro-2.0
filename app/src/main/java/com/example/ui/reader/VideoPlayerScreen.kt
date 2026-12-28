@@ -33,8 +33,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -1022,10 +1024,16 @@ fun VideoPlayerScreen(
     playbackErrorMsg?.let { msg ->
         AlertDialog(
             onDismissRequest = { playbackErrorMsg = null; onClose() },
-            title = { Text("Códec o formato no soportado") },
-            text = { Text(msg) },
+            containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("Códec o formato no soportado", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text(msg, color = kuro.textSecondary) },
             confirmButton = {
-                Button(onClick = { playbackErrorMsg = null; onClose() }) { Text("Entendido") }
+                Button(
+                    onClick = { playbackErrorMsg = null; onClose() },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                ) { Text("Entendido", maxLines = 1, softWrap = false) }
             }
         )
     }

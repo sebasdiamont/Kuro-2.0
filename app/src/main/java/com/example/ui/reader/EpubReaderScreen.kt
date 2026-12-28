@@ -70,6 +70,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -1206,9 +1207,9 @@ fun EpubReaderScreen(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = if (isFullscreen) 12.dp else 112.dp, start = 14.dp, end = 14.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.Black.copy(alpha = 0.78f))
-                                .border(1.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.82f))
+                                .border(0.75.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                                 .testTag("book_translation_status_pill")
                         ) {
@@ -1330,9 +1331,9 @@ fun EpubReaderScreen(
                                     bottom = if (isFullscreen) 14.dp else 82.dp
                                 )
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(Color.Black.copy(alpha = 0.84f))
-                                .border(1.dp, kuro.accent.copy(alpha = 0.75f), RoundedCornerShape(20.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.86f))
+                                .border(0.75.dp, kuro.accent.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
                                 .clickable { autoScrollRunning = !autoScrollRunning }
                                 .padding(horizontal = 14.dp, vertical = 10.dp)
                                 .testTag("epub_autoscroll_pill")
@@ -1364,130 +1365,133 @@ fun EpubReaderScreen(
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             Surface(color = kuro.bgSurface.copy(alpha = 0.94f), modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        IconButton(
-                            onClick = { onClose(currentChapterIndex + 1) },
-                            modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("epub_back_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Cerrar EPUB", tint = Color.White)
-                        }
-                        Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                            Text(
-                                text = manga.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val chTitle = session?.chapters?.getOrNull(currentChapterIndex)?.title ?: "Cargando..."
-                            Text(
-                                text = "${currentChapterIndex + 1}/${session?.chapters?.size ?: manga.pageCount} · $chTitle",
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(
-                            onClick = { showTypographySheet = true },
-                            modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("epub_typography_button")
-                        ) {
-                            Icon(Icons.Default.TextFields, "Tipografía y perfil", tint = Color.White)
-                        }
-                        if (onMinimize != null) {
-                            IconButton(
-                                onClick = { onMinimize(currentChapterIndex + 1) },
-                                modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("epub_minimize_button")
-                            ) {
-                                Icon(Icons.Default.KeyboardArrowDown, "Minimizar lector", tint = Color.White)
-                            }
-                        }
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .statusBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
-                        if (onOpenAudiobook != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            IconButton(
+                                onClick = { onClose(currentChapterIndex + 1) },
+                                modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("epub_back_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Cerrar EPUB", tint = Color.White)
+                            }
+                            Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                                Text(
+                                    text = manga.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val chTitle = session?.chapters?.getOrNull(currentChapterIndex)?.title ?: "Cargando..."
+                                Text(
+                                    text = "${currentChapterIndex + 1}/${session?.chapters?.size ?: manga.pageCount} · $chTitle",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { showTypographySheet = true },
+                                modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("epub_typography_button")
+                            ) {
+                                Icon(Icons.Default.TextFields, "Tipografía y perfil", tint = Color.White)
+                            }
+                            if (onMinimize != null) {
+                                IconButton(
+                                    onClick = { onMinimize(currentChapterIndex + 1) },
+                                    modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("epub_minimize_button")
+                                ) {
+                                    Icon(Icons.Default.KeyboardArrowDown, "Minimizar lector", tint = Color.White)
+                                }
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            if (onOpenAudiobook != null) {
+                                EpubHudActionPill(
+                                    icon = Icons.Default.Headphones,
+                                    label = "Audiolibro",
+                                    accentTint = kuro.accent,
+                                    onClick = { onOpenAudiobook(currentChapterIndex + 1) },
+                                    modifier = Modifier.testTag("epub_audiobook_button")
+                                )
+                            }
                             EpubHudActionPill(
-                                icon = Icons.Default.Headphones,
-                                label = "Audiolibro",
-                                accentTint = kuro.accent,
-                                onClick = { onOpenAudiobook(currentChapterIndex + 1) },
-                                modifier = Modifier.testTag("epub_audiobook_button")
+                                icon = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                label = "Capítulos",
+                                onClick = { showTocSheet = true },
+                                modifier = Modifier.testTag("epub_toc_button")
+                            )
+                            EpubHudActionPill(
+                                icon = Icons.Default.Bookmark,
+                                label = if (bookmarks.isNotEmpty() || notes.isNotEmpty()) {
+                                    "Marcadores (${bookmarks.size + notes.size})"
+                                } else {
+                                    "Marcadores y notas"
+                                },
+                                onClick = {
+                                    captureSelectionThen { sel ->
+                                        selectedTextBuffer = sel
+                                        showBookmarksNotesSheet = true
+                                    }
+                                },
+                                modifier = Modifier.testTag("epub_bookmarks_notes_button")
+                            )
+                            val txPillLabel = when {
+                                isTranslatingBookChapter -> "Trad. ${((liveBookTx?.progress?.progressFraction ?: 0f) * 100f).toInt()}%"
+                                isBookTxPaused -> "Trad. pausada"
+                                resumableBookTx != null -> "Reanudar trad."
+                                else -> "Traducir cap."
+                            }
+                            val txPillTint = when {
+                                isTranslatingBookChapter ||
+                                    currentChapterIndex in replacedChapterIndices ||
+                                    sessionTempChapterFiles.containsKey(currentChapterIndex) -> kuro.accent
+                                isBookTxPaused || resumableBookTx != null -> kuro.warning
+                                else -> Color.White
+                            }
+                            EpubHudActionPill(
+                                icon = Icons.Default.Translate,
+                                label = txPillLabel,
+                                accentTint = txPillTint,
+                                onClick = {
+                                    localBookTranslationError = null
+                                    showBookTranslatorDialog = true
+                                },
+                                modifier = Modifier.testTag("epub_translate_chapter_button")
+                            )
+                            EpubHudActionPill(
+                                icon = Icons.Default.Search,
+                                label = "Buscar / Diccionario",
+                                onClick = {
+                                    captureSelectionThen { sel ->
+                                        selectedTextBuffer = sel
+                                        showSearchDictSheet = true
+                                    }
+                                },
+                                modifier = Modifier.testTag("epub_search_button")
                             )
                         }
-                        EpubHudActionPill(
-                            icon = Icons.AutoMirrored.Filled.FormatListBulleted,
-                            label = "Capítulos",
-                            onClick = { showTocSheet = true },
-                            modifier = Modifier.testTag("epub_toc_button")
-                        )
-                        EpubHudActionPill(
-                            icon = Icons.Default.Bookmark,
-                            label = if (bookmarks.isNotEmpty() || notes.isNotEmpty()) {
-                                "Marcadores (${bookmarks.size + notes.size})"
-                            } else {
-                                "Marcadores y notas"
-                            },
-                            onClick = {
-                                captureSelectionThen { sel ->
-                                    selectedTextBuffer = sel
-                                    showBookmarksNotesSheet = true
-                                }
-                            },
-                            modifier = Modifier.testTag("epub_bookmarks_notes_button")
-                        )
-                        val txPillLabel = when {
-                            isTranslatingBookChapter -> "Trad. ${((liveBookTx?.progress?.progressFraction ?: 0f) * 100f).toInt()}%"
-                            isBookTxPaused -> "Trad. pausada"
-                            resumableBookTx != null -> "Reanudar trad."
-                            else -> "Traducir cap."
-                        }
-                        val txPillTint = when {
-                            isTranslatingBookChapter ||
-                                currentChapterIndex in replacedChapterIndices ||
-                                sessionTempChapterFiles.containsKey(currentChapterIndex) -> kuro.accent
-                            isBookTxPaused || resumableBookTx != null -> kuro.warning
-                            else -> Color.White
-                        }
-                        EpubHudActionPill(
-                            icon = Icons.Default.Translate,
-                            label = txPillLabel,
-                            accentTint = txPillTint,
-                            onClick = {
-                                localBookTranslationError = null
-                                showBookTranslatorDialog = true
-                            },
-                            modifier = Modifier.testTag("epub_translate_chapter_button")
-                        )
-                        EpubHudActionPill(
-                            icon = Icons.Default.Search,
-                            label = "Buscar / Diccionario",
-                            onClick = {
-                                captureSelectionThen { sel ->
-                                    selectedTextBuffer = sel
-                                    showSearchDictSheet = true
-                                }
-                            },
-                            modifier = Modifier.testTag("epub_search_button")
-                        )
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = Color.White.copy(alpha = 0.14f))
                 }
             }
         }
@@ -1500,79 +1504,86 @@ fun EpubReaderScreen(
         ) {
             val total = session?.chapters?.size ?: 1
             Surface(color = kuro.bgSurface.copy(alpha = 0.94f), modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    if (readerSettings.epubPaginatedMode) {
-                        OutlinedButton(
-                            onClick = { stepPaginatedPage(-1) },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("epub_prev_page")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.NavigateBefore, null, tint = Color.White)
-                            Text("Pág -", color = Color.White, maxLines = 1, softWrap = false)
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(thickness = 0.75.dp, color = Color.White.copy(alpha = 0.14f))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        if (readerSettings.epubPaginatedMode) {
+                            OutlinedButton(
+                                onClick = { stepPaginatedPage(-1) },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("epub_prev_page")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.NavigateBefore, null, tint = Color.White)
+                                Text("Pág -", color = Color.White, maxLines = 1, softWrap = false)
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Hoja $paginatedPageInfo",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = kuro.accent,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = "Cap. ${currentChapterIndex + 1}/$total",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.LightGray,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            Button(
+                                onClick = { stepPaginatedPage(1) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("epub_next_page")
+                            ) {
+                                Text("Pág +", maxLines = 1, softWrap = false)
+                                Icon(Icons.AutoMirrored.Filled.NavigateNext, null)
+                            }
+                        } else {
+                            OutlinedButton(
+                                enabled = currentChapterIndex > 0,
+                                onClick = { currentChapterIndex-- },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("epub_prev_chapter")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.NavigateBefore, null, tint = Color.White)
+                                Text("Anterior", color = Color.White, maxLines = 1, softWrap = false)
+                            }
                             Text(
-                                text = "Hoja $paginatedPageInfo",
+                                text = "Cap. ${currentChapterIndex + 1} / $total",
                                 fontFamily = KuroMonoFont,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = kuro.accent,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = "Cap. ${currentChapterIndex + 1}/$total",
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
                                 color = Color.LightGray,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                modifier = Modifier.weight(1f),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
-                        }
-                        Button(
-                            onClick = { stepPaginatedPage(1) },
-                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("epub_next_page")
-                        ) {
-                            Text("Pág +", maxLines = 1, softWrap = false)
-                            Icon(Icons.AutoMirrored.Filled.NavigateNext, null)
-                        }
-                    } else {
-                        OutlinedButton(
-                            enabled = currentChapterIndex > 0,
-                            onClick = { currentChapterIndex-- },
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("epub_prev_chapter")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.NavigateBefore, null, tint = Color.White)
-                            Text("Anterior", color = Color.White, maxLines = 1, softWrap = false)
-                        }
-                        Text(
-                            text = "Cap. ${currentChapterIndex + 1} / $total",
-                            fontFamily = KuroMonoFont,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.LightGray,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.weight(1f),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
-                        Button(
-                            enabled = currentChapterIndex < total - 1,
-                            onClick = { currentChapterIndex++ },
-                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("epub_next_chapter")
-                        ) {
-                            Text("Siguiente", maxLines = 1, softWrap = false)
-                            Icon(Icons.AutoMirrored.Filled.NavigateNext, null)
+                            Button(
+                                enabled = currentChapterIndex < total - 1,
+                                onClick = { currentChapterIndex++ },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("epub_next_chapter")
+                            ) {
+                                Text("Siguiente", maxLines = 1, softWrap = false)
+                                Icon(Icons.AutoMirrored.Filled.NavigateNext, null)
+                            }
                         }
                     }
                 }
@@ -1599,7 +1610,7 @@ fun EpubReaderScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (active) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                .border(if (active) 1.25.dp else 0.75.dp, if (active) kuro.accent else kuro.borderSubtle, RoundedCornerShape(10.dp))
                                 .clickable {
                                     pendingJumpToLastPage = false
                                     currentChapterIndex = idx
@@ -2110,9 +2121,9 @@ private fun EpubHudActionPill(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.10f))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.08f))
+            .border(0.75.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {

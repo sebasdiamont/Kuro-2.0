@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Explore
@@ -489,14 +488,14 @@ fun KuroMusicFloatingTabBar(
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .shadow(
-                elevation = if (colors.isDark) 18.dp else 10.dp,
-                shape = CircleShape,
+                elevation = if (colors.isDark) 14.dp else 8.dp,
+                shape = RoundedCornerShape(14.dp),
                 ambientColor = Color.Black.copy(alpha = 0.45f),
                 spotColor = Color.Black.copy(alpha = 0.45f)
             )
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(14.dp))
             .background(colors.floatingPillBg)
-            .border(0.6.dp, colors.floatingPillBorder, CircleShape)
+            .border(0.75.dp, colors.floatingPillBorder.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
             .padding(4.dp)
     ) {
         val totalWidthPx = with(density) { maxWidth.toPx() }
@@ -512,7 +511,7 @@ fun KuroMusicFloatingTabBar(
                 .offset { IntOffset(indicatorOffsetPx.roundToInt(), 0) }
                 .width(with(density) { tabWidthPx.toDp() })
                 .height(48.dp)
-                .clip(CircleShape)
+                .clip(RoundedCornerShape(10.dp))
                 .background(colors.selectedTabPillBg)
         )
 
@@ -540,7 +539,7 @@ fun KuroMusicFloatingTabBar(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null

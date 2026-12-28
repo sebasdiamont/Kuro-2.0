@@ -209,19 +209,10 @@ fun ReaderSettingsSheet(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(kuro.accentSubtle)
-                                .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                        ) {
-                            Icon(Icons.Default.Tune, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                        }
+                        Icon(Icons.Default.Tune, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                         Column {
                             Text(
                                 text = "Ajustes del lector",
@@ -273,9 +264,9 @@ fun ReaderSettingsSheet(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(kuro.bgElevated)
-                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                         .horizontalScroll(tabScrollState)
                         .padding(4.dp)
                 ) {
@@ -286,7 +277,7 @@ fun ReaderSettingsSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .heightIn(min = 38.dp)
-                                .clip(RoundedCornerShape(9.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(if (sel) kuro.accent else Color.Transparent)
                                 .clickable { tab = idx }
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
@@ -311,7 +302,7 @@ fun ReaderSettingsSheet(
                 }
             }
 
-            HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
             // Scrollable Active Section Body
             Column(
@@ -379,7 +370,7 @@ fun ReaderSettingsSheet(
                                 ToggleLine("Doble página (apaisado / tablet)", settings.isDoubleSpread) { v ->
                                     onUpdate { it.copy(isDoubleSpread = v) }
                                 }
-                                HorizontalDivider(color = kuro.border.copy(alpha = 0.4f))
+                                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                 ToggleLine("Avance automático de página", settings.autoPageAdvanceEnabled) { v ->
                                     onUpdate { it.copy(autoPageAdvanceEnabled = v) }
                                 }
@@ -400,7 +391,7 @@ fun ReaderSettingsSheet(
                                     valueRange = 0f..36f,
                                     colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
                                 )
-                                HorizontalDivider(color = kuro.border.copy(alpha = 0.4f))
+                                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                 ToggleLine("Desplazamiento automático en Cascada", settings.cascadeAutoScrollEnabled) { v ->
                                     onUpdate { it.copy(cascadeAutoScrollEnabled = v) }
                                 }
@@ -459,9 +450,9 @@ fun ReaderSettingsSheet(
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 42.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                             .clickable { onUpdate { it.copy(mangaRotationDeg = deg) } }
                                     ) {
                                         Text(
@@ -498,9 +489,9 @@ fun ReaderSettingsSheet(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier
                                             .heightIn(min = 44.dp)
-                                            .clip(RoundedCornerShape(11.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(11.dp))
+                                            .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                             .clickable {
                                                 onUpdate { it.copy(backgroundColor = bg, mangaCustomBgHex = bg.hex) }
                                             }
@@ -647,7 +638,7 @@ fun ReaderSettingsSheet(
                                 }
                             }
 
-                            HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -689,7 +680,7 @@ fun ReaderSettingsSheet(
                                 }
                             }
 
-                            HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                             ToggleLine("Invertir colores (modo nocturno páginas)", settings.invertColors) { v ->
                                 onUpdate { it.copy(invertColors = v) }
@@ -710,7 +701,7 @@ fun ReaderSettingsSheet(
                             ToggleLine("Zoom con doble toque", settings.doubleTapZoom) { v ->
                                 onUpdate { it.copy(doubleTapZoom = v) }
                             }
-                            HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                             ToggleLine("Ocultar controles automáticamente", settings.autoHideControls) { v ->
                                 onUpdate { it.copy(autoHideControls = v) }
                             }
@@ -766,8 +757,8 @@ fun ReaderSettingsSheet(
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(if (isActive) kuro.accentSubtle else kuro.bgCard)
                                             .border(
-                                                width = if (isActive) 1.5.dp else 1.dp,
-                                                color = if (isActive) kuro.accent else kuro.border,
+                                                width = if (isActive) 1.25.dp else 0.75.dp,
+                                                color = if (isActive) kuro.accent else kuro.borderSubtle,
                                                 shape = RoundedCornerShape(12.dp)
                                             )
                                             .clickable { onApplyProfile(prof) }
@@ -879,6 +870,7 @@ fun ReaderSettingsSheet(
         AlertDialog(
             onDismissRequest = { showNewProfileDialog = false },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text("Guardar perfil de manga", color = kuro.textPrimary) },
             text = {
                 OutlinedTextField(
@@ -896,11 +888,14 @@ fun ReaderSettingsSheet(
                         onSaveCustomProfile(name.trim())
                         showNewProfileDialog = false
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Guardar") }
+                ) { Text("Guardar", maxLines = 1, softWrap = false) }
             },
             dismissButton = {
-                TextButton(onClick = { showNewProfileDialog = false }) { Text("Cancelar", color = kuro.textSecondary) }
+                TextButton(onClick = { showNewProfileDialog = false }) {
+                    Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
+                }
             }
         )
     }
@@ -909,6 +904,7 @@ fun ReaderSettingsSheet(
         AlertDialog(
             onDismissRequest = { confirmDeleteProfile = null },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text("¿Eliminar perfil?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("Se eliminará el perfil personalizado «${prof.name}».", color = kuro.textSecondary) },
             confirmButton = {
@@ -917,12 +913,13 @@ fun ReaderSettingsSheet(
                         onDeleteCustomProfile(prof.id)
                         confirmDeleteProfile = null
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Eliminar") }
+                ) { Text("Eliminar", maxLines = 1, softWrap = false) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDeleteProfile = null }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                 }
             }
         )
@@ -943,8 +940,8 @@ private fun ReaderSettingsSectionCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(kuro.bgElevated)
-            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-            .padding(13.dp),
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
@@ -957,15 +954,7 @@ private fun ReaderSettingsSectionCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(kuro.accentSubtle)
-                ) {
-                    Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                }
+                Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                 Column {
                     Text(
                         text = title,
@@ -1003,7 +992,7 @@ private fun ReaderQuickStatChip(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .background(if (accent) kuro.accentSubtle else kuro.bgElevated)
-            .border(1.dp, if (accent) kuro.accent.copy(alpha = 0.4f) else kuro.border, RoundedCornerShape(8.dp))
+            .border(0.75.dp, if (accent) kuro.accent.copy(alpha = 0.4f) else kuro.borderSubtle, RoundedCornerShape(8.dp))
             .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
         Text(
@@ -1037,9 +1026,9 @@ private fun ReaderTileOption(
     Box(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(if (selected) kuro.accentSubtle else kuro.bgCard)
-            .border(if (selected) 1.5.dp else 1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(11.dp))
+            .border(if (selected) 1.25.dp else 0.75.dp, if (selected) kuro.accent else kuro.borderSubtle, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
@@ -1063,6 +1052,7 @@ private fun ReaderTileOption(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 color = if (selected) kuro.accent else kuro.textPrimary,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
             if (selected) {
@@ -1091,21 +1081,13 @@ private fun LabeledSliderHeader(
         modifier = modifier.fillMaxWidth()
     ) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(kuro.bgCard)
-                .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
-                .padding(horizontal = 8.dp, vertical = 3.dp)
-        ) {
-            Text(
-                text = valueLabel,
-                fontFamily = KuroMonoFont,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = kuro.accent
-            )
-        }
+        Text(
+            text = valueLabel,
+            fontFamily = KuroMonoFont,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = kuro.accent
+        )
     }
 }
 

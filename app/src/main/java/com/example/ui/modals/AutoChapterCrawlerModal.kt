@@ -45,6 +45,7 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -79,6 +80,7 @@ import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
 import com.example.data.model.SavedCrawlBatch
 import com.example.data.model.Series
 import com.example.data.model.WebSeriesCrawlDraft
+import com.example.ui.components.KuroHairlineChip
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -224,7 +226,6 @@ fun AutoChapterCrawlerModal(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(kuro.bgSurface)
-                        .border(0.5.dp, kuro.border)
                         .padding(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
@@ -251,6 +252,7 @@ fun AutoChapterCrawlerModal(
                         }
                     }
                 }
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 LazyColumn(
                     contentPadding = PaddingValues(16.dp),
@@ -264,7 +266,7 @@ fun AutoChapterCrawlerModal(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(10.dp)) {
                                     Row(
@@ -295,9 +297,9 @@ fun AutoChapterCrawlerModal(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clip(RoundedCornerShape(8.dp))
                                                     .background(kuro.bgCard)
-                                                    .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(8.dp))
                                                     .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
                                             ) {
                                                 Text(
@@ -339,7 +341,7 @@ fun AutoChapterCrawlerModal(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                                .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(12.dp)) {
                                 Row(
@@ -368,7 +370,7 @@ fun AutoChapterCrawlerModal(
                                     ) {
                                         Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Guardar lote", style = MaterialTheme.typography.labelSmall, color = kuro.accent)
+                                        Text("Guardar lote", style = MaterialTheme.typography.labelSmall, color = kuro.accent, maxLines = 1, softWrap = false)
                                     }
                                 }
                                 if (seriesBatches.isEmpty()) {
@@ -378,28 +380,31 @@ fun AutoChapterCrawlerModal(
                                         color = kuro.textMuted
                                     )
                                 } else {
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        seriesBatches.forEach { batch ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(kuro.bgElevated)
+                                            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
+                                    ) {
+                                        seriesBatches.forEachIndexed { idx, batch ->
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(kuro.bgElevated)
-                                                    .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
                                                     .clickable(enabled = !isRunning) { onLoadSavedBatch(batch) }
                                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                                             ) {
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(batch.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    Text("${batch.seriesTitle} · ${batch.chapters.size} cap.", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text("${batch.seriesTitle} · ${batch.chapters.size} cap.", fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
                                                 IconButton(
                                                     onClick = {
                                                         renameBatchTarget = batch
                                                         renameBatchText = batch.name
                                                     },
-                                                    modifier = Modifier.size(30.dp)
+                                                    modifier = Modifier.size(36.dp)
                                                 ) {
                                                     Icon(Icons.Default.Edit, "Renombrar lote", tint = kuro.textMuted, modifier = Modifier.size(15.dp))
                                                 }
@@ -409,6 +414,9 @@ fun AutoChapterCrawlerModal(
                                                 ) {
                                                     Icon(Icons.Default.DeleteOutline, "Eliminar lote", tint = kuro.danger, modifier = Modifier.size(16.dp))
                                                 }
+                                            }
+                                            if (idx < seriesBatches.lastIndex) {
+                                                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                             }
                                         }
                                     }
@@ -424,7 +432,7 @@ fun AutoChapterCrawlerModal(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
                             ) {
                                 Text(
                                     text = draft.warningMessage,
@@ -441,10 +449,10 @@ fun AutoChapterCrawlerModal(
                         item {
                             Surface(
                                 color = kuro.accentSubtle.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(12.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -475,7 +483,7 @@ fun AutoChapterCrawlerModal(
                                                 .fillMaxWidth()
                                                 .testTag("crawler_ao3_official_button")
                                         ) {
-                                            Text("Descargar EPUB oficial AO3 y leer")
+                                            Text("Descargar EPUB oficial AO3 y leer", maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -487,10 +495,10 @@ fun AutoChapterCrawlerModal(
                     item {
                         Surface(
                             color = kuro.bgCard,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                                .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(14.dp)) {
                                 OutlinedTextField(
@@ -518,33 +526,19 @@ fun AutoChapterCrawlerModal(
                                         CrawlTargetType.MANGA to "Manga (Imágenes)",
                                         CrawlTargetType.NOVEL to "Novela (EPUB)"
                                     ).forEach { (typeOpt, label) ->
-                                        val active = targetType == typeOpt
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .heightIn(min = 48.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (active) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
-                                                .clickable(enabled = !isRunning) {
-                                                    targetType = typeOpt
-                                                    if (typeOpt == CrawlTargetType.MANGA) {
-                                                        translateEnabled = false
-                                                        openEditorBeforeSave = false
-                                                    }
+                                        KuroHairlineChip(
+                                            label = label,
+                                            selected = targetType == typeOpt,
+                                            enabled = !isRunning,
+                                            onClick = {
+                                                targetType = typeOpt
+                                                if (typeOpt == CrawlTargetType.MANGA) {
+                                                    translateEnabled = false
+                                                    openEditorBeforeSave = false
                                                 }
-                                                .padding(horizontal = 10.dp, vertical = 8.dp)
-                                        ) {
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (active) kuro.accent else kuro.textSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
                                     }
                                 }
 
@@ -556,24 +550,12 @@ fun AutoChapterCrawlerModal(
                                     ) {
                                         Text("Lectura:", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
                                         ReadingDirection.entries.forEach { dir ->
-                                            val active = direction == dir
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (active) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable(enabled = !isRunning) { direction = dir }
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                                            ) {
-                                                Text(
-                                                    text = dir.label,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (active) kuro.accent else kuro.textSecondary,
-                                                    maxLines = 1
-                                                )
-                                            }
+                                            KuroHairlineChip(
+                                                label = dir.label,
+                                                selected = direction == dir,
+                                                enabled = !isRunning,
+                                                onClick = { direction = dir }
+                                            )
                                         }
                                     }
                                     Row(
@@ -583,7 +565,7 @@ fun AutoChapterCrawlerModal(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(kuro.bgElevated)
-                                            .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                             .padding(horizontal = 10.dp, vertical = 8.dp)
                                     ) {
                                         Text(
@@ -645,9 +627,9 @@ fun AutoChapterCrawlerModal(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(kuro.infoAccent.copy(alpha = 0.10f))
-                                            .border(1.dp, kuro.infoAccent.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(kuro.infoAccent.copy(alpha = 0.08f))
+                                            .border(0.75.dp, kuro.infoAccent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
                                             .padding(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
                                         Icon(Icons.Default.Translate, null, tint = kuro.infoAccent, modifier = Modifier.size(14.dp))
@@ -706,28 +688,19 @@ fun AutoChapterCrawlerModal(
                                         modifier = Modifier.horizontalScroll(rememberScrollState())
                                     ) {
                                         Text("${s.tabSeries}:", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(if (selectedSeriesId == null) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (selectedSeriesId == null) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
-                                                .clickable(enabled = !isRunning) { selectedSeriesId = null }
-                                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        ) {
-                                            Text("Individual", style = MaterialTheme.typography.labelSmall, color = if (selectedSeriesId == null) kuro.accent else kuro.textSecondary)
-                                        }
+                                        KuroHairlineChip(
+                                            label = "Individual",
+                                            selected = selectedSeriesId == null,
+                                            enabled = !isRunning,
+                                            onClick = { selectedSeriesId = null }
+                                        )
                                         seriesList.forEach { ser ->
-                                            val sel = selectedSeriesId == ser.id
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
-                                                    .clickable(enabled = !isRunning) { selectedSeriesId = ser.id }
-                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                                            ) {
-                                                Text(ser.title, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary, maxLines = 1)
-                                            }
+                                            KuroHairlineChip(
+                                                label = ser.title,
+                                                selected = selectedSeriesId == ser.id,
+                                                enabled = !isRunning,
+                                                onClick = { selectedSeriesId = ser.id }
+                                            )
                                         }
                                     }
                                 }
@@ -738,11 +711,11 @@ fun AutoChapterCrawlerModal(
                     if (lockedCount > 0) {
                         item {
                             Surface(
-                                color = kuro.danger.copy(alpha = 0.1f),
+                                color = kuro.danger.copy(alpha = 0.08f),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                    .border(0.75.dp, kuro.danger.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
                             ) {
                                 Text(
                                     text = "$lockedCount capítulo(s) VIP/Bloqueados se omitirán automáticamente.",
@@ -821,25 +794,11 @@ fun AutoChapterCrawlerModal(
                                         "unselected" to "Sin marcar",
                                         "locked" to "Bloqueados ($lockedCount)"
                                     ).forEach { (key, label) ->
-                                        val active = statusFilter == key
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (active) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                .clickable { statusFilter = key }
-                                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                                        ) {
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (active) kuro.accent else kuro.textSecondary,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
+                                        KuroHairlineChip(
+                                            label = label,
+                                            selected = statusFilter == key,
+                                            onClick = { statusFilter = key }
+                                        )
                                     }
                                 }
 
@@ -945,11 +904,11 @@ fun AutoChapterCrawlerModal(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
-                                    1.dp,
+                                    0.75.dp,
                                     when {
                                         isInBatch -> kuro.success.copy(alpha = 0.45f)
                                         isSelected -> kuro.accent.copy(alpha = 0.45f)
-                                        else -> kuro.border
+                                        else -> kuro.borderSubtle
                                     },
                                     RoundedCornerShape(12.dp)
                                 )
@@ -974,38 +933,19 @@ fun AutoChapterCrawlerModal(
                                     modifier = Modifier.width(36.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = ch.title,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (ch.isLocked) kuro.textMuted else kuro.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(badgeColor.copy(alpha = 0.14f))
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(
-                                                text = badgeLabel,
-                                                fontFamily = KuroMonoFont,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = badgeColor
-                                            )
-                                        }
-                                    }
                                     Text(
-                                        text = if (ch.isLocked) ch.lockReason.ifBlank { "VIP / Bloqueado" } else ch.url,
+                                        text = ch.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (ch.isLocked) kuro.textMuted else kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$badgeLabel · ${if (ch.isLocked) ch.lockReason.ifBlank { "VIP / Bloqueado" } else ch.url}",
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (ch.isLocked) kuro.danger else kuro.textMuted,
+                                        color = if (ch.isLocked) kuro.danger else badgeColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1090,11 +1030,10 @@ fun AutoChapterCrawlerModal(
                 }
 
                 // Bottom Bar
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 Surface(
                     color = kuro.bgSurface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(0.5.dp, kuro.border)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (isRunning) {
@@ -1108,7 +1047,9 @@ fun AutoChapterCrawlerModal(
                             LinearProgressIndicator(
                                 color = kuro.accent,
                                 trackColor = kuro.bgElevated,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(4.dp))
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1117,14 +1058,14 @@ fun AutoChapterCrawlerModal(
                             ) {
                                 OutlinedButton(
                                     onClick = onDismiss,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Text("Seguir usando la app", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                 }
                                 OutlinedButton(
                                     onClick = onCancelCrawl,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Text("Cancelar tarea", color = kuro.danger, maxLines = 1, softWrap = false)
@@ -1141,7 +1082,7 @@ fun AutoChapterCrawlerModal(
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 50.dp)
@@ -1156,6 +1097,7 @@ fun AutoChapterCrawlerModal(
                                         "Finalizar selección y descargar ($combinedCount)"
                                     },
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -1171,6 +1113,7 @@ fun AutoChapterCrawlerModal(
         AlertDialog(
             onDismissRequest = { showTranslationConsent = false },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
                     text = "Confirmar envío a traducción externa",
@@ -1212,6 +1155,7 @@ fun AutoChapterCrawlerModal(
         AlertDialog(
             onDismissRequest = { showSaveBatchDialog = false },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text("Guardar lote de capítulos", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
@@ -1241,6 +1185,7 @@ fun AutoChapterCrawlerModal(
         AlertDialog(
             onDismissRequest = { renameBatchTarget = null },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text("Renombrar lote", color = kuro.textPrimary) },
             text = {
                 OutlinedTextField(
@@ -1269,6 +1214,7 @@ fun AutoChapterCrawlerModal(
         AlertDialog(
             onDismissRequest = { showClearBatchConfirm = false },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text("¿Vaciar cola acumulada?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
@@ -1296,6 +1242,7 @@ fun AutoChapterCrawlerModal(
         AlertDialog(
             onDismissRequest = { deleteBatchTarget = null },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text("¿Eliminar lote guardado?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
@@ -1323,6 +1270,7 @@ fun AutoChapterCrawlerModal(
         AlertDialog(
             onDismissRequest = { editingUrlTarget = null },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
                     "Enlace de ${target.title}",

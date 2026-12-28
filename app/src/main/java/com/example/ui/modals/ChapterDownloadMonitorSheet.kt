@@ -42,8 +42,6 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.example.ui.components.KuroHairlineChip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -164,7 +163,6 @@ fun ChapterDownloadMonitorSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(kuro.bgSurface)
-                        .border(0.5.dp, kuro.border)
                         .padding(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     IconButton(
@@ -207,15 +205,16 @@ fun ChapterDownloadMonitorSheet(
                         }
                     }
                 }
+                HorizontalDivider(color = kuro.borderSubtle, thickness = 0.75.dp)
 
                 // Overall Manga Progress Card + Global Controls
                 Surface(
-                    color = kuro.bgCard,
-                    shape = RoundedCornerShape(16.dp),
+                    color = kuro.bgSurface,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 10.dp)
-                        .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                        .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -346,11 +345,11 @@ fun ChapterDownloadMonitorSheet(
 
                 // Filter Strip
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp)
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
                 ) {
                     listOf(
                         0 to "Todos (${chapters.size})",
@@ -359,20 +358,16 @@ fun ChapterDownloadMonitorSheet(
                         3 to "Pausados ($pausedCount)",
                         4 to "Error/Canc. ($failedCount)"
                     ).forEach { (idx, label) ->
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = label,
                             selected = filterTab == idx,
                             onClick = { filterTab = idx },
-                            label = { Text(label, maxLines = 1, softWrap = false) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = kuro.accentSubtle,
-                                selectedLabelColor = kuro.accent
-                            ),
                             modifier = Modifier.testTag("chapter_filter_$idx")
                         )
                     }
                 }
 
-                HorizontalDivider(color = kuro.border, thickness = 0.5.dp, modifier = Modifier.padding(top = 6.dp))
+                HorizontalDivider(color = kuro.borderSubtle, thickness = 0.75.dp, modifier = Modifier.padding(top = 6.dp))
 
                 LazyColumn(
                     contentPadding = PaddingValues(14.dp),
@@ -468,11 +463,11 @@ fun ChapterProgressCard(
     }
 
     Surface(
-        color = kuro.bgCard,
+        color = kuro.bgSurface,
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .border(0.75.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onOpenDetails)
             .testTag("chapter_card_${taskId}_${chapter.chapterIndex}")
@@ -510,19 +505,15 @@ fun ChapterProgressCard(
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(statusColor.copy(alpha = 0.14f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = chapter.status.labelEs,
-                        fontFamily = KuroMonoFont,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusColor
-                    )
-                }
+                Text(
+                    text = chapter.status.labelEs.uppercase(Locale.ROOT),
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = statusColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
 
             if (chapter.detectedCount > 0 || isActive) {
@@ -704,13 +695,13 @@ private fun ChapterDetailsDialog(
     ) {
         Surface(
             color = kuro.bgBase,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .padding(14.dp)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
@@ -740,6 +731,7 @@ private fun ChapterDetailsDialog(
                         )
                     }
                 }
+                HorizontalDivider(color = kuro.borderSubtle, thickness = 0.75.dp)
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -795,28 +787,31 @@ private fun ChapterDetailsDialog(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         val done = chapter.images.count { it.completed }
                         val miss = chapter.images.count { !it.completed }
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = "Todas (${chapter.images.size})",
                             selected = imgFilter == 0,
-                            onClick = { imgFilter = 0 },
-                            label = { Text("Todas (${chapter.images.size})") }
+                            onClick = { imgFilter = 0 }
                         )
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = "Listas ($done)",
                             selected = imgFilter == 1,
-                            onClick = { imgFilter = 1 },
-                            label = { Text("Listas ($done)") }
+                            onClick = { imgFilter = 1 }
                         )
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = "Faltantes/Error ($miss)",
                             selected = imgFilter == 2,
-                            onClick = { imgFilter = 2 },
-                            label = { Text("Faltantes/Error ($miss)") }
+                            onClick = { imgFilter = 2 }
                         )
                     }
                 }
 
-                HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
+                HorizontalDivider(color = kuro.borderSubtle, thickness = 0.75.dp)
 
                 if (imgs.isEmpty()) {
                     Box(
@@ -834,78 +829,71 @@ private fun ChapterDetailsDialog(
                 } else {
                     LazyColumn(
                         contentPadding = PaddingValues(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         items(imgs, key = { it.imageIndex }) { img ->
-                            Surface(
-                                color = kuro.bgCard,
-                                shape = RoundedCornerShape(10.dp),
+                            val hasErr = !img.error.isNullOrBlank()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(
-                                        1.dp,
-                                        if (!img.error.isNullOrBlank()) kuro.danger.copy(alpha = 0.45f) else kuro.border,
-                                        RoundedCornerShape(10.dp)
-                                    )
+                                    .background(if (hasErr) kuro.danger.copy(alpha = 0.06f) else kuro.bgBase)
+                                    .padding(horizontal = 6.dp, vertical = 10.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(8.dp)
+                                val thumbFile = img.localPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(kuro.bgSurface)
+                                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(8.dp))
                                 ) {
-                                    val thumbFile = img.localPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(kuro.bgElevated)
-                                    ) {
-                                        if (thumbFile != null) {
-                                            AsyncImage(
-                                                model = thumbFile,
-                                                contentDescription = img.fileName,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            Icon(
-                                                if (!img.error.isNullOrBlank()) Icons.Default.BrokenImage else Icons.Default.Schedule,
-                                                null,
-                                                tint = if (!img.error.isNullOrBlank()) kuro.danger else kuro.textMuted,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = img.fileName,
-                                            fontFamily = KuroMonoFont,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = kuro.textPrimary
+                                    if (thumbFile != null) {
+                                        AsyncImage(
+                                            model = thumbFile,
+                                            contentDescription = img.fileName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
                                         )
-                                        Text(
-                                            text = when {
-                                                !img.error.isNullOrBlank() -> "Error: ${img.error}"
-                                                img.completed -> "${img.width}x${img.height} · ${formatBytesCompact(img.byteSize)}"
-                                                else -> "Pendiente de descarga"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (!img.error.isNullOrBlank()) kuro.danger else kuro.textMuted,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
+                                    } else {
+                                        Icon(
+                                            if (hasErr) Icons.Default.BrokenImage else Icons.Default.Schedule,
+                                            null,
+                                            tint = if (hasErr) kuro.danger else kuro.textMuted,
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     }
-                                    Icon(
-                                        if (img.completed) Icons.Default.CheckCircle else if (!img.error.isNullOrBlank()) Icons.Default.ErrorOutline else Icons.Default.Schedule,
-                                        null,
-                                        tint = if (img.completed) kuro.success else if (!img.error.isNullOrBlank()) kuro.danger else kuro.textMuted,
-                                        modifier = Modifier.size(18.dp)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = img.fileName,
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = kuro.textPrimary
+                                    )
+                                    Text(
+                                        text = when {
+                                            hasErr -> "Error: ${img.error}"
+                                            img.completed -> "${img.width}x${img.height} · ${formatBytesCompact(img.byteSize)}"
+                                            else -> "Pendiente de descarga"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (hasErr) kuro.danger else kuro.textMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                                Icon(
+                                    if (img.completed) Icons.Default.CheckCircle else if (hasErr) Icons.Default.ErrorOutline else Icons.Default.Schedule,
+                                    null,
+                                    tint = if (img.completed) kuro.success else if (hasErr) kuro.danger else kuro.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
+                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                         }
                     }
                 }

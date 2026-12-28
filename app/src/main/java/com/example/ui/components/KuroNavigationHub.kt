@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,7 +52,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -78,8 +78,8 @@ private val VIDEO_GROUP_TABS = setOf(
 )
 
 /**
- * Primary 4-section navigation dock: Inicio, Biblioteca, Vídeos, Web.
- * Replaces the old overloaded "Más" hub with focused top-level destinations.
+ * Architectural editorial bottom dock replacing bordered capsule pills with
+ * a crisp top hairline, animated top indicator bar, and compact 48dp+ touch items.
  */
 @Composable
 fun KuroBottomNavigationBar(
@@ -93,8 +93,8 @@ fun KuroBottomNavigationBar(
     val primaryItems = listOf(
         Triple(NavTab.HOME, s.tabHome, Icons.Default.Home),
         Triple(NavTab.LIBRARY, s.tabLibrary, Icons.AutoMirrored.Filled.LibraryBooks),
-        Triple(NavTab.AI_GENERATOR, if (s.isEnglish) "AI Gen" else "IA Gen", Icons.Default.AutoAwesome),
-        Triple(NavTab.MULTIMEDIA, "Kuro Music", Icons.Default.MusicNote),
+        Triple(NavTab.AI_GENERATOR, if (s.isEnglish) "Studio" else "IA Gen", Icons.Default.AutoAwesome),
+        Triple(NavTab.MULTIMEDIA, if (s.isEnglish) "Music" else "Música", Icons.Default.MusicNote),
         Triple(NavTab.WEB, "Web", Icons.Default.Public)
     )
 
@@ -103,11 +103,9 @@ fun KuroBottomNavigationBar(
         modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(kuro.border)
+            HorizontalDivider(
+                thickness = 0.75.dp,
+                color = kuro.border.copy(alpha = 0.75f)
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -115,7 +113,7 @@ fun KuroBottomNavigationBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
             ) {
                 primaryItems.forEach { (tab, label, icon) ->
                     val selected = when (tab) {
@@ -147,42 +145,45 @@ private fun DockNavItem(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
-    val pillColor by animateColorAsState(
-        targetValue = if (selected) kuro.accentSubtle else Color.Transparent,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "dock_pill_bg"
-    )
     val contentColor by animateColorAsState(
         targetValue = if (selected) kuro.accent else kuro.textMuted,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "dock_pill_fg"
+        label = "dock_fg"
+    )
+    val indicatorWidth by animateDpAsState(
+        targetValue = if (selected) 22.dp else 0.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "dock_bar"
     )
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
-            .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(pillColor)
-            .then(
-                if (selected) Modifier.border(1.dp, kuro.accent.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
-                else Modifier
-            )
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
     ) {
+        Box(
+            modifier = Modifier
+                .width(indicatorWidth)
+                .height(2.5.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(if (selected) kuro.accent else Color.Transparent)
+        )
+        Spacer(modifier = Modifier.height(5.dp))
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = contentColor,
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier.size(21.dp)
         )
         Spacer(modifier = Modifier.height(3.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontSize = 11.sp,
+            style = MaterialTheme.typography.labelMedium,
+            fontSize = 10.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = contentColor,
             maxLines = 1,
@@ -216,15 +217,16 @@ fun KuroNavigationRail(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .padding(top = 12.dp, bottom = 10.dp)
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary)))
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(kuro.accentSubtle)
+                            .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
                             .clickable { onSelectTab(NavTab.HOME) }
                     ) {
                         Text(
                             text = "讀",
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            fontWeight = FontWeight.ExtraBold,
+                            color = kuro.accent,
+                            fontWeight = FontWeight.Bold,
                             fontSize = 18.sp
                         )
                     }
@@ -248,7 +250,7 @@ fun KuroNavigationRail(
                 RailItem(
                     selected = currentTab == NavTab.MULTIMEDIA,
                     icon = Icons.Default.MusicNote,
-                    label = "Kuro Music",
+                    label = if (s.isEnglish) "Music" else "Música",
                     onClick = { onSelectTab(NavTab.MULTIMEDIA) },
                     tag = "rail_tab_videos"
                 )
@@ -267,9 +269,10 @@ fun KuroNavigationRail(
                     tag = "rail_tab_ai_generator"
                 )
                 HorizontalDivider(
-                    color = kuro.border,
+                    color = kuro.border.copy(alpha = 0.6f),
+                    thickness = 0.75.dp,
                     modifier = Modifier
-                        .width(44.dp)
+                        .width(40.dp)
                         .padding(vertical = 6.dp)
                 )
                 RailItem(
@@ -310,9 +313,10 @@ fun KuroNavigationRail(
                     )
                 }
                 HorizontalDivider(
-                    color = kuro.border,
+                    color = kuro.border.copy(alpha = 0.6f),
+                    thickness = 0.75.dp,
                     modifier = Modifier
-                        .width(44.dp)
+                        .width(40.dp)
                         .padding(vertical = 6.dp)
                 )
                 NavigationRailItem(
@@ -351,8 +355,8 @@ fun KuroNavigationRail(
             }
             Box(
                 modifier = Modifier
-                    .width(1.dp)
-                    .background(kuro.border)
+                    .width(0.75.dp)
+                    .background(kuro.border.copy(alpha = 0.75f))
             )
         }
     }

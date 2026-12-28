@@ -39,10 +39,9 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import com.example.ui.components.KuroHairlineChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -185,11 +184,11 @@ fun DeviceHardwareSummaryCard(
     var expanded by remember { mutableStateOf(false) }
 
     Surface(
-        color = kuro.bgCard,
+        color = kuro.bgSurface,
         shape = RoundedCornerShape(14.dp),
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+            .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
             .clip(RoundedCornerShape(14.dp))
             .clickable { expanded = !expanded }
     ) {
@@ -241,7 +240,7 @@ fun DeviceHardwareSummaryCard(
             }
 
             if (expanded && hardware != null) {
-                HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
+                HorizontalDivider(color = kuro.borderSubtle, thickness = 0.75.dp)
                 HardwareMetaRow("Android / ABI", "API ${hardware.androidSdk} (${hardware.androidRelease}) · ${hardware.primaryAbi}")
                 HardwareMetaRow("GPU / OpenGL", "${hardware.gpuRenderer} (${hardware.glVersion})")
                 HardwareMetaRow(
@@ -349,143 +348,106 @@ fun AiHubSearchAndFilters(
         // Quick core specialty + scale row always one tap away
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            FilterChip(
+            KuroHairlineChip(
+                label = "Solo compatibles",
                 selected = filter.onlyCompatible,
-                onClick = { onFilterChange(filter.copy(onlyCompatible = !filter.onlyCompatible)) },
-                label = { Text("Solo compatibles") },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = kuro.accentSubtle,
-                    selectedLabelColor = kuro.accent
-                )
+                onClick = { onFilterChange(filter.copy(onlyCompatible = !filter.onlyCompatible)) }
             )
-            FilterChip(
+            KuroHairlineChip(
+                label = "Instalados",
                 selected = filter.onlyDownloaded,
-                onClick = { onFilterChange(filter.copy(onlyDownloaded = !filter.onlyDownloaded)) },
-                label = { Text("Instalados") },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = kuro.accentSubtle,
-                    selectedLabelColor = kuro.accent
-                )
+                onClick = { onFilterChange(filter.copy(onlyDownloaded = !filter.onlyDownloaded)) }
             )
             listOf(1, 2, 3, 4).forEach { scale ->
-                FilterChip(
+                KuroHairlineChip(
+                    label = "${scale}×",
                     selected = filter.scaleFilter == scale,
                     onClick = {
                         onFilterChange(filter.copy(scaleFilter = if (filter.scaleFilter == scale) null else scale))
-                    },
-                    label = { Text("${scale}×") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = kuro.accentSubtle,
-                        selectedLabelColor = kuro.accent
-                    )
+                    }
                 )
             }
         }
 
         if (showAdvancedFilters) {
             Surface(
-                color = kuro.bgElevated,
+                color = kuro.bgSurface,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                    .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(10.dp)
+                    modifier = Modifier.padding(12.dp)
                 ) {
                     Text("Especialidad / tipo de imagen", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = kuro.textSecondary)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         AiModelSpecialty.entries.forEach { sp ->
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = sp.labelEs,
                                 selected = filter.specialty == sp,
                                 onClick = {
                                     onFilterChange(filter.copy(specialty = if (filter.specialty == sp) null else sp))
                                 }
-                                ,
-                                label = { Text(sp.labelEs) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                )
                             )
                         }
                     }
 
                     Text("Familia / arquitectura", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = kuro.textSecondary)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         availableFamilies.forEach { fam ->
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = fam,
                                 selected = filter.familyFilter == fam,
                                 onClick = {
                                     onFilterChange(filter.copy(familyFilter = if (filter.familyFilter == fam) null else fam))
-                                },
-                                label = { Text(fam) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                )
+                                }
                             )
                         }
                     }
 
                     Text("Tamaño del archivo y RAM máxima", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = kuro.textSecondary)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         AiSizeFilter.entries.filter { it != AiSizeFilter.ALL }.forEach { sz ->
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = sz.labelEs,
                                 selected = filter.sizeFilter == sz,
                                 onClick = {
                                     onFilterChange(filter.copy(sizeFilter = if (filter.sizeFilter == sz) AiSizeFilter.ALL else sz))
-                                },
-                                label = { Text(sz.labelEs) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                )
+                                }
                             )
                         }
                         AiRamFilter.entries.filter { it != AiRamFilter.ALL }.forEach { rf ->
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = "RAM ${rf.labelEs}",
                                 selected = filter.ramFilter == rf,
                                 onClick = {
                                     onFilterChange(filter.copy(ramFilter = if (filter.ramFilter == rf) AiRamFilter.ALL else rf))
-                                },
-                                label = { Text("RAM ${rf.labelEs}") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                )
+                                }
                             )
                         }
                     }
 
                     Text("Velocidad y calidad", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = kuro.textSecondary)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         AiSpeedTier.entries.forEach { st ->
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = st.labelEs,
                                 selected = filter.speedFilter == st,
                                 onClick = {
                                     onFilterChange(filter.copy(speedFilter = if (filter.speedFilter == st) null else st))
-                                },
-                                label = { Text(st.labelEs) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                )
+                                }
                             )
                         }
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = "Calidad 5★",
                             selected = filter.minQuality >= 5,
                             onClick = {
                                 onFilterChange(filter.copy(minQuality = if (filter.minQuality >= 5) 0 else 5))
-                            },
-                            label = { Text("Calidad 5★") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = kuro.accentSubtle,
-                                selectedLabelColor = kuro.accent
-                            )
+                            }
                         )
                     }
                 }
@@ -521,11 +483,11 @@ fun AiModelHubCard(
     }
 
     Surface(
-        color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.28f) else kuro.bgElevated,
+        color = if (isSelected) kuro.bgElevated else kuro.bgSurface,
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .border(if (isSelected) 1.dp else 0.75.dp, borderColor, RoundedCornerShape(12.dp))
             .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = !isProcessing) {
                 if (spec.isCompatible) onSelect() else onOpenDetails()
@@ -534,7 +496,7 @@ fun AiModelHubCard(
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(10.dp)
+            modifier = Modifier.padding(12.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -569,19 +531,16 @@ fun AiModelHubCard(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(gradeColor.copy(alpha = 0.16f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = assessment.grade.labelEs,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = gradeColor
-                    )
-                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = assessment.grade.labelEs.uppercase(Locale.ROOT),
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = gradeColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
 
             // Speed / Measurement vs Estimate separation
@@ -757,21 +716,15 @@ fun AiModelDetailDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(gradeColor.copy(alpha = 0.16f))
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = "Compatibilidad: ${assessment.grade.labelEs}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = gradeColor
-                        )
-                    }
                     Text(
-                        text = "${spec.family} · ${spec.qualityScore}/5 ★",
+                        text = assessment.grade.labelEs.uppercase(Locale.ROOT),
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = gradeColor
+                    )
+                    Text(
+                        text = "· ${spec.family} · ${spec.qualityScore}/5 ★",
                         fontFamily = KuroMonoFont,
                         style = MaterialTheme.typography.labelSmall,
                         color = kuro.textMuted
@@ -791,11 +744,11 @@ fun AiModelDetailDialog(
 
                 // Device compatibility rationale
                 Surface(
-                    color = gradeColor.copy(alpha = 0.10f),
+                    color = gradeColor.copy(alpha = 0.08f),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, gradeColor.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                        .border(0.75.dp, gradeColor.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
                 ) {
                     Row(
                         verticalAlignment = Alignment.Top,
@@ -814,11 +767,11 @@ fun AiModelDetailDialog(
 
                 // Real Measured vs Analytical Estimate (explicitly separated)
                 Surface(
-                    color = kuro.bgElevated,
+                    color = kuro.bgSurface,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                        .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -864,7 +817,7 @@ fun AiModelDetailDialog(
                     }
                 }
 
-                HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
+                HorizontalDivider(color = kuro.borderSubtle, thickness = 0.75.dp)
                 DetailRow("Autor", spec.author)
                 DetailRow("Especialidades", spec.specialties.joinToString(" · ") { it.labelEs })
                 DetailRow("Tamaño exacto", "${spec.approximateSizeMb} (${spec.expectedBytes} bytes)")

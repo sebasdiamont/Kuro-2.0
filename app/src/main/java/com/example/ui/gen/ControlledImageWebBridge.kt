@@ -40,7 +40,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Collections
@@ -57,6 +56,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -101,6 +101,8 @@ import com.example.data.gen.ImageProviderKind
 import com.example.data.gen.ImageProviderProfile
 import com.example.data.gen.PerchanceLocalGalleryStore
 import com.example.data.gen.PerchanceSavedImageEntry
+import com.example.ui.theme.KuroMonoFont
+import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -182,6 +184,7 @@ fun ControlledImageWebBridgeDialog(
     onDismiss: () -> Unit,
     onImportBitmaps: (List<Bitmap>) -> Unit
 ) {
+    val kuro = LocalKuroColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -632,24 +635,23 @@ fun ControlledImageWebBridgeDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 10.dp, vertical = 18.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = Color(0xFF10131C),
-            tonalElevation = 8.dp,
-            border = BorderStroke(1.dp, Color(0xFF283044))
+            shape = RoundedCornerShape(16.dp),
+            color = kuro.bgBase,
+            border = BorderStroke(0.75.dp, kuro.borderSubtle)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF171C28))
+                        .background(kuro.bgSurface)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = provider.name,
-                            color = Color.White,
+                            color = kuro.textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -657,7 +659,8 @@ fun ControlledImageWebBridgeDialog(
                         )
                         Text(
                             text = currentPageUrl,
-                            color = Color(0xFF94A3B8),
+                            color = kuro.textMuted,
+                            fontFamily = KuroMonoFont,
                             fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -666,31 +669,40 @@ fun ControlledImageWebBridgeDialog(
                     OutlinedButton(
                         onClick = { showRawWebView = !showRawWebView },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, if (showRawWebView) Color(0xFF7C3AED) else Color(0xFF334155))
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(
+                            width = if (showRawWebView) 1.25.dp else 0.75.dp,
+                            color = if (showRawWebView) kuro.accent else kuro.borderSubtle
+                        )
                     ) {
                         Text(
                             text = if (showRawWebView) "Interfaz" else "Vista web",
-                            color = Color.White,
+                            color = if (showRawWebView) kuro.accentSecondary else kuro.textPrimary,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     IconButton(onClick = { webViewRef?.reload() }) {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Recargar", tint = Color(0xFFCBD5E1))
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Recargar", tint = kuro.textSecondary)
                     }
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Cerrar", tint = Color(0xFFCBD5E1))
+                        Icon(Icons.Outlined.Close, contentDescription = "Cerrar", tint = kuro.textSecondary)
                     }
                 }
+
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 if (pageProgress in 1..99) {
                     LinearProgressIndicator(
                         progress = { pageProgress / 100f },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(2.dp),
-                        color = MaterialTheme.colorScheme.primary
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = kuro.accent,
+                        trackColor = kuro.bgElevated
                     )
                 }
 
@@ -698,13 +710,13 @@ fun ControlledImageWebBridgeDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF141824))
+                        .background(kuro.bgSurface)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = fullPromptText.ifBlank { "Sin prompt previo — escribe directamente en la web." },
-                        color = Color(0xFFE2E8F0),
+                        color = kuro.textPrimary,
                         fontSize = 12.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -721,7 +733,7 @@ fun ControlledImageWebBridgeDialog(
                         ) {
                             Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Copiar", fontSize = 12.sp)
+                            Text("Copiar", fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = ::applyPromptToPageDom,
@@ -730,14 +742,15 @@ fun ControlledImageWebBridgeDialog(
                         ) {
                             Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Rellenar", fontSize = 12.sp)
+                            Text("Rellenar", fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                         Spacer(Modifier.weight(1f))
                         Button(
                             onClick = ::scanImagesInPage,
                             enabled = !isCapturing,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                         ) {
                             if (isCapturing) {
                                 CircularProgressIndicator(
@@ -749,17 +762,18 @@ fun ControlledImageWebBridgeDialog(
                                 Icon(Icons.Outlined.PhotoLibrary, null, modifier = Modifier.size(15.dp))
                             }
                             Spacer(Modifier.width(6.dp))
-                            Text("Capturar imágenes", fontSize = 12.sp)
+                            Text("Capturar imágenes", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Text(
                         text = statusText,
-                        color = Color(0xFF93C5FD),
+                        color = kuro.accentSecondary,
                         fontSize = 11.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 // Isolated WebView Container
                 Box(
@@ -914,7 +928,7 @@ fun ControlledImageWebBridgeDialog(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xFF0E111A))
+                                .background(kuro.bgBase)
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -922,17 +936,17 @@ fun ControlledImageWebBridgeDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF161A28))
-                                    .border(1.dp, Color(0xFF283044), RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(kuro.bgCard)
+                                    .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                     .padding(4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Surface(
                                     onClick = { showGalleryView = false },
                                     modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (!showGalleryView) Color(0xFF7C3AED) else Color.Transparent
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (!showGalleryView) kuro.accent else Color.Transparent
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -942,24 +956,26 @@ fun ControlledImageWebBridgeDialog(
                                         Icon(
                                             Icons.Outlined.AutoFixHigh,
                                             contentDescription = null,
-                                            tint = if (!showGalleryView) Color.White else Color(0xFF94A3B8),
+                                            tint = if (!showGalleryView) Color.White else kuro.textMuted,
                                             modifier = Modifier.size(15.dp)
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
                                             text = if (candidates.isNotEmpty()) "Estudio (${candidates.size})" else "Estudio",
-                                            color = if (!showGalleryView) Color.White else Color(0xFFCBD5E1),
+                                            color = if (!showGalleryView) Color.White else kuro.textSecondary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
                                 Surface(
                                     onClick = { showGalleryView = true },
                                     modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (showGalleryView) Color(0xFF7C3AED) else Color.Transparent
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (showGalleryView) kuro.accent else Color.Transparent
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -969,16 +985,18 @@ fun ControlledImageWebBridgeDialog(
                                         Icon(
                                             Icons.Default.Collections,
                                             contentDescription = null,
-                                            tint = if (showGalleryView) Color.White else Color(0xFF94A3B8),
+                                            tint = if (showGalleryView) Color.White else kuro.textMuted,
                                             modifier = Modifier.size(15.dp)
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
                                             text = "Galería local (${galleryEntries.size})",
-                                            color = if (showGalleryView) Color.White else Color(0xFFCBD5E1),
+                                            color = if (showGalleryView) Color.White else kuro.textSecondary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -987,12 +1005,12 @@ fun ControlledImageWebBridgeDialog(
                             if (!showGalleryView) {
                                 Surface(
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = Color(0xFF161A28),
-                                    border = BorderStroke(1.dp, Color(0xFF7C3AED).copy(alpha = 0.35f))
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = kuro.bgCard,
+                                    border = BorderStroke(0.75.dp, kuro.accent.copy(alpha = 0.40f))
                                 ) {
                                     Column(
-                                        modifier = Modifier.padding(16.dp),
+                                        modifier = Modifier.padding(14.dp),
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Row(
@@ -1002,25 +1020,23 @@ fun ControlledImageWebBridgeDialog(
                                         ) {
                                             Text(
                                                 text = provider.name,
-                                                color = Color.White,
+                                                color = kuro.textPrimary,
                                                 fontSize = 15.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f)
                                             )
-                                            Surface(
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = if (sniffedCount > 0) Color(0xFF10B981).copy(alpha = 0.18f) else Color(0xFF334155).copy(alpha = 0.45f)
-                                            ) {
-                                                Text(
-                                                    text = if (sniffedCount > 0) "$sniffedCount detectada(s)" else "Motor activo",
-                                                    color = if (sniffedCount > 0) Color(0xFF6EE7B7) else Color(0xFFCBD5E1),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                                )
-                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = if (sniffedCount > 0) "$sniffedCount detectada(s)" else "Motor activo",
+                                                color = if (sniffedCount > 0) kuro.success else kuro.textMuted,
+                                                fontFamily = KuroMonoFont,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
                                         Text(
                                             text = if (pageProgress in 1..99) {
@@ -1028,7 +1044,7 @@ fun ControlledImageWebBridgeDialog(
                                             } else {
                                                 "Motor listo en segundo plano. Usa los controles abajo o abre «Vista web» si el sitio pide pulsar Generar."
                                             },
-                                            color = Color(0xFF94A3B8),
+                                            color = kuro.textSecondary,
                                             fontSize = 12.sp
                                         )
                                         Row(
@@ -1041,17 +1057,18 @@ fun ControlledImageWebBridgeDialog(
                                                     showRawWebView = true
                                                 },
                                                 modifier = Modifier.weight(1f),
-                                                shape = RoundedCornerShape(12.dp)
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                                             ) {
                                                 Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
-                                                Text("Generar en sitio", fontSize = 12.sp, maxLines = 1)
+                                                Text("Generar en sitio", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                             }
                                             OutlinedButton(
                                                 onClick = ::scanImagesInPage,
                                                 enabled = !isCapturing,
                                                 modifier = Modifier.weight(1f),
-                                                shape = RoundedCornerShape(12.dp)
+                                                shape = RoundedCornerShape(10.dp)
                                             ) {
                                                 if (isCapturing) {
                                                     CircularProgressIndicator(
@@ -1062,7 +1079,7 @@ fun ControlledImageWebBridgeDialog(
                                                     Icon(Icons.Outlined.PhotoLibrary, null, modifier = Modifier.size(16.dp))
                                                 }
                                                 Spacer(Modifier.width(6.dp))
-                                                Text("Capturar", fontSize = 12.sp, maxLines = 1)
+                                                Text("Capturar", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                             }
                                         }
                                     }
@@ -1073,9 +1090,9 @@ fun ControlledImageWebBridgeDialog(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(1f),
-                                        shape = RoundedCornerShape(18.dp),
-                                        color = Color(0xFF131722),
-                                        border = BorderStroke(1.dp, Color(0xFF262D42))
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = kuro.bgCard,
+                                        border = BorderStroke(0.75.dp, kuro.borderSubtle)
                                     ) {
                                         Box(
                                             modifier = Modifier
@@ -1090,8 +1107,8 @@ fun ControlledImageWebBridgeDialog(
                                                 Icon(
                                                     Icons.Outlined.PhotoLibrary,
                                                     contentDescription = null,
-                                                    tint = Color(0xFF7C3AED).copy(alpha = 0.75f),
-                                                    modifier = Modifier.size(40.dp)
+                                                    tint = kuro.accent.copy(alpha = 0.78f),
+                                                    modifier = Modifier.size(38.dp)
                                                 )
                                                 Text(
                                                     text = if (sniffedCount > 0) {
@@ -1099,14 +1116,14 @@ fun ControlledImageWebBridgeDialog(
                                                     } else {
                                                         "Las imágenes generadas aparecerán aquí"
                                                     },
-                                                    color = Color(0xFFE2E8F0),
+                                                    color = kuro.textPrimary,
                                                     fontSize = 14.sp,
                                                     fontWeight = FontWeight.Medium,
                                                     textAlign = TextAlign.Center
                                                 )
                                                 Text(
                                                     text = "Funciona con Perchance y cualquier otra página web compatible usando esta misma interfaz.",
-                                                    color = Color(0xFF94A3B8),
+                                                    color = kuro.textSecondary,
                                                     fontSize = 12.sp,
                                                     textAlign = TextAlign.Center
                                                 )
@@ -1127,18 +1144,18 @@ fun ControlledImageWebBridgeDialog(
                                         ) {
                                             Text(
                                                 text = "Resultados capturados (${candidates.size})",
-                                                color = Color(0xFFE2E8F0),
+                                                color = kuro.textPrimary,
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                             val allSaved = candidates.all { it.key in savedCandidateIds }
                                             Surface(
                                                 onClick = ::saveAllCandidatesLocally,
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = if (allSaved) Color(0xFF065F46).copy(alpha = 0.55f) else Color(0xFF1E293B),
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (allSaved) kuro.success.copy(alpha = 0.16f) else kuro.bgElevated,
                                                 border = BorderStroke(
-                                                    1.dp,
-                                                    if (allSaved) Color(0xFF10B981).copy(alpha = 0.6f) else Color(0xFF334155)
+                                                    width = 0.75.dp,
+                                                    color = if (allSaved) kuro.success.copy(alpha = 0.55f) else kuro.borderSubtle
                                                 )
                                             ) {
                                                 Row(
@@ -1149,14 +1166,16 @@ fun ControlledImageWebBridgeDialog(
                                                     Icon(
                                                         imageVector = if (allSaved) Icons.Outlined.Check else Icons.Default.SaveAlt,
                                                         contentDescription = null,
-                                                        tint = if (allSaved) Color(0xFF6EE7B7) else Color(0xFFE2E8F0),
+                                                        tint = if (allSaved) kuro.success else kuro.textPrimary,
                                                         modifier = Modifier.size(13.dp)
                                                     )
                                                     Text(
                                                         text = if (allSaved) "Todas en app" else "Guardar en app",
-                                                        color = if (allSaved) Color(0xFF6EE7B7) else Color(0xFFE2E8F0),
+                                                        color = if (allSaved) kuro.success else kuro.textPrimary,
                                                         fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Medium
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        softWrap = false
                                                     )
                                                 }
                                             }
@@ -1172,11 +1191,11 @@ fun ControlledImageWebBridgeDialog(
                                                     modifier = Modifier
                                                         .width(176.dp)
                                                         .height(236.dp)
-                                                        .clip(RoundedCornerShape(16.dp))
+                                                        .clip(RoundedCornerShape(14.dp))
                                                         .border(
-                                                            width = if (item.selected) 2.5.dp else 1.dp,
-                                                            color = if (item.selected) Color(0xFF7C3AED) else Color(0xFF334155),
-                                                            shape = RoundedCornerShape(16.dp)
+                                                            width = if (item.selected) 1.5.dp else 0.75.dp,
+                                                            color = if (item.selected) kuro.accent else kuro.borderSubtle,
+                                                            shape = RoundedCornerShape(14.dp)
                                                         )
                                                         .clickable {
                                                             candidates[idx] = item.copy(selected = !item.selected)
@@ -1199,8 +1218,9 @@ fun ControlledImageWebBridgeDialog(
                                                     ) {
                                                         Surface(
                                                             onClick = { previewCandidate = item },
-                                                            shape = CircleShape,
-                                                            color = Color(0xAA0F172A),
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            color = Color.Black.copy(alpha = 0.68f),
+                                                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
                                                             modifier = Modifier.size(28.dp)
                                                         ) {
                                                             Box(contentAlignment = Alignment.Center) {
@@ -1214,8 +1234,9 @@ fun ControlledImageWebBridgeDialog(
                                                         }
                                                         Surface(
                                                             onClick = { downloadDialogTarget = DownloadDialogTarget.Candidate(item) },
-                                                            shape = CircleShape,
-                                                            color = Color(0xAA0F172A),
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            color = Color.Black.copy(alpha = 0.68f),
+                                                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
                                                             modifier = Modifier.size(28.dp)
                                                         ) {
                                                             Box(contentAlignment = Alignment.Center) {
@@ -1228,10 +1249,11 @@ fun ControlledImageWebBridgeDialog(
                                                             }
                                                         }
                                                     }
-                                                    // Resolution pill at BottomStart
+                                                    // Resolution tag at BottomStart
                                                     Surface(
-                                                        shape = RoundedCornerShape(999.dp),
-                                                        color = Color(0xAA0F172A),
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = Color.Black.copy(alpha = 0.68f),
+                                                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.18f)),
                                                         modifier = Modifier
                                                             .align(Alignment.BottomStart)
                                                             .padding(8.dp)
@@ -1239,18 +1261,19 @@ fun ControlledImageWebBridgeDialog(
                                                         Text(
                                                             text = "${item.width}×${item.height}",
                                                             color = Color.White,
+                                                            fontFamily = KuroMonoFont,
                                                             fontSize = 10.sp,
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                                         )
                                                     }
                                                     // Per-image in-app local save button at BottomEnd
                                                     Surface(
                                                         onClick = { saveCandidateLocally(item) },
-                                                        shape = RoundedCornerShape(999.dp),
-                                                        color = if (isSaved) Color(0xDD059669) else Color(0xCC0F172A),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = if (isSaved) Color(0xDD059669) else Color.Black.copy(alpha = 0.72f),
                                                         border = BorderStroke(
-                                                            1.dp,
-                                                            if (isSaved) Color(0xFF34D399) else Color(0xFF475569)
+                                                            width = 0.75.dp,
+                                                            color = if (isSaved) Color(0xFF34D399) else Color.White.copy(alpha = 0.28f)
                                                         ),
                                                         modifier = Modifier
                                                             .align(Alignment.BottomEnd)
@@ -1279,19 +1302,21 @@ fun ControlledImageWebBridgeDialog(
                                                                 text = if (isSaved) "En app" else "Guardar",
                                                                 color = Color.White,
                                                                 fontSize = 10.sp,
-                                                                fontWeight = FontWeight.SemiBold
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                maxLines = 1,
+                                                                softWrap = false
                                                             )
                                                         }
                                                     }
-                                                    // Selection check badge at TopEnd
+                                                    // Selection check indicator at TopEnd
                                                     if (item.selected) {
                                                         Box(
                                                             modifier = Modifier
                                                                 .align(Alignment.TopEnd)
                                                                 .padding(8.dp)
                                                                 .size(24.dp)
-                                                                .clip(CircleShape)
-                                                                .background(Color(0xFF7C3AED)),
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .background(kuro.accent),
                                                             contentAlignment = Alignment.Center
                                                         ) {
                                                             Icon(
@@ -1323,13 +1348,13 @@ fun ControlledImageWebBridgeDialog(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = "Galería local (${galleryEntries.size})",
-                                                color = Color.White,
+                                                color = kuro.textPrimary,
                                                 fontSize = 14.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Text(
                                                 text = "Guardadas dentro de la app (almacenamiento privado de Kuro).",
-                                                color = Color(0xFF94A3B8),
+                                                color = kuro.textSecondary,
                                                 fontSize = 11.sp
                                             )
                                         }
@@ -1340,12 +1365,15 @@ fun ControlledImageWebBridgeDialog(
                                                     importGalleryEntries(chosen)
                                                 },
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                shape = RoundedCornerShape(10.dp)
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                                             ) {
                                                 Text(
                                                     text = "Usar (${selectedGalleryIds.size.coerceAtMost(4)})",
                                                     fontSize = 12.sp,
-                                                    fontWeight = FontWeight.SemiBold
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                         }
@@ -1358,16 +1386,16 @@ fun ControlledImageWebBridgeDialog(
                                                 .weight(1f),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            CircularProgressIndicator(color = Color(0xFF7C3AED))
+                                            CircularProgressIndicator(color = kuro.accent)
                                         }
                                     } else if (galleryEntries.isEmpty()) {
                                         Surface(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .weight(1f),
-                                            shape = RoundedCornerShape(18.dp),
-                                            color = Color(0xFF131722),
-                                            border = BorderStroke(1.dp, Color(0xFF262D42))
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = kuro.bgCard,
+                                            border = BorderStroke(0.75.dp, kuro.borderSubtle)
                                         ) {
                                             Box(
                                                 modifier = Modifier
@@ -1382,19 +1410,19 @@ fun ControlledImageWebBridgeDialog(
                                                     Icon(
                                                         Icons.Default.Collections,
                                                         contentDescription = null,
-                                                        tint = Color(0xFF7C3AED).copy(alpha = 0.75f),
-                                                        modifier = Modifier.size(40.dp)
+                                                        tint = kuro.accent.copy(alpha = 0.78f),
+                                                        modifier = Modifier.size(38.dp)
                                                     )
                                                     Text(
                                                         text = "Tu galería local está vacía",
-                                                        color = Color(0xFFE2E8F0),
+                                                        color = kuro.textPrimary,
                                                         fontSize = 14.sp,
                                                         fontWeight = FontWeight.Medium,
                                                         textAlign = TextAlign.Center
                                                     )
                                                     Text(
                                                         text = "Genera o captura imágenes en Estudio y pulsa el botón «Guardar» de cada imagen para conservarlas aquí localmente.",
-                                                        color = Color(0xFF94A3B8),
+                                                        color = kuro.textSecondary,
                                                         fontSize = 12.sp,
                                                         textAlign = TextAlign.Center
                                                     )
@@ -1420,11 +1448,11 @@ fun ControlledImageWebBridgeDialog(
                                                         .format(Date(entry.savedAtMs))
                                                 }
                                                 Surface(
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    color = Color(0xFF161A28),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = kuro.bgCard,
                                                     border = BorderStroke(
-                                                        width = if (isGallerySelected) 2.dp else 1.dp,
-                                                        color = if (isGallerySelected) Color(0xFF7C3AED) else Color(0xFF283044)
+                                                        width = if (isGallerySelected) 1.5.dp else 0.75.dp,
+                                                        color = if (isGallerySelected) kuro.accent else kuro.borderSubtle
                                                     )
                                                 ) {
                                                     Column {
@@ -1441,8 +1469,8 @@ fun ControlledImageWebBridgeDialog(
                                                                 modifier = Modifier.fillMaxSize()
                                                             )
                                                             Surface(
-                                                                shape = RoundedCornerShape(999.dp),
-                                                                color = Color(0xAA0F172A),
+                                                                shape = RoundedCornerShape(6.dp),
+                                                                color = Color.Black.copy(alpha = 0.68f),
                                                                 modifier = Modifier
                                                                     .align(Alignment.BottomStart)
                                                                     .padding(6.dp)
@@ -1450,8 +1478,9 @@ fun ControlledImageWebBridgeDialog(
                                                                 Text(
                                                                     text = "${entry.width}×${entry.height}",
                                                                     color = Color.White,
+                                                                    fontFamily = KuroMonoFont,
                                                                     fontSize = 10.sp,
-                                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                                 )
                                                             }
                                                             Box(
@@ -1459,14 +1488,14 @@ fun ControlledImageWebBridgeDialog(
                                                                     .align(Alignment.TopEnd)
                                                                     .padding(6.dp)
                                                                     .size(26.dp)
-                                                                    .clip(CircleShape)
+                                                                    .clip(RoundedCornerShape(8.dp))
                                                                     .background(
-                                                                        if (isGallerySelected) Color(0xFF7C3AED) else Color(0x990F172A)
+                                                                        if (isGallerySelected) kuro.accent else Color.Black.copy(alpha = 0.62f)
                                                                     )
                                                                     .border(
-                                                                        1.dp,
-                                                                        if (isGallerySelected) Color.White else Color(0xFF64748B),
-                                                                        CircleShape
+                                                                        0.75.dp,
+                                                                        if (isGallerySelected) Color.White else Color.White.copy(alpha = 0.35f),
+                                                                        RoundedCornerShape(8.dp)
                                                                     )
                                                                     .clickable {
                                                                         if (isGallerySelected) {
@@ -1495,14 +1524,15 @@ fun ControlledImageWebBridgeDialog(
                                                         ) {
                                                             Text(
                                                                 text = entry.prompt.ifBlank { entry.providerName.ifBlank { "Perchance AI" } },
-                                                                color = Color(0xFFE2E8F0),
+                                                                color = kuro.textPrimary,
                                                                 fontSize = 11.sp,
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
                                                             Text(
                                                                 text = dateLabel,
-                                                                color = Color(0xFF94A3B8),
+                                                                color = kuro.textMuted,
+                                                                fontFamily = KuroMonoFont,
                                                                 fontSize = 10.sp,
                                                                 maxLines = 1
                                                             )
@@ -1518,22 +1548,22 @@ fun ControlledImageWebBridgeDialog(
                                                                         .height(30.dp),
                                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                                                     shape = RoundedCornerShape(8.dp),
-                                                                    border = BorderStroke(1.dp, Color(0xFF475569))
+                                                                    border = BorderStroke(0.75.dp, kuro.borderSubtle)
                                                                 ) {
-                                                                    Text("Usar", color = Color.White, fontSize = 11.sp)
+                                                                    Text("Usar", color = kuro.textPrimary, fontSize = 11.sp, maxLines = 1, softWrap = false)
                                                                 }
                                                                 Surface(
                                                                     onClick = { downloadDialogTarget = DownloadDialogTarget.GalleryEntry(entry) },
                                                                     shape = RoundedCornerShape(8.dp),
-                                                                    color = Color(0xFF1E293B),
-                                                                    border = BorderStroke(1.dp, Color(0xFF475569)),
+                                                                    color = kuro.bgElevated,
+                                                                    border = BorderStroke(0.75.dp, kuro.borderSubtle),
                                                                     modifier = Modifier.size(30.dp)
                                                                 ) {
                                                                     Box(contentAlignment = Alignment.Center) {
                                                                         Icon(
                                                                             Icons.Default.SaveAlt,
                                                                             contentDescription = "Descargar imagen",
-                                                                            tint = Color(0xFFE2E8F0),
+                                                                            tint = kuro.textPrimary,
                                                                             modifier = Modifier.size(15.dp)
                                                                         )
                                                                     }
@@ -1541,15 +1571,15 @@ fun ControlledImageWebBridgeDialog(
                                                                 Surface(
                                                                     onClick = { pendingDeleteEntry = entry },
                                                                     shape = RoundedCornerShape(8.dp),
-                                                                    color = Color(0xFF231824),
-                                                                    border = BorderStroke(1.dp, Color(0xFF7F1D1D).copy(alpha = 0.7f)),
+                                                                    color = kuro.danger.copy(alpha = 0.12f),
+                                                                    border = BorderStroke(0.75.dp, kuro.danger.copy(alpha = 0.45f)),
                                                                     modifier = Modifier.size(30.dp)
                                                                 ) {
                                                                     Box(contentAlignment = Alignment.Center) {
                                                                         Icon(
                                                                             Icons.Default.DeleteOutline,
                                                                             contentDescription = "Eliminar",
-                                                                            tint = Color(0xFFFCA5A5),
+                                                                            tint = kuro.danger,
                                                                             modifier = Modifier.size(16.dp)
                                                                         )
                                                                     }
@@ -1569,11 +1599,12 @@ fun ControlledImageWebBridgeDialog(
 
                 // Captured results dock
                 if (candidates.isNotEmpty() && (!showGalleryView || showRawWebView)) {
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     val selectedList = candidates.filter { it.selected }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF151926))
+                            .background(kuro.bgSurface)
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -1583,11 +1614,11 @@ fun ControlledImageWebBridgeDialog(
                                 Box(
                                     modifier = Modifier
                                         .size(72.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .border(
-                                            width = if (item.selected) 2.dp else 1.dp,
-                                            color = if (item.selected) MaterialTheme.colorScheme.primary else Color(0xFF334155),
-                                            shape = RoundedCornerShape(12.dp)
+                                            width = if (item.selected) 1.5.dp else 0.75.dp,
+                                            color = if (item.selected) kuro.accent else kuro.borderSubtle,
+                                            shape = RoundedCornerShape(10.dp)
                                         )
                                         .clickable {
                                             candidates[idx] = item.copy(selected = !item.selected)
@@ -1607,7 +1638,7 @@ fun ControlledImageWebBridgeDialog(
                                                 .align(Alignment.BottomStart)
                                                 .padding(4.dp)
                                                 .size(18.dp)
-                                                .clip(CircleShape)
+                                                .clip(RoundedCornerShape(5.dp))
                                                 .background(Color(0xDD059669)),
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -1625,8 +1656,8 @@ fun ControlledImageWebBridgeDialog(
                                                 .align(Alignment.TopEnd)
                                                 .padding(4.dp)
                                                 .size(20.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.primary),
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(kuro.accent),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
@@ -1653,18 +1684,18 @@ fun ControlledImageWebBridgeDialog(
                                     candidates.clear()
                                 },
                                 modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(10.dp)
                             ) {
-                                Text("Limpiar", fontSize = 12.sp)
+                                Text("Limpiar", fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
                                 onClick = ::saveAllCandidatesLocally,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(10.dp)
                             ) {
                                 Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Guardar", fontSize = 12.sp)
+                                Text("Guardar", fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                             Button(
                                 onClick = {
@@ -1677,10 +1708,10 @@ fun ControlledImageWebBridgeDialog(
                                 },
                                 enabled = selectedList.isNotEmpty(),
                                 modifier = Modifier.weight(1.6f),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                             ) {
-                                Text("Usar (${selectedList.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Usar (${selectedList.size})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -1704,21 +1735,23 @@ fun ControlledImageWebBridgeDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF141824))
+                            .background(kuro.bgSurface)
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "Vista previa (${cand.width}×${cand.height})",
-                            color = Color.White,
+                            color = kuro.textPrimary,
+                            fontFamily = KuroMonoFont,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = { previewCandidate = null }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Cerrar", tint = Color.White)
+                            Icon(Icons.Outlined.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
                         }
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -1754,30 +1787,33 @@ fun ControlledImageWebBridgeDialog(
                             )
                         }
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF141824))
+                            .background(kuro.bgSurface)
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         OutlinedButton(
                             onClick = { downloadDialogTarget = DownloadDialogTarget.Candidate(cand) },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, if (isSaved) Color(0xFF10B981) else Color(0xFF475569))
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.75.dp, if (isSaved) kuro.success else kuro.borderSubtle)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SaveAlt,
                                 contentDescription = null,
-                                tint = if (isSaved) Color(0xFF6EE7B7) else Color.White,
+                                tint = if (isSaved) kuro.success else kuro.textPrimary,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "Descargar",
-                                color = if (isSaved) Color(0xFF6EE7B7) else Color.White,
-                                fontSize = 13.sp
+                                color = if (isSaved) kuro.success else kuro.textPrimary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                         Button(
@@ -1789,9 +1825,10 @@ fun ControlledImageWebBridgeDialog(
                                 }
                             },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                         ) {
-                            Text("Usar imagen", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Usar imagen", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1814,14 +1851,15 @@ fun ControlledImageWebBridgeDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF141824))
+                            .background(kuro.bgSurface)
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "${entry.width}×${entry.height} · ${entry.providerName.ifBlank { "Perchance" }}",
-                                color = Color.White,
+                                color = kuro.textPrimary,
+                                fontFamily = KuroMonoFont,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -1830,7 +1868,7 @@ fun ControlledImageWebBridgeDialog(
                             if (entry.prompt.isNotBlank()) {
                                 Text(
                                     text = entry.prompt,
-                                    color = Color(0xFF94A3B8),
+                                    color = kuro.textSecondary,
                                     fontSize = 11.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
@@ -1838,9 +1876,10 @@ fun ControlledImageWebBridgeDialog(
                             }
                         }
                         IconButton(onClick = { previewGalleryEntry = null }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Cerrar", tint = Color.White)
+                            Icon(Icons.Outlined.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
                         }
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -1874,10 +1913,11 @@ fun ControlledImageWebBridgeDialog(
                                 )
                         )
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF141824))
+                            .background(kuro.bgSurface)
                             .padding(horizontal = 12.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1885,26 +1925,26 @@ fun ControlledImageWebBridgeDialog(
                         OutlinedButton(
                             onClick = { downloadDialogTarget = DownloadDialogTarget.GalleryEntry(entry) },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Descargar", fontSize = 12.sp)
+                            Text("Descargar", fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = { pendingDeleteEntry = entry },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color(0xFF7F1D1D))
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(0.75.dp, kuro.danger.copy(alpha = 0.65f))
                         ) {
                             Icon(
                                 Icons.Default.DeleteOutline,
                                 contentDescription = null,
-                                tint = Color(0xFFFCA5A5),
+                                tint = kuro.danger,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text("Borrar", color = Color(0xFFFCA5A5), fontSize = 12.sp)
+                            Text("Borrar", color = kuro.danger, fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = {
@@ -1912,9 +1952,10 @@ fun ControlledImageWebBridgeDialog(
                                 importGalleryEntries(listOf(entry))
                             },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                         ) {
-                            Text("Usar imagen", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Usar imagen", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1929,15 +1970,16 @@ fun ControlledImageWebBridgeDialog(
         }
         AlertDialog(
             onDismissRequest = { downloadDialogTarget = null },
-            containerColor = Color(0xFF171C28),
-            titleContentColor = Color.White,
-            textContentColor = Color(0xFFCBD5E1),
+            shape = RoundedCornerShape(16.dp),
+            containerColor = kuro.bgElevated,
+            titleContentColor = kuro.textPrimary,
+            textContentColor = kuro.textSecondary,
             title = { Text("Descargar imagen", fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "Elige dónde descargar esta imagen:",
-                        color = Color(0xFFCBD5E1),
+                        color = kuro.textSecondary,
                         fontSize = 13.sp
                     )
                     Surface(
@@ -1954,8 +1996,8 @@ fun ControlledImageWebBridgeDialog(
                             }
                         },
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF1E1B3A),
-                        border = BorderStroke(1.dp, Color(0xFF7C3AED))
+                        color = kuro.accentSubtle,
+                        border = BorderStroke(0.75.dp, kuro.accent.copy(alpha = 0.7f))
                     ) {
                         Row(
                             modifier = Modifier
@@ -1967,19 +2009,19 @@ fun ControlledImageWebBridgeDialog(
                             Icon(
                                 Icons.Default.Collections,
                                 contentDescription = null,
-                                tint = Color(0xFFA78BFA),
+                                tint = kuro.accentSecondary,
                                 modifier = Modifier.size(20.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = if (alreadyInApp) "Dentro de la app (Ya guardada ✓)" else "Dentro de la app (Galería local)",
-                                    color = Color.White,
+                                    color = kuro.textPrimary,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     text = "Se guarda de forma privada dentro de Kuro sin salir a Fotos.",
-                                    color = Color(0xFF94A3B8),
+                                    color = kuro.textSecondary,
                                     fontSize = 11.sp
                                 )
                             }
@@ -1994,8 +2036,8 @@ fun ControlledImageWebBridgeDialog(
                             }
                         },
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF131722),
-                        border = BorderStroke(1.dp, Color(0xFF334155))
+                        color = kuro.bgCard,
+                        border = BorderStroke(0.75.dp, kuro.borderSubtle)
                     ) {
                         Row(
                             modifier = Modifier
@@ -2007,19 +2049,19 @@ fun ControlledImageWebBridgeDialog(
                             Icon(
                                 Icons.Default.SaveAlt,
                                 contentDescription = null,
-                                tint = Color(0xFF93C5FD),
+                                tint = kuro.accentSecondary,
                                 modifier = Modifier.size(20.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "En el exterior (Fotos del teléfono)",
-                                    color = Color.White,
+                                    color = kuro.textPrimary,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     text = "Exporta una copia a Pictures/Kuro Perchance.",
-                                    color = Color(0xFF94A3B8),
+                                    color = kuro.textSecondary,
                                     fontSize = 11.sp
                                 )
                             }
@@ -2029,8 +2071,8 @@ fun ControlledImageWebBridgeDialog(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { downloadDialogTarget = null }) {
-                    Text("Cerrar", color = Color(0xFFCBD5E1))
+                TextButton(onClick = { downloadDialogTarget = null }, shape = RoundedCornerShape(10.dp)) {
+                    Text("Cerrar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                 }
             }
         )
@@ -2039,9 +2081,10 @@ fun ControlledImageWebBridgeDialog(
     pendingDeleteEntry?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeleteEntry = null },
-            containerColor = Color(0xFF171C28),
-            titleContentColor = Color.White,
-            textContentColor = Color(0xFFCBD5E1),
+            shape = RoundedCornerShape(16.dp),
+            containerColor = kuro.bgElevated,
+            titleContentColor = kuro.textPrimary,
+            textContentColor = kuro.textSecondary,
             title = { Text("Eliminar de galería local", fontWeight = FontWeight.SemiBold) },
             text = { Text("¿Quieres borrar esta imagen guardada del almacenamiento local dentro de Kuro?") },
             confirmButton = {
@@ -2049,14 +2092,15 @@ fun ControlledImageWebBridgeDialog(
                     onClick = {
                         pendingDeleteEntry = null
                         deleteGalleryEntry(target)
-                    }
+                    },
+                    shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Eliminar", color = Color(0xFFF87171), fontWeight = FontWeight.SemiBold)
+                    Text("Eliminar", color = kuro.danger, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteEntry = null }) {
-                    Text("Cancelar", color = Color(0xFFCBD5E1))
+                TextButton(onClick = { pendingDeleteEntry = null }, shape = RoundedCornerShape(10.dp)) {
+                    Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                 }
             }
         )

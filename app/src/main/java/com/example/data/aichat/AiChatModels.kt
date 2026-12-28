@@ -969,7 +969,8 @@ data class AiChatGeneratedImageMeta(
     val sourceKind: String = "",
     val sourceMessageId: String? = null,
     val sourceExcerpt: String = "",
-    val interpretedByAi: Boolean = false
+    val interpretedByAi: Boolean = false,
+    val sourceRecordId: String = ""
 )
 
 @Serializable

@@ -77,15 +77,15 @@ fun AiStudioHubScreen(
                         val selected = activeModule == module
                         Surface(
                             color = if (selected) kuro.accentSubtle else kuro.bgCard,
-                            shape = RoundedCornerShape(11.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .border(
-                                    width = 1.dp,
-                                    color = if (selected) kuro.accent else kuro.border,
-                                    shape = RoundedCornerShape(11.dp)
+                                    width = if (selected) 1.25.dp else 0.75.dp,
+                                    color = if (selected) kuro.accent else kuro.borderSubtle,
+                                    shape = RoundedCornerShape(10.dp)
                                 )
-                                .clip(RoundedCornerShape(11.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { activeModule = module }
                         ) {
                             Row(
@@ -112,7 +112,7 @@ fun AiStudioHubScreen(
                         }
                     }
                 }
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
             }
         }
 

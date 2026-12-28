@@ -66,10 +66,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import com.example.ui.components.KuroHairlineChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -219,39 +218,28 @@ fun PrivateVaultScreen(
                 selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
             }
 
-            // Shielded Vault Header
-            Surface(
-                color = kuro.bgCard,
-                shape = RoundedCornerShape(16.dp),
+            // Editorial Vault Header
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                    .background(kuro.bgBase)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 8.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(kuro.accentSubtle)
-                        ) {
-                            Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
-                        }
+                        Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (selectionMode) "${selectedIds.size} sel." else s.t("Baúl Privado (${filtered.size})", "Private Vault (${filtered.size})"),
+                                text = if (selectionMode) "${selectedIds.size} sel." else s.t("Baúl Privado · ${filtered.size}", "Private Vault · ${filtered.size}"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = kuro.textPrimary,
@@ -259,10 +247,10 @@ fun PrivateVaultScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = s.t("AES-256-GCM · Aislado de galería", "AES-256-GCM · Hidden from gallery"),
+                                text = s.t("AES-256-GCM · Oculto de galería", "AES-256-GCM · Hidden from gallery"),
                                 fontFamily = KuroMonoFont,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = kuro.accent,
+                                color = kuro.textMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -288,12 +276,12 @@ fun PrivateVaultScreen(
                             Icon(Icons.Default.CreateNewFolder, s.t("Nueva carpeta", "New folder"), tint = kuro.accent)
                         }
                         Surface(
-                            color = kuro.bgElevated,
-                            shape = RoundedCornerShape(11.dp),
+                            color = kuro.bgSurface,
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
-                                .heightIn(min = 42.dp)
-                                .border(1.dp, kuro.border, RoundedCornerShape(11.dp))
-                                .clip(RoundedCornerShape(11.dp))
+                                .heightIn(min = 40.dp)
+                                .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable(onClick = onLockVault)
                                 .testTag("vault_lock_now_btn")
                         ) {
@@ -315,6 +303,10 @@ fun PrivateVaultScreen(
                         }
                     }
                 }
+                androidx.compose.material3.HorizontalDivider(
+                    thickness = 0.75.dp,
+                    color = kuro.borderSubtle
+                )
             }
 
             AnimatedVisibility(visible = selectionMode) {
@@ -381,14 +373,10 @@ fun PrivateVaultScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
-                    FilterChip(
+                    KuroHairlineChip(
+                        label = s.allLabel,
                         selected = selectedTypeFilter == null,
-                        onClick = { selectedTypeFilter = null },
-                        label = { Text(s.allLabel, maxLines = 1, softWrap = false) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = kuro.accentSubtle,
-                            selectedLabelColor = kuro.accent
-                        )
+                        onClick = { selectedTypeFilter = null }
                     )
                 }
                 val typeLabels = listOf(
@@ -399,14 +387,10 @@ fun PrivateVaultScreen(
                     PrivateContentType.IMAGE to s.t("Imágenes", "Images")
                 )
                 items(typeLabels, key = { it.first.name }) { (type, lbl) ->
-                    FilterChip(
+                    KuroHairlineChip(
+                        label = lbl,
                         selected = selectedTypeFilter == type,
-                        onClick = { selectedTypeFilter = if (selectedTypeFilter == type) null else type },
-                        label = { Text(lbl, maxLines = 1, softWrap = false) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = kuro.accentSubtle,
-                            selectedLabelColor = kuro.accent
-                        )
+                        onClick = { selectedTypeFilter = if (selectedTypeFilter == type) null else type }
                     )
                 }
             }
@@ -414,42 +398,41 @@ fun PrivateVaultScreen(
             if (folders.isNotEmpty()) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     item {
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = s.t("Todas las carpetas", "All folders"),
                             selected = selectedFolderId == null,
-                            onClick = { selectedFolderId = null },
-                            label = { Text(s.t("Todas las carpetas", "All folders"), maxLines = 1, softWrap = false) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = kuro.accentSubtle,
-                                selectedLabelColor = kuro.accent
-                            )
+                            onClick = { selectedFolderId = null }
                         )
                     }
                     items(folders, key = { it.id }) { f ->
                         val isSelected = selectedFolderId == f.id
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { selectedFolderId = if (isSelected) null else f.id },
-                            leadingIcon = { Icon(Icons.Default.Folder, null, modifier = Modifier.size(16.dp)) },
-                            label = { Text(f.name, maxLines = 1, softWrap = false) },
-                            trailingIcon = if (isSelected) {
-                                {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            KuroHairlineChip(
+                                label = f.name,
+                                selected = isSelected,
+                                onClick = { selectedFolderId = if (isSelected) null else f.id }
+                            )
+                            if (isSelected) {
+                                IconButton(
+                                    onClick = { deleteFolderTarget = f },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
                                     Icon(
-                                        Icons.Default.Close,
+                                        Icons.Default.Delete,
                                         contentDescription = s.t("Eliminar carpeta", "Delete folder"),
-                                        modifier = Modifier
-                                            .size(18.dp)
-                                            .clickable { deleteFolderTarget = f }
+                                        tint = kuro.danger,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
-                            } else null,
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = kuro.accentSubtle,
-                                selectedLabelColor = kuro.accent
-                            )
-                        )
+                            }
+                        }
                     }
                 }
             }
@@ -602,25 +585,10 @@ fun PrivateVaultScreen(
                                                 .fillMaxSize()
                                                 .background(
                                                     Brush.verticalGradient(
-                                                        colors = listOf(Color.Black.copy(alpha = 0.25f), Color.Transparent, Color.Black.copy(alpha = 0.45f))
+                                                        colors = listOf(Color.Transparent, Color.Transparent, Color.Black.copy(alpha = 0.50f))
                                                     )
                                                 )
                                         )
-                                        Surface(
-                                            color = Color.Black.copy(alpha = 0.78f),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
-                                        ) {
-                                            Text(
-                                                item.formatExt.uppercase(),
-                                                fontFamily = KuroMonoFont,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                            )
-                                        }
                                         if (selectionMode) {
                                             Icon(
                                                 imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
@@ -651,10 +619,12 @@ fun PrivateVaultScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                Formatter.formatShortFileSize(context, item.originalSizeBytes),
+                                                "${item.formatExt.uppercase()} · ${Formatter.formatShortFileSize(context, item.originalSizeBytes)}",
                                                 fontFamily = KuroMonoFont,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.textSecondary
+                                                color = kuro.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                         if (!selectionMode) {
@@ -1186,14 +1156,10 @@ private fun AddFromLibraryToVaultDialog(
                         "videos" to s.tabVideos
                     )
                     items(tabs, key = { it.first }) { (key, label) ->
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = label,
                             selected = filterTab == key,
-                            onClick = { filterTab = key },
-                            label = { Text(label, maxLines = 1, softWrap = false) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = kuro.accentSubtle,
-                                selectedLabelColor = kuro.accent
-                            )
+                            onClick = { filterTab = key }
                         )
                     }
                 }
@@ -1202,25 +1168,17 @@ private fun AddFromLibraryToVaultDialog(
                     Text(s.t("Carpeta de destino:", "Destination folder:"), style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         item {
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = s.t("Raíz", "Root"),
                                 selected = targetFolderId == null,
-                                onClick = { targetFolderId = null },
-                                label = { Text(s.t("Raíz", "Root"), maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                )
+                                onClick = { targetFolderId = null }
                             )
                         }
                         items(folders, key = { it.id }) { folder ->
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = folder.name,
                                 selected = targetFolderId == folder.id,
-                                onClick = { targetFolderId = folder.id },
-                                label = { Text(folder.name, maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                )
+                                onClick = { targetFolderId = folder.id }
                             )
                         }
                     }
@@ -1365,43 +1323,32 @@ private fun VaultSetupGate(
     ) {
         Surface(
             color = kuro.bgCard,
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .border(1.dp, kuro.border, RoundedCornerShape(22.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.padding(20.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(kuro.accentSubtle)
-                    ) {
-                        Icon(Icons.Default.Lock, null, tint = kuro.accent)
-                    }
-                    Column {
-                        Text(s.t("Configurar Baúl Privado", "Set up Private Vault"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
-                        Text(s.t("Cifrado local AES-256-GCM", "Local AES-256-GCM encryption"), fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.accent)
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(s.t("Configurar Baúl Privado", "Set up Private Vault"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                    Text(s.t("Cifrado local AES-256-GCM", "Local AES-256-GCM encryption"), fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.accent)
                 }
 
                 Surface(
-                    color = kuro.warning.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.border(1.dp, kuro.warning.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    color = kuro.warning.copy(alpha = 0.09f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.border(0.75.dp, kuro.warning.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
                 ) {
                     Row(
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.padding(12.dp)
                     ) {
-                        Icon(Icons.Default.Warning, null, tint = kuro.warning)
+                        Icon(Icons.Default.Warning, null, tint = kuro.warning, modifier = Modifier.size(18.dp))
                         Text(
                             s.t(
                                 "Aviso de seguridad: Kuro no guarda copias de tu contraseña ni existen claves por defecto. Si la olvidas, el contenido cifrado NO podrá recuperarse salvo borrando los datos de la app.",
@@ -1470,7 +1417,7 @@ private fun VaultSetupGate(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -1501,47 +1448,20 @@ private fun VaultUnlockGate(
             .verticalScroll(rememberScrollState())
             .padding(20.dp)
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .widthIn(max = 520.dp)
-                .fillMaxWidth()
-                .blur(26.dp)
-                .padding(16.dp)
-        ) {
-            repeat(3) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(140.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(kuro.accent.copy(alpha = 0.22f))
-                )
-            }
-        }
-
         Surface(
-            color = kuro.bgCard.copy(alpha = 0.96f),
-            shape = RoundedCornerShape(22.dp),
+            color = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = 480.dp)
                 .fillMaxWidth()
-                .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.padding(22.dp)
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(kuro.accentSubtle)
-                ) {
-                    Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(32.dp))
-                }
+                Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(28.dp))
                 Text(s.t("Biblioteca Privada Bloqueada", "Private Library Locked"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                 Text(
                     s.t(
@@ -1576,7 +1496,7 @@ private fun VaultUnlockGate(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)

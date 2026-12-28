@@ -1,6 +1,5 @@
 package com.example.ui.gen
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,8 +40,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +77,7 @@ import com.example.data.gen.ImageProviderAuthMode
 import com.example.data.gen.ImageProviderKind
 import com.example.data.gen.ImageProviderProfile
 import com.example.data.gen.ImageResponseFormat
+import com.example.ui.components.KuroHairlineChip
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import java.util.UUID
@@ -113,7 +111,7 @@ fun ProvidersManagementContent(
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -162,13 +160,14 @@ fun ProvidersManagementContent(
                                 maxBatchCount = 4
                             )
                         },
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("API REST", fontSize = 12.sp, maxLines = 1)
+                        Text("API REST", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(
                         onClick = {
@@ -187,12 +186,13 @@ fun ProvidersManagementContent(
                                 pricingNote = "Servicio abierto mediante visor WebView aislado dentro de Kuro."
                             )
                         },
+                        shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.Language, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("URL Web", fontSize = 12.sp, maxLines = 1)
+                        Text("URL Web", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
@@ -204,6 +204,7 @@ fun ProvidersManagementContent(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(kuro.bgElevated)
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -256,7 +257,7 @@ fun ProvidersManagementContent(
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -349,8 +350,8 @@ private fun ProviderProfileCard(
         modifier = Modifier
             .fillMaxWidth()
             .border(
-                width = if (isActive) 1.5.dp else 1.dp,
-                color = if (isActive) kuro.accent else kuro.border,
+                width = if (isActive) 1.25.dp else 0.75.dp,
+                color = if (isActive) kuro.accent else kuro.borderSubtle,
                 shape = RoundedCornerShape(14.dp)
             )
     ) {
@@ -363,20 +364,12 @@ private fun ProviderProfileCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isActive) kuro.accentSubtle else kuro.bgElevated)
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = if (isActive) kuro.accent else kuro.textSecondary,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (isActive) kuro.accent else kuro.textSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -388,19 +381,17 @@ private fun ProviderProfileCard(
                             fontWeight = FontWeight.Bold,
                             color = kuro.textPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
-                        Surface(
-                            color = kuro.bgElevated,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                text = profile.kind.shortLabelEs,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.accentSecondary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
+                        Text(
+                            text = "· ${profile.kind.shortLabelEs}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = KuroMonoFont,
+                            color = kuro.accentSecondary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     if (profile.endpointUrl.isNotBlank()) {
                         Text(
@@ -451,6 +442,7 @@ private fun ProviderProfileCard(
                     Text(
                         text = info.errorMessage ?: "Créditos / saldo: ${info.balanceLabel}",
                         style = MaterialTheme.typography.labelSmall,
+                        fontFamily = KuroMonoFont,
                         color = if (info.errorMessage != null) kuro.danger else kuro.success,
                         fontWeight = FontWeight.Medium
                     )
@@ -466,6 +458,7 @@ private fun ProviderProfileCard(
                 Button(
                     onClick = onSelect,
                     enabled = profile.enabled,
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isActive) kuro.success else kuro.accent
                     ),
@@ -475,17 +468,18 @@ private fun ProviderProfileCard(
                         Icon(Icons.Default.CheckCircle, null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
                     }
-                    Text(if (isActive) "Activo" else "Usar este", fontSize = 12.sp)
+                    Text(if (isActive) "Activo" else "Usar este", fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
 
                 if (profile.kind != ImageProviderKind.LOCAL_ONNX) {
                     OutlinedButton(
                         onClick = onEdit,
+                        shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Icon(Icons.Default.Edit, null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Configurar", fontSize = 12.sp)
+                        Text("Configurar", fontSize = 12.sp, maxLines = 1, softWrap = false)
                     }
                 }
 
@@ -493,6 +487,7 @@ private fun ProviderProfileCard(
                     OutlinedButton(
                         onClick = onTest,
                         enabled = !isTesting,
+                        shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         if (isTesting) {
@@ -501,13 +496,14 @@ private fun ProviderProfileCard(
                             Icon(Icons.Default.Sync, null, modifier = Modifier.size(15.dp))
                         }
                         Spacer(Modifier.width(4.dp))
-                        Text("Probar", fontSize = 12.sp)
+                        Text("Probar", fontSize = 12.sp, maxLines = 1, softWrap = false)
                     }
 
                     if (profile.modelsEndpointUrl.isNotBlank()) {
                         OutlinedButton(
                             onClick = onFetchModels,
                             enabled = !isFetchingModels,
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             if (isFetchingModels) {
@@ -516,7 +512,7 @@ private fun ProviderProfileCard(
                                 Icon(Icons.Default.Refresh, null, modifier = Modifier.size(15.dp))
                             }
                             Spacer(Modifier.width(4.dp))
-                            Text("Modelos", fontSize = 12.sp)
+                            Text("Modelos", fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -524,6 +520,7 @@ private fun ProviderProfileCard(
                         OutlinedButton(
                             onClick = onCheckCredits,
                             enabled = !isCheckingCredits,
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             if (isCheckingCredits) {
@@ -532,7 +529,7 @@ private fun ProviderProfileCard(
                                 Icon(Icons.Default.Key, null, modifier = Modifier.size(15.dp))
                             }
                             Spacer(Modifier.width(4.dp))
-                            Text("Créditos", fontSize = 12.sp)
+                            Text("Créditos", fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -645,12 +642,12 @@ fun ProviderEditorDialog(
     ) {
         Surface(
             color = kuro.bgSurface,
-            shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.dp, kuro.border),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 20.dp)
                 .heightIn(max = 680.dp)
+                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(16.dp))
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -670,7 +667,7 @@ fun ProviderEditorDialog(
                         Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textSecondary)
                     }
                 }
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -713,10 +710,10 @@ fun ProviderEditorDialog(
                         ) {
                             Text("Método HTTP:", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                             listOf("POST", "GET").forEach { m ->
-                                FilterChip(
+                                KuroHairlineChip(
+                                    label = m,
                                     selected = httpMethod.equals(m, ignoreCase = true),
-                                    onClick = { httpMethod = m },
-                                    label = { Text(m) }
+                                    onClick = { httpMethod = m }
                                 )
                             }
                         }
@@ -728,10 +725,10 @@ fun ProviderEditorDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             ImageProviderAuthMode.entries.forEach { mode ->
-                                FilterChip(
+                                KuroHairlineChip(
+                                    label = mode.labelEs,
                                     selected = authMode == mode,
-                                    onClick = { authMode = mode },
-                                    label = { Text(mode.labelEs, fontSize = 11.sp) }
+                                    onClick = { authMode = mode }
                                 )
                             }
                         }
@@ -803,10 +800,10 @@ fun ProviderEditorDialog(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 initialProfile.availableModels.take(12).forEach { m ->
-                                    FilterChip(
+                                    KuroHairlineChip(
+                                        label = m,
                                         selected = modelId == m,
-                                        onClick = { modelId = m },
-                                        label = { Text(m, fontSize = 11.sp) }
+                                        onClick = { modelId = m }
                                     )
                                 }
                             }
@@ -846,10 +843,10 @@ fun ProviderEditorDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             ImageResponseFormat.entries.forEach { fmt ->
-                                FilterChip(
+                                KuroHairlineChip(
+                                    label = fmt.labelEs,
                                     selected = responseFormat == fmt,
-                                    onClick = { responseFormat = fmt },
-                                    label = { Text(fmt.labelEs, fontSize = 11.sp) }
+                                    onClick = { responseFormat = fmt }
                                 )
                             }
                         }
@@ -960,7 +957,8 @@ fun ProviderEditorDialog(
                     ) {
                         ImageAspectOption.entries.forEach { aspect ->
                             val checked = aspect.id in selectedAspects
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = aspect.label,
                                 selected = checked,
                                 onClick = {
                                     selectedAspects = if (checked && selectedAspects.size > 1) {
@@ -968,8 +966,7 @@ fun ProviderEditorDialog(
                                     } else {
                                         selectedAspects + aspect.id
                                     }
-                                },
-                                label = { Text(aspect.label) }
+                                }
                             )
                         }
                     }
@@ -991,6 +988,7 @@ fun ProviderEditorDialog(
                         label = { Text("Nota de precios / condiciones (visible en selector)") },
                         minLines = 1,
                         maxLines = 3,
+                        shape = RoundedCornerShape(10.dp),
                         colors = fieldColors,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1004,24 +1002,26 @@ fun ProviderEditorDialog(
                             OutlinedButton(
                                 onClick = { onTest(buildCandidate(), apiKeyInput.takeIf { it.isNotBlank() }) },
                                 enabled = !isTesting,
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text(if (isTesting) "Probando…" else "Probar conexión", fontSize = 12.sp)
+                                Text(if (isTesting) "Probando…" else "Probar conexión", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                             if (modelsEndpoint.isNotBlank()) {
                                 OutlinedButton(
                                     onClick = { onFetchModels(buildCandidate(), apiKeyInput.takeIf { it.isNotBlank() }) },
                                     enabled = !isFetchingModels,
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text(if (isFetchingModels) "Buscando…" else "Cargar modelos", fontSize = 12.sp)
+                                    Text(if (isFetchingModels) "Buscando…" else "Cargar modelos", fontSize = 12.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
                     }
                 }
 
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 Row(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
@@ -1029,7 +1029,9 @@ fun ProviderEditorDialog(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    TextButton(onClick = onDismiss) { Text("Cancelar") }
+                    TextButton(onClick = onDismiss, shape = RoundedCornerShape(10.dp)) {
+                        Text("Cancelar", maxLines = 1, softWrap = false)
+                    }
                     Spacer(Modifier.width(8.dp))
                     Button(
                         onClick = {
@@ -1040,9 +1042,10 @@ fun ProviderEditorDialog(
                             )
                             if (err != null) validationError = err
                         },
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                     ) {
-                        Text("Guardar proveedor")
+                        Text("Guardar proveedor", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1064,6 +1067,7 @@ fun QuickImageProviderPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         containerColor = kuro.bgElevated,
         title = { Text("Motor / Proveedor de imágenes", color = kuro.textPrimary) },
         text = {
@@ -1081,7 +1085,11 @@ fun QuickImageProviderPickerDialog(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, if (isSelected) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                            .border(
+                                width = if (isSelected) 1.25.dp else 0.75.dp,
+                                color = if (isSelected) kuro.accent else kuro.borderSubtle,
+                                shape = RoundedCornerShape(12.dp)
+                            )
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 onSelectProvider(p.id)
@@ -1103,6 +1111,7 @@ fun QuickImageProviderPickerDialog(
                                 Text(
                                     text = p.kind.shortLabelEs,
                                     style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = KuroMonoFont,
                                     color = kuro.accentSecondary
                                 )
                             }
@@ -1131,10 +1140,10 @@ fun QuickImageProviderPickerDialog(
                                         .horizontalScroll(rememberScrollState())
                                 ) {
                                     p.availableModels.take(10).forEach { m ->
-                                        FilterChip(
+                                        KuroHairlineChip(
+                                            label = m,
                                             selected = currentModel == m,
-                                            onClick = { onSelectProviderModel(p.id, m) },
-                                            label = { Text(m, fontSize = 11.sp) }
+                                            onClick = { onSelectProviderModel(p.id, m) }
                                         )
                                     }
                                 }
@@ -1145,10 +1154,14 @@ fun QuickImageProviderPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onManageProviders) { Text("Configurar APIs / URLs") }
+            TextButton(onClick = onManageProviders, shape = RoundedCornerShape(10.dp)) {
+                Text("Configurar APIs / URLs", maxLines = 1, softWrap = false)
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Listo") }
+            TextButton(onClick = onDismiss, shape = RoundedCornerShape(10.dp)) {
+                Text("Listo", maxLines = 1, softWrap = false)
+            }
         }
     )
 }

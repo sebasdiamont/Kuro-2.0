@@ -41,6 +41,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +70,7 @@ import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
 import com.example.data.model.Series
 import com.example.data.model.WebNovelDraft
 import com.example.data.web.TranslationProgress
+import com.example.ui.components.KuroHairlineChip
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -150,41 +152,42 @@ fun WebNovelCaptureModal(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // Header
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(kuro.bgSurface)
-                        .border(0.5.dp, kuro.border)
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        IconButton(
-                            enabled = !isCreating,
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .defaultMinSize(48.dp, 48.dp)
-                                .testTag("novel_close_button")
-                        ) {
-                            Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
-                        }
-                        Column {
-                            Text(
-                                text = if (s.isEnglish) "Capture Novel / Book (EPUB)" else "Capturar Novela / Libro (EPUB)",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.textPrimary
-                            )
-                            val totalChaptersCount = stagedChapters.size + selectedCount
-                            Text(
-                                text = "${draft.siteName} · $totalChaptersCount cap. ($totalWords palabras)",
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.accent
-                            )
+                Column(modifier = Modifier.fillMaxWidth().background(kuro.bgSurface)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            IconButton(
+                                enabled = !isCreating,
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .defaultMinSize(48.dp, 48.dp)
+                                    .testTag("novel_close_button")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
+                            }
+                            Column {
+                                Text(
+                                    text = if (s.isEnglish) "Capture Novel / Book (EPUB)" else "Capturar Novela / Libro (EPUB)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary
+                                )
+                                val totalChaptersCount = stagedChapters.size + selectedCount
+                                Text(
+                                    text = "${draft.siteName} · $totalChaptersCount cap. ($totalWords palabras)",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.accent
+                                )
+                            }
                         }
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 }
 
                 LazyColumn(
@@ -195,11 +198,11 @@ fun WebNovelCaptureModal(
                     if (draft.isProtectedOrLocked && !draft.protectionReason.isNullOrBlank()) {
                         item {
                             Surface(
-                                color = kuro.danger.copy(alpha = 0.12f),
+                                color = kuro.danger.copy(alpha = 0.10f),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .border(0.75.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.Top,
@@ -230,11 +233,11 @@ fun WebNovelCaptureModal(
                         val workId = draft.ao3WorkId
                         item {
                             Surface(
-                                color = kuro.accentSubtle.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(16.dp),
+                                color = kuro.accentSubtle.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                             ) {
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -273,7 +276,7 @@ fun WebNovelCaptureModal(
                                         OutlinedButton(
                                             enabled = !isCreating,
                                             onClick = { onDownloadAo3Official(workId, title, selectedSeriesId, false) },
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
                                                 .testTag("ao3_official_download_button")
@@ -284,7 +287,7 @@ fun WebNovelCaptureModal(
                                             enabled = !isCreating,
                                             onClick = { onDownloadAo3Official(workId, title, selectedSeriesId, true) },
                                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
                                             Text(if (s.isEnglish) "Download & Read" else "Descargar y leer", maxLines = 1, softWrap = false)
@@ -302,7 +305,7 @@ fun WebNovelCaptureModal(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
                             ) {
                                 Text(
                                     text = if (s.isEnglish) {
@@ -322,10 +325,10 @@ fun WebNovelCaptureModal(
                     item {
                         Surface(
                             color = kuro.bgCard,
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                                .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -363,32 +366,19 @@ fun WebNovelCaptureModal(
                                         modifier = Modifier.horizontalScroll(rememberScrollState())
                                     ) {
                                         Text("${s.tabSeries}:", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (selectedSeriesId == null) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (selectedSeriesId == null) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                .clickable(enabled = !isCreating) { selectedSeriesId = null }
-                                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        ) {
-                                            Text(
-                                                text = if (s.isEnglish) "Standalone" else "Individual",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (selectedSeriesId == null) kuro.accent else kuro.textSecondary
-                                            )
-                                        }
+                                        KuroHairlineChip(
+                                            label = if (s.isEnglish) "Standalone" else "Individual",
+                                            selected = selectedSeriesId == null,
+                                            enabled = !isCreating,
+                                            onClick = { selectedSeriesId = null }
+                                        )
                                         seriesList.forEach { ser ->
-                                            val sel = selectedSeriesId == ser.id
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable(enabled = !isCreating) { selectedSeriesId = ser.id }
-                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                                            ) {
-                                                Text(ser.title, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary, maxLines = 1)
-                                            }
+                                            KuroHairlineChip(
+                                                label = ser.title,
+                                                selected = selectedSeriesId == ser.id,
+                                                enabled = !isCreating,
+                                                onClick = { selectedSeriesId = ser.id }
+                                            )
                                         }
                                     }
                                 }
@@ -406,7 +396,7 @@ fun WebNovelCaptureModal(
                                 OutlinedButton(
                                     enabled = !busy,
                                     onClick = { chapters = chapters.map { it.copy(selected = true) } },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.Default.DoneAll, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
@@ -416,7 +406,7 @@ fun WebNovelCaptureModal(
                                 OutlinedButton(
                                     enabled = !busy,
                                     onClick = { chapters = chapters.map { it.copy(selected = false) } },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.Default.RemoveDone, null, tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
@@ -427,7 +417,7 @@ fun WebNovelCaptureModal(
                                     OutlinedButton(
                                         enabled = !busy && selectedCount > 0,
                                         onClick = { showTranslateMenu = true },
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
                                             .testTag("novel_translate_button")
@@ -466,10 +456,10 @@ fun WebNovelCaptureModal(
                         item {
                             Surface(
                                 color = kuro.bgCard,
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                                    .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                             ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -493,15 +483,15 @@ fun WebNovelCaptureModal(
                         itemsIndexed(chapters, key = { _, ch -> ch.id }) { idx, ch ->
                             Surface(
                                 color = if (ch.selected) kuro.bgCard else kuro.bgSurface.copy(alpha = 0.65f),
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(
-                                        1.dp,
-                                        if (ch.selected) kuro.accent.copy(alpha = 0.45f) else kuro.border,
-                                        RoundedCornerShape(16.dp)
+                                        0.75.dp,
+                                        if (ch.selected) kuro.accent.copy(alpha = 0.45f) else kuro.border.copy(alpha = 0.75f),
+                                        RoundedCornerShape(12.dp)
                                     )
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .clickable(enabled = !isCreating) {
                                         chapters = chapters.mapIndexed { i, item ->
                                             if (i == idx) item.copy(selected = !item.selected) else item
@@ -561,11 +551,11 @@ fun WebNovelCaptureModal(
                 // Bottom Action Bar
                 Surface(
                     color = kuro.bgSurface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(0.5.dp, kuro.border)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+                        Column(modifier = Modifier.padding(16.dp)) {
                         if (isTranslating) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -611,7 +601,7 @@ fun WebNovelCaptureModal(
                             OutlinedButton(
                                 enabled = !busy && selectedCount > 0,
                                 onClick = { onStageAndAddMore(title, author, summary, selectedSeriesId, chapters) },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -631,7 +621,7 @@ fun WebNovelCaptureModal(
                             OutlinedButton(
                                 enabled = canBuild,
                                 onClick = { onOpenInTextEditor(title, author, summary, selectedSeriesId, chapters) },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -659,7 +649,7 @@ fun WebNovelCaptureModal(
                             OutlinedButton(
                                 enabled = canBuild,
                                 onClick = { onCreateEpub(title, author, summary, selectedSeriesId, chapters, false) },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -673,7 +663,7 @@ fun WebNovelCaptureModal(
                                 enabled = canBuild,
                                 onClick = { onCreateEpub(title, author, summary, selectedSeriesId, chapters, true) },
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -683,6 +673,7 @@ fun WebNovelCaptureModal(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(s.captureCreateAndReadBtn, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
+                        }
                         }
                     }
                 }

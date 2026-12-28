@@ -52,6 +52,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -230,9 +231,10 @@ fun VideoDownloaderModal(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
         title = {
             Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -240,23 +242,16 @@ fun VideoDownloaderModal(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(kuro.accentSubtle)
-                    ) {
-                        Icon(
-                            imageVector = when {
-                                isMusicFlow -> Icons.Default.MusicNote
-                                state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE -> Icons.Default.VideoLibrary
-                                else -> Icons.Default.CloudDownload
-                            },
-                            contentDescription = null,
-                            tint = kuro.accent
-                        )
-                    }
+                    Icon(
+                        imageVector = when {
+                            isMusicFlow -> Icons.Default.MusicNote
+                            state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE -> Icons.Default.VideoLibrary
+                            else -> Icons.Default.CloudDownload
+                        },
+                        contentDescription = null,
+                        tint = kuro.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = when {
@@ -281,7 +276,7 @@ fun VideoDownloaderModal(
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .testTag("video_downloader_header_close_btn")
                     ) {
                         Icon(
@@ -294,60 +289,68 @@ fun VideoDownloaderModal(
                 }
 
                 if (showHubTabs) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(kuro.bgElevated)
-                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-                            .padding(4.dp)
-                    ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(kuro.accentSubtle)
-                                .border(1.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                                .testTag("downloader_hub_tab_videos")
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.VideoLibrary, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = "Vídeos y más",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.accent,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .padding(top = 6.dp)
+                                    .testTag("downloader_hub_tab_videos")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                                ) {
+                                    Icon(Icons.Default.VideoLibrary, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "Vídeos y más",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.accent,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.size(8.dp))
+                                HorizontalDivider(thickness = 2.dp, color = kuro.accent)
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onSwitchToMangaUrl?.invoke() }
+                                    .padding(top = 6.dp)
+                                    .testTag("downloader_hub_tab_manga")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                                ) {
+                                    Icon(Icons.Default.Collections, null, tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "Manga por URL",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = kuro.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.size(8.dp))
+                                HorizontalDivider(thickness = 0.75.dp, color = Color.Transparent)
+                            }
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSwitchToMangaUrl?.invoke() }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                                .testTag("downloader_hub_tab_manga")
-                        ) {
-                            Icon(Icons.Default.Collections, null, tint = kuro.textMuted, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = "Manga por URL",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = kuro.textSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                     }
                 }
             }
@@ -366,10 +369,10 @@ fun VideoDownloaderModal(
                         state.musicCollection != null
                     Surface(
                         color = kuro.bgElevated,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                            .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -435,39 +438,23 @@ fun VideoDownloaderModal(
                                         }
                                     }
                                 },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("video_url_input")
                             )
 
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                val tags = if (isMusicUi) {
-                                    listOf("Spotify", "YT Music", "Playlists", "SoundCloud", "Deezer", "Apple Music", "Bandcamp", "MP3 / M4A")
-                                } else {
-                                    listOf("TikTok", "Instagram", "Facebook", "X / Twitter", "Reddit", "Pinterest", "Vimeo", "Dailymotion", "MP4 / M3U8")
-                                }
-                                tags.forEach { tag ->
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(kuro.bgCard)
-                                            .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = tag,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.textSecondary,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
+                            val tagsText = if (isMusicUi) {
+                                "Spotify · YT Music · Playlists · SoundCloud · Deezer · Apple Music · Bandcamp · MP3 / M4A"
+                            } else {
+                                "TikTok · Instagram · Facebook · X · Reddit · Pinterest · Vimeo · Dailymotion · MP4 / M3U8"
                             }
+                            Text(
+                                text = tagsText,
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted
+                            )
 
                             if (!isMusicUi) {
                                 var memoryRefreshTick by remember { mutableStateOf(0) }
@@ -479,11 +466,11 @@ fun VideoDownloaderModal(
                                 }
                                 if (siteMemory != null && memoryDesc.isNotBlank()) {
                                     Surface(
-                                        color = kuro.success.copy(alpha = 0.12f),
+                                        color = kuro.success.copy(alpha = 0.10f),
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .border(1.dp, kuro.success.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                            .border(0.75.dp, kuro.success.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
                                             .testTag("video_site_memory_badge")
                                     ) {
                                         Row(
@@ -512,64 +499,7 @@ fun VideoDownloaderModal(
                                                     VideoSiteStrategyMemory.clearMemoryForUrl(context, state.inputUrl)
                                                     memoryRefreshTick++
                                                 },
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.Close,
-                                                    contentDescription = "Olvidar página recordada",
-                                                    tint = kuro.textMuted,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (!isMusicUi) {
-                                var memoryRefreshTick by remember { mutableStateOf(0) }
-                                val siteMemory = remember(state.inputUrl, state.detectedVideos.size, memoryRefreshTick) {
-                                    VideoSiteStrategyMemory.getRecordForUrl(context, state.inputUrl)
-                                }
-                                val memoryDesc = remember(siteMemory) {
-                                    VideoSiteStrategyMemory.describeRecordShort(siteMemory)
-                                }
-                                if (siteMemory != null && memoryDesc.isNotBlank()) {
-                                    Surface(
-                                        color = kuro.success.copy(alpha = 0.12f),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .border(1.dp, kuro.success.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                                            .testTag("video_site_memory_badge")
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                                        ) {
-                                            Icon(Icons.Default.Bolt, null, tint = kuro.success, modifier = Modifier.size(16.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "${siteMemory.displayLabel} · $memoryDesc",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = kuro.success,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = "Se probará primero y usará alternativas si falla",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = kuro.textSecondary
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = {
-                                                    VideoSiteStrategyMemory.clearMemoryForUrl(context, state.inputUrl)
-                                                    memoryRefreshTick++
-                                                },
-                                                modifier = Modifier.size(28.dp)
+                                                modifier = Modifier.size(32.dp)
                                             ) {
                                                 Icon(
                                                     Icons.Default.Close,
@@ -590,7 +520,7 @@ fun VideoDownloaderModal(
                                     containerColor = kuro.accent,
                                     contentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
@@ -659,8 +589,8 @@ fun VideoDownloaderModal(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .border(
-                                        1.dp,
-                                        if (state.resolveError != null) kuro.accent.copy(alpha = 0.55f) else kuro.border,
+                                        0.75.dp,
+                                        if (state.resolveError != null) kuro.accent.copy(alpha = 0.55f) else kuro.border.copy(alpha = 0.75f),
                                         RoundedCornerShape(14.dp)
                                     )
                             ) {
@@ -726,7 +656,7 @@ fun VideoDownloaderModal(
                                                 }
                                             }
                                         },
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("manual_downloader_page_input")
@@ -743,16 +673,16 @@ fun VideoDownloaderModal(
                                             containerColor = kuro.bgCard,
                                             contentColor = kuro.accent
                                         ),
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
-                                            .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                            .border(0.75.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                                             .testTag("manual_downloader_page_resolve_btn")
                                     ) {
                                         Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
-                                        Text("Usar esta página para descargar", fontWeight = FontWeight.Bold)
+                                        Text("Usar esta página para descargar", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -777,7 +707,7 @@ fun VideoDownloaderModal(
                                     }
                                     onDownloadOnWeb(candidateInput)
                                 },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
@@ -805,10 +735,10 @@ fun VideoDownloaderModal(
                     // Web Page Capture Header + Online Service fallback button
                     Surface(
                         color = kuro.bgElevated,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                            .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -869,11 +799,11 @@ fun VideoDownloaderModal(
 
                 state.resolveError?.let { err ->
                     Surface(
-                        color = kuro.danger.copy(alpha = 0.12f),
+                        color = kuro.danger.copy(alpha = 0.10f),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .border(0.75.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -891,11 +821,12 @@ fun VideoDownloaderModal(
                             if (state.mode == VideoDownloaderEntryMode.URL_SERVICE && fallbackWebTarget != null) {
                                 OutlinedButton(
                                     onClick = { onOpenInWebBrowser(fallbackWebTarget) },
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.Default.Language, null, tint = kuro.accent)
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Abrir en Navegador Web Kuro", color = kuro.textPrimary)
+                                    Text("Abrir en Navegador Web Kuro", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -912,7 +843,7 @@ fun VideoDownloaderModal(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                            .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -987,31 +918,29 @@ fun VideoDownloaderModal(
                             fontWeight = FontWeight.Bold,
                             color = kuro.textPrimary
                         )
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            state.detectedVideos.forEachIndexed { idx, vid ->
-                                val isSel = vid.id == selectedVideo?.id
-                                Surface(
-                                    color = if (isSel) kuro.accentSubtle.copy(alpha = 0.55f) else kuro.bgElevated,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 52.dp)
-                                        .border(
-                                            1.dp,
-                                            if (isSel) kuro.accent else kuro.border,
-                                            RoundedCornerShape(12.dp)
-                                        )
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable(enabled = !state.isDownloading) {
-                                            onSelectVideo(vid.id)
-                                            customTitle = vid.title
-                                        }
-                                        .testTag("video_picker_item_$idx")
-                                ) {
+                        Surface(
+                            color = kuro.bgElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                state.detectedVideos.forEachIndexed { idx, vid ->
+                                    val isSel = vid.id == selectedVideo?.id
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        modifier = Modifier.padding(8.dp)
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 52.dp)
+                                            .background(if (isSel) kuro.accentSubtle.copy(alpha = 0.35f) else Color.Transparent)
+                                            .clickable(enabled = !state.isDownloading) {
+                                                onSelectVideo(vid.id)
+                                                customTitle = vid.title
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                            .testTag("video_picker_item_$idx")
                                     ) {
                                         Box(
                                             contentAlignment = Alignment.Center,
@@ -1046,6 +975,7 @@ fun VideoDownloaderModal(
                                             }
                                             Text(
                                                 text = metaText,
+                                                fontFamily = KuroMonoFont,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = kuro.textSecondary
                                             )
@@ -1053,6 +983,9 @@ fun VideoDownloaderModal(
                                         if (isSel) {
                                             Icon(Icons.Default.CheckCircle, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
                                         }
+                                    }
+                                    if (idx < state.detectedVideos.lastIndex) {
+                                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                     }
                                 }
                             }
@@ -1063,10 +996,10 @@ fun VideoDownloaderModal(
                     if (selectedVideo != null) {
                         Surface(
                             color = kuro.bgElevated,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                                .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1105,7 +1038,7 @@ fun VideoDownloaderModal(
                                     enabled = !state.isDownloading,
                                     label = { Text("Nombre del vídeo") },
                                     singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -1113,10 +1046,10 @@ fun VideoDownloaderModal(
 
                         Surface(
                             color = kuro.bgElevated,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                                .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1203,7 +1136,7 @@ fun VideoDownloaderModal(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                            .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1282,55 +1215,64 @@ fun VideoDownloaderModal(
                             }
                         }
 
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        Surface(
+                            color = kuro.bgElevated,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 200.dp)
-                                .verticalScroll(rememberScrollState())
+                                .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
                         ) {
-                            musicCol.tracks.forEachIndexed { idx, tr ->
-                                val isChecked = tr.id in state.selectedMusicTrackIds
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (isChecked) kuro.accentSubtle.copy(alpha = 0.25f) else kuro.bgElevated)
-                                        .clickable(enabled = !state.isDownloading) { onToggleMusicTrack(tr.id) }
-                                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                                ) {
-                                    Checkbox(
-                                        checked = isChecked,
-                                        enabled = !state.isDownloading,
-                                        onCheckedChange = { onToggleMusicTrack(tr.id) },
-                                        colors = CheckboxDefaults.colors(checkedColor = kuro.accent)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "${idx + 1}. ${tr.title}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = kuro.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                musicCol.tracks.forEachIndexed { idx, tr ->
+                                    val isChecked = tr.id in state.selectedMusicTrackIds
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(if (isChecked) kuro.accentSubtle.copy(alpha = 0.25f) else Color.Transparent)
+                                            .clickable(enabled = !state.isDownloading) { onToggleMusicTrack(tr.id) }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    ) {
+                                        Checkbox(
+                                            checked = isChecked,
+                                            enabled = !state.isDownloading,
+                                            onCheckedChange = { onToggleMusicTrack(tr.id) },
+                                            colors = CheckboxDefaults.colors(checkedColor = kuro.accent)
                                         )
-                                        val meta = buildString {
-                                            if (tr.artist.isNotBlank()) append(tr.artist)
-                                            if (tr.durationSec > 0L) {
-                                                if (isNotEmpty()) append(" · ")
-                                                append(formatMusicTime(tr.durationSec * 1000L))
-                                            }
-                                        }
-                                        if (meta.isNotBlank()) {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = meta,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.textSecondary,
+                                                text = "${idx + 1}. ${tr.title}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = kuro.textPrimary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            val meta = buildString {
+                                                if (tr.artist.isNotBlank()) append(tr.artist)
+                                                if (tr.durationSec > 0L) {
+                                                    if (isNotEmpty()) append(" · ")
+                                                    append(formatMusicTime(tr.durationSec * 1000L))
+                                                }
+                                            }
+                                            if (meta.isNotBlank()) {
+                                                Text(
+                                                    text = meta,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
+                                    }
+                                    if (idx < musicCol.tracks.lastIndex) {
+                                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                     }
                                 }
                             }
@@ -1339,10 +1281,10 @@ fun VideoDownloaderModal(
 
                     Surface(
                         color = kuro.bgElevated,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                            .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1423,12 +1365,12 @@ fun VideoDownloaderModal(
                 // Live Download Progress Card (active or paused)
                 AnimatedVisibility(visible = state.isDownloading || state.isPaused) {
                     Surface(
-                        color = if (state.isPaused) kuro.warning.copy(alpha = 0.14f) else kuro.accentSubtle.copy(alpha = 0.45f),
+                        color = if (state.isPaused) kuro.warning.copy(alpha = 0.12f) else kuro.accentSubtle.copy(alpha = 0.40f),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(
-                                1.dp,
+                                0.75.dp,
                                 if (state.isPaused) kuro.warning.copy(alpha = 0.45f) else kuro.accent.copy(alpha = 0.45f),
                                 RoundedCornerShape(14.dp)
                             )
@@ -1577,11 +1519,11 @@ fun VideoDownloaderModal(
 
                 state.downloadError?.let { err ->
                     Surface(
-                        color = kuro.danger.copy(alpha = 0.12f),
+                        color = kuro.danger.copy(alpha = 0.10f),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .border(0.75.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1608,7 +1550,7 @@ fun VideoDownloaderModal(
                                 ) {
                                     Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Reintentar descarga", fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                                    Text("Reintentar descarga", fontWeight = FontWeight.Bold, color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -1622,11 +1564,11 @@ fun VideoDownloaderModal(
                     val doneVid = state.completedVideo
                     val isMusicDone = !state.completedMusicSummary.isNullOrBlank()
                     Surface(
-                        color = kuro.success.copy(alpha = 0.14f),
+                        color = kuro.success.copy(alpha = 0.12f),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.success.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .border(0.75.dp, kuro.success.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                             .testTag("video_download_success_card")
                     ) {
                         Column(
@@ -1848,35 +1790,37 @@ private fun DownloaderOptionPill(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val shape = RoundedCornerShape(8.dp)
     Surface(
-        color = if (selected) kuro.accent else kuro.bgCard,
-        shape = RoundedCornerShape(11.dp),
+        color = if (selected) kuro.accent.copy(alpha = 0.14f) else kuro.bgCard,
+        shape = shape,
         modifier = modifier
-            .heightIn(min = 38.dp)
-            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(11.dp))
-            .clip(RoundedCornerShape(11.dp))
+            .heightIn(min = 44.dp)
+            .border(if (selected) 1.dp else 0.75.dp, if (selected) kuro.accent.copy(alpha = 0.85f) else kuro.border.copy(alpha = 0.75f), shape)
+            .clip(shape)
             .clickable(enabled = enabled, onClick = onClick)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             if (icon != null) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (selected) MaterialTheme.colorScheme.onPrimary else kuro.accent,
+                    tint = if (selected) kuro.accent else kuro.textMuted,
                     modifier = Modifier.size(15.dp)
                 )
             }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.onPrimary else kuro.textPrimary,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) kuro.accent else kuro.textSecondary,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

@@ -171,14 +171,14 @@ fun MusicMiniPlayerBar(
             .padding(horizontal = 14.dp, vertical = 6.dp)
             .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
             .shadow(
-                elevation = if (bc.isDark) 16.dp else 8.dp,
-                shape = CircleShape,
+                elevation = if (bc.isDark) 14.dp else 8.dp,
+                shape = RoundedCornerShape(14.dp),
                 ambientColor = Color.Black.copy(alpha = 0.4f),
                 spotColor = Color.Black.copy(alpha = 0.4f)
             )
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(14.dp))
             .background(pillBg)
-            .border(0.6.dp, rimColor, CircleShape)
+            .border(0.75.dp, rimColor, RoundedCornerShape(14.dp))
             .pointerInput(track.id) {
                 var totalDrag = 0f
                 detectHorizontalDragGestures(
@@ -470,9 +470,9 @@ fun MusicPlayerSheet(
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(Color.White.copy(alpha = 0.14f))
-                            .border(0.5.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                            .border(0.75.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
                             .clickable { showAudioToolsSheet = true }
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
@@ -485,7 +485,9 @@ fun MusicPlayerSheet(
                             fontSize = 10.sp,
                             fontFamily = KuroMonoFont,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White.copy(alpha = 0.90f)
+                            color = Color.White.copy(alpha = 0.90f),
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -1191,8 +1193,9 @@ private fun KuroMusicLyricsPanel(
             if (synced.isNotEmpty()) {
                 Row(
                     modifier = Modifier
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(Color.White.copy(alpha = 0.12f))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(10.dp))
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1203,7 +1206,7 @@ private fun KuroMusicLyricsPanel(
                         fontFamily = KuroMonoFont,
                         color = Color.White,
                         modifier = Modifier
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(6.dp))
                             .clickable { onAdjustOffset(-250L) }
                             .padding(horizontal = 4.dp, vertical = 2.dp)
                     )
@@ -1219,7 +1222,7 @@ private fun KuroMusicLyricsPanel(
                         fontFamily = KuroMonoFont,
                         color = Color.White,
                         modifier = Modifier
-                            .clip(CircleShape)
+                            .clip(RoundedCornerShape(6.dp))
                             .clickable { onAdjustOffset(250L) }
                             .padding(horizontal = 4.dp, vertical = 2.dp)
                     )
@@ -1238,8 +1241,10 @@ private fun LyricsPillButton(
 ) {
     Row(
         modifier = modifier
-            .clip(CircleShape)
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(Color.White.copy(alpha = 0.13f))
+            .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(10.dp))
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.Center,
@@ -1252,7 +1257,8 @@ private fun LyricsPillButton(
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             color = Color.White,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -1508,8 +1514,10 @@ private fun QueueModePill(
 ) {
     Row(
         modifier = modifier
-            .clip(CircleShape)
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(if (active) Color.White else Color.White.copy(alpha = 0.13f))
+            .border(0.75.dp, Color.White.copy(alpha = if (active) 0.85f else 0.18f), RoundedCornerShape(10.dp))
             .clickable { onClick() }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.Center,
@@ -1528,6 +1536,7 @@ private fun QueueModePill(
             fontWeight = FontWeight.SemiBold,
             color = if (active) Color.Black else Color.White,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -1542,7 +1551,7 @@ private fun KuroMusicDockIcon(
 ) {
     Column(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .then(
                 if (selected) Modifier.background(Color.White.copy(alpha = 0.18f)) else Modifier
             )
@@ -1579,6 +1588,7 @@ private fun KuroMusicAudioSettingsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.Equalizer, null, tint = KuroMusicAccentRed)
@@ -1593,22 +1603,26 @@ private fun KuroMusicAudioSettingsDialog(
                         val active = preset == equalizerPreset
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(if (active) KuroMusicAccentRed else MaterialTheme.colorScheme.surfaceVariant)
                                 .clickable { onSelectPreset(preset) }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = preset.labelEs,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                 }
 
-                HorizontalDivider()
+                HorizontalDivider(thickness = 0.75.dp)
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Rounded.Bedtime, null, modifier = Modifier.size(16.dp))
@@ -1629,22 +1643,26 @@ private fun KuroMusicAudioSettingsDialog(
                             (mins != null && sleepTimerRemainingMin in (mins - 14)..mins)
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(if (isSet) KuroMusicAccentRed else MaterialTheme.colorScheme.surfaceVariant)
                                 .clickable { onSetSleepTimer(mins) }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = label,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isSet) Color.White else MaterialTheme.colorScheme.onSurface
+                                color = if (isSet) Color.White else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                 }
 
-                HorizontalDivider()
+                HorizontalDivider(thickness = 0.75.dp)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1694,6 +1712,7 @@ private fun AddToPlaylistModal(
     var newName by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         title = { Text("Añadir a playlist", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1718,7 +1737,7 @@ private fun AddToPlaylistModal(
                         Icon(Icons.Rounded.Add, null)
                     }
                 }
-                HorizontalDivider()
+                HorizontalDivider(thickness = 0.75.dp)
                 if (playlists.isEmpty()) {
                     Text("Crea tu primera playlist arriba.", style = MaterialTheme.typography.bodySmall)
                 } else {
@@ -1760,6 +1779,7 @@ private fun LyricsOnlineSearchDialog(
     var query by remember(track.id) { mutableStateOf("${track.artist} ${track.title}".trim()) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         title = { Text("Buscar letra (LRCLIB + YT Music)", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1860,6 +1880,7 @@ private fun ManualLyricsEditorDialog(
     var text by remember(track.id, initialText) { mutableStateOf(initialText) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         title = { Text("Editar letra — ${track.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1913,6 +1934,7 @@ private fun EditTrackMetaInSheetDialog(
     var album by remember(track.id) { mutableStateOf(track.album) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         title = { Text("Editar metadatos") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

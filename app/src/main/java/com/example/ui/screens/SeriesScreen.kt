@@ -223,8 +223,8 @@ fun SeriesScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(1.dp)
-                    .background(kuro.border)
+                    .height(0.75.dp)
+                    .background(kuro.borderSubtle)
             )
 
             LazyColumn(
@@ -235,10 +235,10 @@ fun SeriesScreen(
                 item {
                     Surface(
                         color = kuro.bgCard,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.accent.copy(alpha = 0.3f), RoundedCornerShape(18.dp))
+                            .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -252,9 +252,9 @@ fun SeriesScreen(
                                     modifier = Modifier
                                         .width(74.dp)
                                         .height(106.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(kuro.bgElevated)
-                                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                                        .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
                                         .clickable { showCoverPickerForSeries = selectedSeries }
                                         .testTag("series_hero_change_cover")
                                 ) {
@@ -270,8 +270,7 @@ fun SeriesScreen(
                                             .padding(4.dp)
                                             .size(24.dp)
                                             .clip(CircleShape)
-                                            .background(kuro.accent)
-                                            .border(1.5.dp, Color.White, CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.72f))
                                     ) {
                                         Icon(
                                             Icons.Default.Image,
@@ -305,7 +304,7 @@ fun SeriesScreen(
                                 trackColor = kuro.bgElevated,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(5.dp)
+                                    .height(4.dp)
                                     .clip(CircleShape)
                             )
 
@@ -316,10 +315,10 @@ fun SeriesScreen(
                                 Button(
                                     onClick = { onOpenImportForSeries(selectedSeries.id) },
                                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 48.dp)
+                                        .heightIn(min = 46.dp)
                                         .testTag("series_import_tome_button")
                                 ) {
                                     Icon(Icons.Default.UploadFile, null, modifier = Modifier.size(16.dp))
@@ -328,10 +327,10 @@ fun SeriesScreen(
                                 }
                                 OutlinedButton(
                                     onClick = { showAssignDialogForSeries = selectedSeries },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 48.dp)
+                                        .heightIn(min = 46.dp)
                                         .testTag("series_assign_existing_button")
                                 ) {
                                     Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
@@ -344,32 +343,37 @@ fun SeriesScreen(
                 }
 
                 item {
-                    FlowRow(
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(s.t("Orden:", "Order:"), style = MaterialTheme.typography.labelMedium, color = kuro.textMuted)
-                        listOf("manual" to s.t("Manual", "Manual"), "number" to s.t("Por Nº", "By #"), "title" to s.t("Título", "Title")).forEach { (key, label) ->
-                            val sel = selectedSeries.sortBy == key
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .heightIn(min = 38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onSaveSeries(selectedSeries.copy(sortBy = key)) }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (sel) kuro.accent else kuro.textSecondary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                        Text(s.t("Orden", "Order"), style = MaterialTheme.typography.labelMedium, color = kuro.textMuted)
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(kuro.bgSurface)
+                                .border(0.75.dp, kuro.border, RoundedCornerShape(10.dp))
+                        ) {
+                            listOf("manual" to s.t("Manual", "Manual"), "number" to s.t("Por Nº", "By #"), "title" to s.t("Título", "Title")).forEach { (key, label) ->
+                                val sel = selectedSeries.sortBy == key
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .heightIn(min = 38.dp)
+                                        .background(if (sel) kuro.accentSubtle else Color.Transparent)
+                                        .clickable { onSaveSeries(selectedSeries.copy(sortBy = key)) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (sel) kuro.accent else kuro.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
@@ -387,38 +391,31 @@ fun SeriesScreen(
                     }
                 } else {
                     itemsIndexed(seriesTomes, key = { _, t -> t.id }) { index, tome ->
-                        Surface(
-                            color = kuro.bgCard,
-                            shape = RoundedCornerShape(16.dp),
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItem()
-                                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable { onOpenDetails(tome) }
-                                .testTag("series_tome_${tome.id}")
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(10.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onOpenDetails(tome) }
+                                    .padding(vertical = 8.dp, horizontal = 2.dp)
+                                    .testTag("series_tome_${tome.id}")
                             ) {
                                 MangaCoverImage(
                                     coverPath = tome.coverPath,
                                     title = tome.title,
                                     modifier = Modifier
-                                        .width(54.dp)
-                                        .height(78.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .width(52.dp)
+                                        .height(74.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(0.5.dp, kuro.border, RoundedCornerShape(8.dp))
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text(
-                                        text = tome.volumeLabel ?: s.t("Tomo ${tome.volumeNumber ?: (index + 1)}", "Vol. ${tome.volumeNumber ?: (index + 1)}"),
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.accent,
-                                        fontWeight = FontWeight.Bold
-                                    )
                                     Text(
                                         text = tome.title,
                                         style = MaterialTheme.typography.titleSmall,
@@ -427,11 +424,14 @@ fun SeriesScreen(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val volText = tome.volumeLabel ?: s.t("Tomo ${tome.volumeNumber ?: (index + 1)}", "Vol. ${tome.volumeNumber ?: (index + 1)}")
                                     Text(
-                                        text = s.t("Pág. ${tome.currentPage}/${tome.pageCount} · ${tome.progressPercent}%", "Pg. ${tome.currentPage}/${tome.pageCount} · ${tome.progressPercent}%"),
+                                        text = "$volText · ${s.t("Pág.", "Pg.")} ${tome.currentPage}/${tome.pageCount} · ${tome.progressPercent}%",
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.textMuted
+                                        color = kuro.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 if (selectedSeries.sortBy == "manual" && seriesTomes.size > 1) {
@@ -474,6 +474,10 @@ fun SeriesScreen(
                                     Icon(Icons.Default.PlayArrow, s.t("Leer tomo", "Read volume"), tint = kuro.accent)
                                 }
                             }
+                            androidx.compose.material3.HorizontalDivider(
+                                thickness = 0.75.dp,
+                                color = kuro.borderSubtle
+                            )
                         }
                     }
                 }
@@ -495,9 +499,9 @@ fun SeriesScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(s.seriesTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                     Text(
                         text = s.t("${seriesList.size} serie(s) · ${mangas.count { it.seriesId != null }} tomos vinculados", "${seriesList.size} series · ${mangas.count { it.seriesId != null }} linked volumes"),
@@ -515,9 +519,9 @@ fun SeriesScreen(
                         )
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 44.dp)
                         .testTag("create_series_button")
                 ) {
                     Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
@@ -554,7 +558,7 @@ fun SeriesScreen(
                         columns = GridCells.Fixed(columns),
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(seriesList, key = { it.id }) { series ->
@@ -563,12 +567,12 @@ fun SeriesScreen(
                             val avgProgress = if (tomes.isEmpty()) 0 else tomes.sumOf { it.progressPercent } / tomes.size
                             Surface(
                                 color = kuro.bgCard,
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateItem()
-                                    .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .clickable { onSelectSeries(series.id) }
                                     .testTag("series_card_${series.id}")
                             ) {
@@ -585,18 +589,18 @@ fun SeriesScreen(
                                                 .fillMaxSize()
                                                 .background(
                                                     Brush.verticalGradient(
-                                                        colors = listOf(Color.Black.copy(alpha = 0.2f), Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                                                        colors = listOf(Color.Transparent, Color.Transparent, Color.Black.copy(alpha = 0.80f))
                                                     )
                                                 )
                                         )
                                         Box(
                                             contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .align(Alignment.TopStart)
+                                                .align(Alignment.TopEnd)
                                                 .padding(8.dp)
-                                                .size(28.dp)
+                                                .size(30.dp)
                                                 .clip(CircleShape)
-                                                .background(Color.Black.copy(alpha = 0.72f))
+                                                .background(Color.Black.copy(alpha = 0.65f))
                                                 .clickable { showCoverPickerForSeries = series }
                                                 .testTag("series_card_cover_${series.id}")
                                         ) {
@@ -607,41 +611,20 @@ fun SeriesScreen(
                                                 modifier = Modifier.size(15.dp)
                                             )
                                         }
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(8.dp)
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(Color.Black.copy(alpha = 0.82f))
-                                                .padding(horizontal = 7.dp, vertical = 3.dp)
-                                        ) {
-                                            Text(
-                                                text = s.t("${tomes.size} tomos", "${tomes.size} vol."),
-                                                fontFamily = KuroMonoFont,
-                                                fontSize = 10.sp,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                        Box(
+                                        Text(
+                                            text = s.t("${tomes.size} tomos · $avgProgress%", "${tomes.size} vol. · $avgProgress%"),
+                                            fontFamily = KuroMonoFont,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White.copy(alpha = 0.94f),
+                                            maxLines = 1,
+                                            softWrap = false,
                                             modifier = Modifier
                                                 .align(Alignment.BottomStart)
-                                                .padding(8.dp)
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(kuro.accent)
-                                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(
-                                                text = "$avgProgress%",
-                                                fontFamily = KuroMonoFont,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White
-                                            )
-                                        }
+                                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                        )
                                     }
-                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                         Text(
                                             text = series.title,
                                             style = MaterialTheme.typography.titleSmall,
@@ -663,7 +646,7 @@ fun SeriesScreen(
                                             trackColor = kuro.bgElevated,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(4.dp)
+                                                .height(3.dp)
                                                 .clip(CircleShape)
                                         )
                                     }

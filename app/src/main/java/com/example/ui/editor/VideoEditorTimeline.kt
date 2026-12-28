@@ -123,7 +123,7 @@ fun VideoEditorTimelineSection(
             color = kuro.bgSurface,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(0.5.dp, kuro.border)
+                .border(0.75.dp, kuro.border)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -230,7 +230,7 @@ fun VideoEditorTimelineSection(
                     .width(86.dp)
                     .fillMaxHeight()
                     .background(kuro.bgSurface)
-                    .border(0.5.dp, kuro.border)
+                    .border(0.75.dp, kuro.border)
                     .verticalScroll(rememberScrollState())
             ) {
                 Box(
@@ -239,7 +239,7 @@ fun VideoEditorTimelineSection(
                         .fillMaxWidth()
                         .height(24.dp)
                         .background(kuro.bgElevated)
-                        .border(0.5.dp, kuro.border)
+                        .border(0.75.dp, kuro.border)
                 ) {
                     Text(
                         text = "PISTAS",
@@ -262,7 +262,7 @@ fun VideoEditorTimelineSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .border(0.5.dp, kuro.border.copy(alpha = 0.7f))
+                            .border(0.75.dp, kuro.border.copy(alpha = 0.7f))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
@@ -442,7 +442,7 @@ private fun TimelineTrackLane(
             .fillMaxWidth()
             .height(48.dp)
             .background(if (track.isHidden) kuro.bgBase.copy(alpha = 0.45f) else kuro.bgBase)
-            .border(0.5.dp, kuro.border.copy(alpha = 0.55f))
+            .border(0.75.dp, kuro.border.copy(alpha = 0.55f))
     ) {
         // Subtle vertical beat guide lines inside lane
         if (beatMarkersMs.isNotEmpty()) {
@@ -591,7 +591,7 @@ private fun TimelineActionChip(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
             .background(if (active) kuro.accentSubtle else kuro.bgCard)
-            .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
+            .border(0.75.dp, kuro.border, RoundedCornerShape(8.dp))
             .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 8.dp, vertical = 6.dp)
             .let { if (testTag.isNotEmpty()) it.testTag(testTag) else it }
@@ -601,7 +601,8 @@ private fun TimelineActionChip(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = tint,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

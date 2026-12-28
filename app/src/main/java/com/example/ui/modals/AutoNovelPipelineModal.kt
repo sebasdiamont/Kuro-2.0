@@ -79,6 +79,7 @@ import com.example.data.web.DeviceDownloadExporter
 import com.example.data.web.KuroBrowserEye
 import com.example.data.web.NovelAcquisitionSource
 import com.example.data.web.NovelEpubAcquisitionResult
+import com.example.ui.components.KuroHairlineChip
 import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.launch
 import java.io.File
@@ -159,13 +160,13 @@ fun AutoNovelPipelineModal(
     ) {
         Surface(
             color = kuro.bgSurface,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(12.dp)
-                .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
                 .testTag("auto_novel_pipeline_dialog")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -203,7 +204,7 @@ fun AutoNovelPipelineModal(
                         )
                     }
                 }
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 when (state.phase) {
                     AutoNovelPhase.INPUT -> {
@@ -252,28 +253,12 @@ fun AutoNovelPipelineModal(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 NovelAcquisitionSource.entries.forEach { src ->
-                                    val selected = state.preferredSource == src
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .heightIn(min = 42.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
-                                            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                            .clickable { onSourceChange(src) }
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                            .testTag("auto_novel_src_${src.id}")
-                                    ) {
-                                        Text(
-                                            text = src.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) kuro.accent else kuro.textPrimary,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    KuroHairlineChip(
+                                        label = src.label,
+                                        selected = state.preferredSource == src,
+                                        onClick = { onSourceChange(src) },
+                                        modifier = Modifier.testTag("auto_novel_src_${src.id}")
+                                    )
                                 }
                             }
 
@@ -284,7 +269,7 @@ fun AutoNovelPipelineModal(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(kuro.bgCard)
-                                    .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                                    .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
@@ -309,26 +294,11 @@ fun AutoNovelPipelineModal(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     DocumentTranslationProvider.entries.forEach { prov ->
-                                        val selected = state.selectedProvider == prov
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .heightIn(min = 42.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                .clickable { onProviderChange(prov) }
-                                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                        ) {
-                                            Text(
-                                                text = prov.labelEs,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (selected) kuro.accent else kuro.textPrimary,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
+                                        KuroHairlineChip(
+                                            label = prov.labelEs,
+                                            selected = state.selectedProvider == prov,
+                                            onClick = { onProviderChange(prov) }
+                                        )
                                     }
                                 }
 
@@ -338,27 +308,12 @@ fun AutoNovelPipelineModal(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { opt ->
-                                        val selected = state.targetLang == opt.code
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .heightIn(min = 40.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                .clickable { onTargetLangChange(opt.code) }
-                                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                                .testTag("auto_novel_lang_${opt.code}")
-                                        ) {
-                                            Text(
-                                                text = opt.labelEs,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (selected) kuro.accent else kuro.textPrimary,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
+                                        KuroHairlineChip(
+                                            label = opt.labelEs,
+                                            selected = state.targetLang == opt.code,
+                                            onClick = { onTargetLangChange(opt.code) },
+                                            modifier = Modifier.testTag("auto_novel_lang_${opt.code}")
+                                        )
                                     }
                                 }
                             }
@@ -374,6 +329,7 @@ fun AutoNovelPipelineModal(
                                             if (state.translateEnabled) state.targetLang else null
                                         )
                                     },
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
@@ -386,6 +342,7 @@ fun AutoNovelPipelineModal(
                             }
                         }
 
+                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier
@@ -394,6 +351,7 @@ fun AutoNovelPipelineModal(
                         ) {
                             OutlinedButton(
                                 onClick = onDismiss,
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Text("Cancelar", maxLines = 1, softWrap = false)
@@ -404,6 +362,7 @@ fun AutoNovelPipelineModal(
                                     containerColor = kuro.accent,
                                     contentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1.6f)
                                     .heightIn(min = 48.dp)
@@ -444,7 +403,9 @@ fun AutoNovelPipelineModal(
                                 if ((state.phase == AutoNovelPhase.ACQUIRING_EPUB || state.phase == AutoNovelPhase.TRANSLATING_INTERNAL) && state.progressRatio > 0f) {
                                     LinearProgressIndicator(
                                         progress = { state.progressRatio },
-                                        modifier = Modifier.fillMaxWidth(0.8f),
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.8f)
+                                            .clip(RoundedCornerShape(4.dp)),
                                         color = kuro.accent
                                     )
                                     Text(
@@ -455,12 +416,15 @@ fun AutoNovelPipelineModal(
                                     )
                                 } else {
                                     LinearProgressIndicator(
-                                        modifier = Modifier.fillMaxWidth(0.8f),
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.8f)
+                                            .clip(RoundedCornerShape(4.dp)),
                                         color = kuro.accent
                                     )
                                 }
                             }
                         }
+                        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier
@@ -469,18 +433,20 @@ fun AutoNovelPipelineModal(
                         ) {
                             OutlinedButton(
                                 onClick = onCancelPipeline,
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
                                 Text("Cancelar", color = kuro.danger, maxLines = 1, softWrap = false)
                             }
                             Button(
                                 onClick = onDismiss,
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1.4f)
                                     .heightIn(min = 48.dp)
                                     .testTag("auto_novel_background_btn")
                             ) {
-                                Text("Seguir en segundo plano", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Seguir en segundo plano", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -511,8 +477,9 @@ fun AutoNovelPipelineModal(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(kuro.warning.copy(alpha = 0.14f))
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(kuro.warning.copy(alpha = 0.12f))
+                                        .border(0.75.dp, kuro.warning.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
                                         .padding(10.dp)
                                 ) {
                                     Icon(Icons.Default.Warning, contentDescription = null, tint = kuro.warning)
@@ -539,6 +506,7 @@ fun AutoNovelPipelineModal(
                                                 }
                                             }
                                         },
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("auto_novel_export_device_btn")
                                     ) {
                                         Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -550,6 +518,7 @@ fun AutoNovelPipelineModal(
                                             val fname = finalItem.originalFilename.ifBlank { "${finalItem.title}.epub" }
                                             safCreateLauncher.launch(DeviceDownloadExporter.sanitizeFilename(fname, "novela.epub"))
                                         },
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.heightIn(min = 48.dp).testTag("auto_novel_export_saf_btn")
                                     ) {
                                         Text("Elegir carpeta", maxLines = 1, softWrap = false)
@@ -557,12 +526,17 @@ fun AutoNovelPipelineModal(
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
                                     Text("Cerrar", maxLines = 1, softWrap = false)
                                 }
                                 if (finalItem != null) {
                                     Button(
                                         onClick = { onReadCreated(finalItem) },
+                                        shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.weight(1.4f).heightIn(min = 48.dp).testTag("auto_novel_read_result_btn")
                                     ) {
                                         Text("Leer ahora", maxLines = 1, softWrap = false)
@@ -595,6 +569,7 @@ fun AutoNovelPipelineModal(
                             if (state.savedOriginalItem != null) {
                                 Button(
                                     onClick = { onRetryTranslation(com.example.data.model.DocumentTranslationProvider.GOOGLE_DOCS) },
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("auto_novel_retry_google_btn")
                                 ) {
                                     Icon(Icons.Default.Translate, contentDescription = null)
@@ -614,6 +589,7 @@ fun AutoNovelPipelineModal(
                                         containerColor = kuro.accent,
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
@@ -633,6 +609,7 @@ fun AutoNovelPipelineModal(
                                         onDismiss()
                                         onOpenInBrowser(clean)
                                     },
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
@@ -644,10 +621,18 @@ fun AutoNovelPipelineModal(
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(onClick = onResetToInput, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                OutlinedButton(
+                                    onClick = onResetToInput,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
                                     Text("Cambiar URL", maxLines = 1, softWrap = false)
                                 }
-                                Button(onClick = onStartPipeline, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                Button(
+                                    onClick = onStartPipeline,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
                                     Icon(Icons.Default.Refresh, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
                                     Text("Reintentar", maxLines = 1, softWrap = false)
@@ -686,13 +671,13 @@ fun KuroBrowserEyeChallengeDialog(
     ) {
         Surface(
             color = kuro.bgSurface,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(8.dp)
-                .border(1.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
+                .border(0.75.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                 .testTag("kuro_browser_eye_challenge_dialog")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -711,7 +696,7 @@ fun KuroBrowserEyeChallengeDialog(
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Vista Directa • ${challenge.siteName}",
+                            text = "Vista Directa · ${challenge.siteName}",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = kuro.textPrimary
@@ -745,7 +730,7 @@ fun KuroBrowserEyeChallengeDialog(
                         Icon(Icons.Default.Close, contentDescription = "Cancelar verificación", tint = kuro.textMuted)
                     }
                 }
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 Box(
                     modifier = Modifier
@@ -798,7 +783,7 @@ fun KuroBrowserEyeChallengeDialog(
                     )
                 }
 
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -809,6 +794,7 @@ fun KuroBrowserEyeChallengeDialog(
                     OutlinedButton(
                         onClick = challenge.onCancel,
                         enabled = !confirming,
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -822,6 +808,7 @@ fun KuroBrowserEyeChallengeDialog(
                             challenge.onConfirmSolved()
                         },
                         enabled = !confirming,
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1.7f)
                             .heightIn(min = 48.dp)

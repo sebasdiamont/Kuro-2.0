@@ -161,11 +161,15 @@ fun AiChatImportCharacterSheet(
                     val sel = selectedTab == idx
                     Surface(
                         color = if (sel) kuro.accentSubtle else kuro.bgCard,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
-                            .clip(RoundedCornerShape(12.dp))
+                            .border(
+                                width = if (sel) 1.25.dp else 0.75.dp,
+                                color = if (sel) kuro.accent else kuro.borderSubtle,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(enabled = !state.isImportingFromLink) { selectedTab = idx }
                     ) {
                         Row(
@@ -186,6 +190,7 @@ fun AiChatImportCharacterSheet(
                                     fontWeight = FontWeight.Bold,
                                     color = if (sel) kuro.accentSecondary else kuro.textPrimary,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
@@ -201,7 +206,7 @@ fun AiChatImportCharacterSheet(
                 }
             }
 
-            HorizontalDivider(color = kuro.border, modifier = Modifier.padding(top = 10.dp))
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle, modifier = Modifier.padding(top = 10.dp))
 
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -217,7 +222,7 @@ fun AiChatImportCharacterSheet(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .border(0.75.dp, kuro.danger.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -292,7 +297,7 @@ fun AiChatImportCharacterSheet(
                             onClick = { onImportFromUrl(urlDraft) },
                             enabled = !state.isImportingFromLink && urlDraft.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(vertical = 13.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -300,7 +305,10 @@ fun AiChatImportCharacterSheet(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = if (state.isImportingFromLink) "Extrayendo…" else "Extraer e importar personaje",
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -323,13 +331,13 @@ fun AiChatImportCharacterSheet(
                         Button(
                             onClick = onPickJsonFile,
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(vertical = 13.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Elegir archivo (.json / .png)", fontWeight = FontWeight.SemiBold)
+                            Text("Elegir archivo (.json / .png)", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
@@ -357,19 +365,21 @@ fun AiChatImportCharacterSheet(
                                     val clip = clipboard.getText()?.text.orEmpty()
                                     if (clip.isNotBlank()) rawJsonDraft = clip
                                 },
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Pegar")
+                                Text("Pegar", maxLines = 1, softWrap = false)
                             }
                             Button(
                                 onClick = { onImportRawJson(rawJsonDraft) },
                                 enabled = rawJsonDraft.isNotBlank(),
+                                shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                 modifier = Modifier.weight(1.4f)
                             ) {
-                                Text("Importar texto JSON", fontWeight = FontWeight.SemiBold)
+                                Text("Importar texto JSON", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -437,11 +447,11 @@ fun AiChatInteractiveLinkImportDialog(
     ) {
         Surface(
             color = kuro.bgBase,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth(0.96f)
                 .fillMaxHeight(0.92f)
-                .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(16.dp))
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 // Toolbar

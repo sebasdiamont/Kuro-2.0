@@ -311,13 +311,13 @@ fun KuroAccountManagerContent(
                 }
                 Text(
                     text = if (en) {
-                        "• Kuro works completely without signing in.\n" +
-                            "• Zero external Kuro servers or subscriptions: your email profile is stored locally and you can optionally link your own Google Drive / device folder or export a .kuroacct file.\n" +
-                            "• You decide with switches below exactly which data is saved."
+                        "Kuro works completely offline without signing in.\n" +
+                            "Zero external servers or subscriptions: your profile stays on your device, or optionally syncs to your own Drive/device folder or .kuroacct export.\n" +
+                            "You choose with the switches below what is saved."
                     } else {
-                        "• Kuro funciona completamente sin iniciar sesión.\n" +
-                            "• Cero servidores externos ni pagos: tu perfil con correo se guarda en tu dispositivo y opcionalmente puedes vincular tu propia carpeta de Google Drive / almacenamiento o exportar un archivo .kuroacct.\n" +
-                            "• Tú decides con los interruptores exactamente qué se guarda."
+                        "Kuro funciona completamente sin iniciar sesión.\n" +
+                            "Cero servidores externos ni pagos: tu perfil se guarda en tu dispositivo o puedes vincular tu carpeta de Google Drive / almacenamiento o exportar un .kuroacct.\n" +
+                            "Tú decides con los interruptores exactamente qué se guarda."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = kuro.textSecondary

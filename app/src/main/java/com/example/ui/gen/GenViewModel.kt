@@ -43,6 +43,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okhttp3.Call
@@ -128,6 +129,19 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshEverything()
+        viewModelScope.launch {
+            GeneratedImageStore.historyVersion.drop(1).collect {
+                val latest = GeneratedImageStore.loadHistory(appCtx)
+                val validIds = latest.mapTo(mutableSetOf()) { it.id }
+                _uiState.update { s ->
+                    s.copy(
+                        history = latest,
+                        lastGeneratedRecord = s.lastGeneratedRecord?.takeIf { it.id in validIds },
+                        lastGeneratedBatch = s.lastGeneratedBatch.filter { it.id in validIds }
+                    )
+                }
+            }
+        }
     }
 
     fun refreshEverything() {
@@ -1139,12 +1153,16 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteRecord(record: GeneratedImageRecord) {
-        GeneratedImageStore.deleteRecord(appCtx, record.id)
+        deleteRecordById(record.id)
+    }
+
+    fun deleteRecordById(recordId: String) {
+        GeneratedImageStore.deleteRecord(appCtx, recordId)
         _uiState.update { s ->
             s.copy(
                 history = GeneratedImageStore.loadHistory(appCtx),
-                lastGeneratedRecord = if (s.lastGeneratedRecord?.id == record.id) null else s.lastGeneratedRecord,
-                lastGeneratedBatch = s.lastGeneratedBatch.filterNot { it.id == record.id },
+                lastGeneratedRecord = if (s.lastGeneratedRecord?.id == recordId) null else s.lastGeneratedRecord,
+                lastGeneratedBatch = s.lastGeneratedBatch.filterNot { it.id == recordId },
                 statusBannerMessage = "Imagen eliminada del historial."
             )
         }

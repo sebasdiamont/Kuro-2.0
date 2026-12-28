@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -91,10 +92,10 @@ fun VideoEditorExportDialog(
     ) {
         Surface(
             color = kuro.bgSurface,
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .border(1.dp, kuro.border, RoundedCornerShape(22.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -199,10 +200,10 @@ fun VideoEditorExportDialog(
 
                 Surface(
                     color = kuro.bgCard,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                        .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (isVideoContainer) {
@@ -243,7 +244,10 @@ fun VideoEditorExportDialog(
                             progress = { progressFrac },
                             color = kuro.accent,
                             trackColor = kuro.bgElevated,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp))
                         )
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -272,10 +276,10 @@ fun VideoEditorExportDialog(
                 if (exportState.isExporting) {
                     OutlinedButton(
                         onClick = onCancelExport,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     ) {
-                        Text("Cancelar exportación", color = kuro.danger)
+                        Text("Cancelar exportación", color = kuro.danger, maxLines = 1, softWrap = false)
                     }
                 } else {
                     Button(
@@ -297,7 +301,7 @@ fun VideoEditorExportDialog(
                             containerColor = kuro.accent,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -305,7 +309,7 @@ fun VideoEditorExportDialog(
                     ) {
                         Icon(Icons.Default.Publish, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Renderizar y exportar")
+                        Text("Renderizar y exportar", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -324,9 +328,10 @@ private fun ExportOptionChip(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(8.dp))
             .background(if (active) kuro.accent else kuro.bgCard)
-            .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+            .border(0.75.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
             .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
@@ -334,7 +339,9 @@ private fun ExportOptionChip(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-            color = if (active) MaterialTheme.colorScheme.onPrimary else kuro.textSecondary
+            color = if (active) MaterialTheme.colorScheme.onPrimary else kuro.textSecondary,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

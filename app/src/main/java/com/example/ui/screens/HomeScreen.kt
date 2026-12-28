@@ -37,26 +37,35 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CollectionsBookmark
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,20 +77,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
@@ -94,7 +97,6 @@ import com.example.ui.NavTab
 import com.example.ui.components.KuroActionTile
 import com.example.ui.components.KuroSectionHeader
 import com.example.ui.components.KuroStatMetricTile
-import com.example.ui.components.KuroSurfaceCard
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -155,12 +157,14 @@ fun HomeScreen(
     recentVideos: List<VideoItem> = emptyList(),
     recentPhotos: List<HomeRecentPhoto> = emptyList(),
     onOpenVideo: (VideoItem) -> Unit = {},
+    onDeleteRecentPhoto: (HomeRecentPhoto) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
     var showMoreHome by remember { mutableStateOf(false) }
     var previewPhoto by remember { mutableStateOf<HomeRecentPhoto?>(null) }
+    var deleteCandidatePhoto by remember { mutableStateOf<HomeRecentPhoto?>(null) }
 
     val summary = remember(mangas, collections) {
         val continueList = ArrayList<MangaItem>(16)
@@ -216,12 +220,11 @@ fun HomeScreen(
             recentVideos.sortedByDescending { maxOf(it.addedAt, it.lastPlayedAt) }.take(8).forEach {
                 add(HomeRecentEntry.VideoEntry(it))
             }
-            recentPhotos.sortedByDescending { it.timestamp }.take(8).forEach {
+            recentPhotos.sortedByDescending { it.timestamp }.take(12).forEach {
                 add(HomeRecentEntry.PhotoEntry(it))
             }
-        }.sortedByDescending { it.timestamp }.take(18)
+        }.sortedByDescending { it.timestamp }.take(20)
     }
-    val favorites = summary.favorites
     val completedCount = summary.completedCount
     val booksCount = summary.booksCount
     val comicsCount = summary.comicsCount
@@ -231,86 +234,83 @@ fun HomeScreen(
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
             modifier = modifier
                 .fillMaxSize()
                 .background(kuro.bgBase)
         ) {
             item {
-                KuroSurfaceCard(
-                    highlighted = true,
-                    cornerRadius = 24.dp,
-                    contentPadding = 24.dp,
-                    modifier = Modifier.widthIn(max = 560.dp)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(kuro.bgSurface)
+                        .border(0.75.dp, kuro.border.copy(alpha = 0.75f), RoundedCornerShape(16.dp))
+                        .padding(24.dp)
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(kuro.accentSubtle)
+                            .border(0.75.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(88.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(Brush.linearGradient(listOf(kuro.accentSubtle, kuro.bgElevated)))
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.accent, modifier = Modifier.size(42.dp))
-                        }
+                        Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.accent, modifier = Modifier.size(34.dp))
+                    }
+                    Text(
+                        text = if (s.isEnglish) "Welcome to Kuro" else "Bienvenido a Kuro Library",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = if (s.isEnglish) {
+                            "Import EPUB, PDF, CBZ or CBR files, grab web novels & manga, or explore online."
+                        } else {
+                            "Tu biblioteca personal para mangas, novelas y libros, música local y descargas web con total privacidad."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = kuro.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = onOpenImport,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = kuro.accent,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("home_empty_import")
+                    ) {
+                        Icon(Icons.Default.Add, null)
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (s.isEnglish) "Welcome to Kuro" else "Bienvenido a Kuro Library",
-                            style = MaterialTheme.typography.titleLarge,
+                            text = s.t("Importar tu primer libro o manga", "Import your first book or manga"),
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = kuro.textPrimary,
-                            textAlign = TextAlign.Center
+                            maxLines = 1,
+                            softWrap = false
                         )
-                        Text(
-                            text = if (s.isEnglish) {
-                                "Import EPUB, PDF, CBZ or CBR files, grab web novels & manga, or explore online."
-                            } else {
-                                "Tu espacio personal para leer mangas, novelas y libros, reproducir música y gestionar tu biblioteca con total comodidad."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = kuro.textSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Button(
-                            onClick = onOpenImport,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = kuro.accent,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .testTag("home_empty_import")
-                        ) {
-                            Icon(Icons.Default.Add, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = s.t("Importar tu primer libro o manga", "Import your first book or manga"),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
                     }
                 }
             }
 
             item {
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth()
                 ) {
-                    Text(
-                        text = s.t("Explora y Descarga", "Explore & Download"),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary
+                    KuroSectionHeader(
+                        title = s.t("Explora y descarga", "Explore & download")
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -367,8 +367,8 @@ fun HomeScreen(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 32.dp, top = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        contentPadding = PaddingValues(bottom = 32.dp, top = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
         modifier = modifier
             .fillMaxSize()
             .background(kuro.bgBase)
@@ -376,29 +376,29 @@ fun HomeScreen(
         if (activeDownloadsCount > 0 || pausedDownloadsCount > 0) {
             item {
                 Surface(
-                    color = kuro.bgCard,
-                    shape = RoundedCornerShape(16.dp),
+                    color = kuro.bgSurface,
+                    shape = RoundedCornerShape(13.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp)
-                        .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
+                        .padding(horizontal = 16.dp)
+                        .border(0.75.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(13.dp))
+                        .clip(RoundedCornerShape(13.dp))
                         .clickable { onNavigateTab(NavTab.DOWNLOADS) }
                         .testTag("home_downloads_banner")
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(kuro.accentSubtle)
                         ) {
-                            Icon(Icons.Default.CloudDownload, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.CloudDownload, null, tint = kuro.accent, modifier = Modifier.size(19.dp))
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -414,8 +414,8 @@ fun HomeScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = s.t("Toca para ver el gestor y la cola de tareas", "Tap to view download manager & task queue"),
-                                style = MaterialTheme.typography.labelSmall,
+                                text = s.t("Toca para ver la cola de descargas", "Tap to view download queue"),
+                                style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -432,7 +432,7 @@ fun HomeScreen(
             }
         }
 
-        // 1. Hero Continue Reading Card (Clean, spacious, stunning)
+        // 1. Editorial Spotlight Hero
         if (heroManga != null) {
             item {
                 val progressPct = heroManga.progressPercent
@@ -446,71 +446,62 @@ fun HomeScreen(
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(horizontal = 18.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 ) {
                     KuroSectionHeader(
                         title = if (continueReading.isNotEmpty()) {
                             if (s.isEnglish) "Continue reading" else "Continuar lectura"
                         } else {
-                            if (s.isEnglish) "Ready to start" else "Destacado reciente"
+                            if (s.isEnglish) "Featured title" else "Lectura destacada"
                         },
                         actionLabel = if (s.isEnglish) "History" else "Historial",
                         onAction = { onNavigateTab(NavTab.HISTORY) }
                     )
 
                     Surface(
-                        color = kuro.bgCard,
-                        shape = RoundedCornerShape(20.dp),
+                        color = kuro.bgSurface,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, accentColor.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
-                            .clip(RoundedCornerShape(20.dp))
+                            .border(0.75.dp, kuro.border.copy(alpha = 0.8f), RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable { onRead(heroManga) }
                             .testTag("home_hero_card")
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(accentColor.copy(alpha = 0.14f), Color.Transparent)
-                                    )
-                                )
-                                .padding(16.dp)
+                            modifier = Modifier.padding(14.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .width(82.dp)
-                                    .height(118.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .width(86.dp)
+                                    .height(124.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .border(0.75.dp, kuro.border.copy(alpha = 0.6f), RoundedCornerShape(11.dp))
                                     .background(kuro.bgElevated)
                             ) {
                                 MangaCoverImage(heroManga.coverPath, heroManga.title, Modifier.fillMaxSize())
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(6.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color.Black.copy(alpha = 0.78f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = heroManga.format.ext.uppercase(),
-                                        fontFamily = KuroMonoFont,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
                             }
 
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
+                                Text(
+                                    text = buildString {
+                                        append(heroManga.format.ext.uppercase())
+                                        append(" · ")
+                                        append("$unitLabel ${heroManga.currentPage}/${heroManga.pageCount.coerceAtLeast(1)}")
+                                        append(" · ")
+                                        append("$progressPct%")
+                                    },
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accentColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Text(
                                     text = heroManga.title,
                                     style = MaterialTheme.typography.titleMedium,
@@ -519,90 +510,63 @@ fun HomeScreen(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = buildString {
-                                        if (heroManga.author.isNotBlank()) {
-                                            append(heroManga.author)
-                                            append(" · ")
-                                        }
-                                        append("$unitLabel ${heroManga.currentPage}/${heroManga.pageCount.coerceAtLeast(1)}")
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = kuro.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (heroManga.author.isNotBlank()) {
+                                    Text(
+                                        text = heroManga.author,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 LinearProgressIndicator(
                                     progress = { animatedProgress },
                                     color = accentColor,
                                     trackColor = kuro.bgElevated,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(6.dp)
+                                        .height(4.dp)
                                         .clip(CircleShape)
                                 )
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp)
                                 ) {
-                                    Text(
-                                        text = s.t("$progressPct% completado", "$progressPct% completed"),
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = accentColor,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Surface(
-                                            color = kuro.bgElevated,
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 40.dp)
-                                                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable { onOpenDetails(heroManga) }
-                                        ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                            ) {
-                                                Text(
-                                                    text = s.t("Detalles", "Details"),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = kuro.textPrimary,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                            }
-                                        }
-                                        Surface(
-                                            color = accentColor,
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 40.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable { onRead(heroManga) }
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                            ) {
-                                                Icon(Icons.Default.PlayArrow, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text(
-                                                    text = if (heroManga.currentPage > 1) s.t("Reanudar", "Resume") else s.t("Leer", "Read"),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onPrimary,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                            }
-                                        }
+                                    OutlinedButton(
+                                        onClick = { onOpenDetails(heroManga) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.heightIn(min = 42.dp)
+                                    ) {
+                                        Text(
+                                            text = s.t("Detalles", "Details"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { onRead(heroManga) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 42.dp)
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = if (heroManga.currentPage > 1) s.t("Reanudar", "Resume") else s.t("Leer", "Read"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     }
                                 }
                             }
@@ -611,7 +575,7 @@ fun HomeScreen(
 
                     if (continueReading.size > 1) {
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             items(continueReading.drop(1), key = { it.id }) { item ->
@@ -628,7 +592,7 @@ fun HomeScreen(
             }
         }
 
-        // 2. Recientes (directly below the hero card: mangas, books, videos & photos!)
+        // 2. Recientes Shelf (Titles, Videos & Deletable AI Photos)
         if (mixedRecents.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -636,10 +600,10 @@ fun HomeScreen(
                         title = if (s.isEnglish) "Recent" else "Recientes",
                         actionLabel = if (s.isEnglish) "Library" else "Ver biblioteca",
                         onAction = { onSelectShelfAndOpenLibrary("all") },
-                        modifier = Modifier.padding(horizontal = 18.dp)
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 18.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(mixedRecents, key = { it.key }) { entry ->
@@ -656,7 +620,8 @@ fun HomeScreen(
                                 )
                                 is HomeRecentEntry.PhotoEntry -> HomeShelfPhotoTile(
                                     photo = entry.photo,
-                                    onClick = { previewPhoto = entry.photo }
+                                    onClick = { previewPhoto = entry.photo },
+                                    onDelete = { deleteCandidatePhoto = entry.photo }
                                 )
                             }
                         }
@@ -665,13 +630,13 @@ fun HomeScreen(
             }
         }
 
-        // 3. Clean 3-action primary bar (calm, spacious, never truncates on small phones)
+        // 3. Clean 3-action primary strip
         item {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp)
+                    .padding(horizontal = 16.dp)
             ) {
                 HomePrimaryActionTile(
                     icon = Icons.Default.Add,
@@ -700,51 +665,48 @@ fun HomeScreen(
             }
         }
 
-        // 4. Collapsible "Más herramientas y resumen" (keeps 100% of features 1 tap away)
+        // 4. Collapsible Workspace & Overview (clean flat surface without nested card borders)
         item {
             Column(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.padding(horizontal = 18.dp)
+                modifier = Modifier.padding(horizontal = 16.dp)
             ) {
-                Surface(
-                    color = kuro.bgCard,
-                    shape = RoundedCornerShape(16.dp),
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.border.copy(alpha = 0.6f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(kuro.bgSurface)
+                        .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
                         .clickable { showMoreHome = !showMoreHome }
+                        .padding(horizontal = 14.dp, vertical = 13.dp)
                         .testTag("home_toggle_more")
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = if (s.isEnglish) "More tools & overview" else "Más herramientas y resumen",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = kuro.textPrimary
-                            )
-                            Text(
-                                text = if (s.isEnglish) {
-                                    "${mangas.size} items · $completedCount done · ${collections.size} shelves"
-                                } else {
-                                    "${mangas.size} títulos · $completedCount leídos · ${collections.size} estanterías"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.textSecondary
-                            )
-                        }
-                        Icon(
-                            imageVector = if (showMoreHome) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = kuro.accent,
-                            modifier = Modifier.size(22.dp)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (s.isEnglish) "More tools & overview" else "Más herramientas y resumen",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = kuro.textPrimary
+                        )
+                        Text(
+                            text = if (s.isEnglish) {
+                                "${mangas.size} items · $completedCount done · ${collections.size} shelves"
+                            } else {
+                                "${mangas.size} títulos · $completedCount leídos · ${collections.size} estanterías"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textMuted
                         )
                     }
+                    Icon(
+                        imageVector = if (showMoreHome) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = kuro.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
 
                 AnimatedVisibility(
@@ -752,8 +714,7 @@ fun HomeScreen(
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically()
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                        // All extra shortcuts preserved
+                    Column(verticalArrangement = Arrangement.spacedBy(22.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             KuroSectionHeader(
                                 title = if (s.isEnglish) "Tools & sections" else "Herramientas y accesos"
@@ -795,7 +756,7 @@ fun HomeScreen(
                                 )
                                 HomeQuickActionChip(
                                     icon = Icons.Default.VideoLibrary,
-                                    label = "Kuro Music",
+                                    label = if (s.isEnglish) "Music & Video" else "Kuro Music",
                                     accent = kuro.accentSecondary,
                                     onClick = { onNavigateTab(NavTab.MULTIMEDIA) },
                                     testTag = "home_quick_videos"
@@ -810,7 +771,6 @@ fun HomeScreen(
                             }
                         }
 
-                        // Secondary in-progress readings
                         if (continueReading.size > 1) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 KuroSectionHeader(
@@ -819,7 +779,7 @@ fun HomeScreen(
                                     onAction = { onNavigateTab(NavTab.HISTORY) }
                                 )
                                 LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     items(continueReading.drop(1), key = { it.id }) { item ->
@@ -834,7 +794,6 @@ fun HomeScreen(
                             }
                         }
 
-                        // Library Overview & Statistics
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             KuroSectionHeader(
                                 title = if (s.isEnglish) "Library overview" else "Resumen de biblioteca",
@@ -842,7 +801,7 @@ fun HomeScreen(
                                 onAction = { onSelectShelfAndOpenLibrary("all") }
                             )
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 KuroStatMetricTile(
@@ -876,7 +835,7 @@ fun HomeScreen(
                             }
 
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 KuroActionTile(
@@ -885,85 +844,52 @@ fun HomeScreen(
                                     subtitle = if (s.isEnglish) "Volumes" else "Sagas y tomos",
                                     accent = kuro.accent,
                                     onClick = { onNavigateTab(NavTab.SERIES) },
-                                    modifier = Modifier.weight(1f).testTag("home_nav_series")
+                                    modifier = Modifier.weight(1f)
                                 )
                                 KuroActionTile(
                                     icon = Icons.Default.FolderSpecial,
                                     title = s.tabCollections,
-                                    subtitle = s.t("${collections.size} estanterías", "${collections.size} shelves"),
-                                    accent = kuro.accentSecondary,
+                                    subtitle = if (s.isEnglish) "${collections.size} shelves" else "${collections.size} estanterías",
+                                    accent = kuro.infoAccent,
                                     onClick = { onNavigateTab(NavTab.COLLECTIONS) },
-                                    modifier = Modifier.weight(1f).testTag("home_nav_collections")
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
-                        }
 
-                        // Favorites Shelf
-                        if (favorites.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                KuroSectionHeader(
-                                    title = if (s.isEnglish) "Favorites" else "Favoritos",
-                                    actionLabel = if (s.isEnglish) "Collection" else "Colección",
-                                    onAction = {
-                                        onOpenCollection("favorites")
-                                        onNavigateTab(NavTab.COLLECTIONS)
-                                    }
-                                )
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    items(favorites, key = { "fav_${it.id}" }) { manga ->
-                                        HomeShelfCoverTile(
-                                            manga = manga,
-                                            isIncomplete = manga.id in incompleteMangaIds,
-                                            onOpenDetails = { onOpenDetails(manga) },
-                                            onRead = { onRead(manga) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Collections / Estanterías
-                        if (collections.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                KuroSectionHeader(
-                                    title = if (s.isEnglish) "Collections" else "Estanterías personalizadas",
-                                    actionLabel = if (s.isEnglish) "Manage" else "Gestionar",
-                                    onAction = { onNavigateTab(NavTab.COLLECTIONS) }
-                                )
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    items(collections, key = { it.id }) { col ->
-                                        val tint = parseHexColor(col.color, kuro.accent)
-                                        val count = collectionCounts[col.id] ?: 0
-                                        Surface(
-                                            color = kuro.bgCard,
-                                            shape = RoundedCornerShape(14.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 50.dp)
-                                                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .clickable {
-                                                    onOpenCollection(col.id)
-                                                    onNavigateTab(NavTab.COLLECTIONS)
-                                                }
-                                        ) {
+                            if (collections.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = if (s.isEnglish) "Collections" else "Colecciones",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = kuro.textSecondary
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        collections.forEach { col ->
+                                            val count = collectionCounts[col.id] ?: 0
+                                            val tint = parseHexColor(col.color, kuro.accent)
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(kuro.bgSurface)
+                                                    .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                                                    .clickable { onOpenCollection(col.id) }
+                                                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                                                    .testTag("home_collection_${col.id}")
                                             ) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(9.dp)
+                                                        .size(7.dp)
                                                         .clip(CircleShape)
                                                         .background(tint)
                                                 )
                                                 Text(
                                                     text = col.localizedName(s),
-                                                    style = MaterialTheme.typography.labelLarge,
+                                                    style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = kuro.textPrimary,
                                                     maxLines = 1,
@@ -991,7 +917,7 @@ fun HomeScreen(
     previewPhoto?.let { photo ->
         AlertDialog(
             onDismissRequest = { previewPhoto = null },
-            containerColor = kuro.bgCard,
+            containerColor = kuro.bgSurface,
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1019,23 +945,79 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 180.dp, max = 420.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(kuro.bgBase)
                 )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        previewPhoto = null
-                        onNavigateTab(NavTab.AI_GENERATOR)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            onDeleteRecentPhoto(photo)
+                            previewPhoto = null
+                        },
+                        modifier = Modifier.testTag("home_preview_photo_delete")
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = kuro.danger, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(s.t("Eliminar", "Delete"), color = kuro.danger)
                     }
-                ) {
-                    Text(s.t("Abrir Estudio", "Open Studio"), color = kuro.accent)
+                    TextButton(
+                        onClick = {
+                            previewPhoto = null
+                            onNavigateTab(NavTab.AI_GENERATOR)
+                        }
+                    ) {
+                        Text(s.t("Abrir Estudio", "Open Studio"), color = kuro.accent)
+                    }
                 }
             },
             dismissButton = {
                 TextButton(onClick = { previewPhoto = null }) {
                     Text(s.close, color = kuro.textSecondary)
+                }
+            }
+        )
+    }
+
+    deleteCandidatePhoto?.let { photo ->
+        AlertDialog(
+            onDismissRequest = { deleteCandidatePhoto = null },
+            containerColor = kuro.bgSurface,
+            title = {
+                Text(
+                    text = s.t("¿Eliminar imagen de Inicio?", "Remove image from Home?"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = s.t(
+                        "Se eliminará de Inicio y del historial del generador de imágenes.",
+                        "It will be removed from Home and the image generator history."
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteRecentPhoto(photo)
+                        if (previewPhoto?.id == photo.id) previewPhoto = null
+                        deleteCandidatePhoto = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
+                    modifier = Modifier.testTag("home_confirm_photo_delete")
+                ) {
+                    Text(s.t("Eliminar", "Delete"), color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCandidatePhoto = null }) {
+                    Text(s.cancel, color = kuro.textSecondary)
                 }
             }
         )
@@ -1053,12 +1035,12 @@ private fun HomeCompactProgressCard(
     val accent = if (manga.format.isTextOrPdfBook) kuro.infoAccent else kuro.accent
     val pct = manga.progressPercent
     Surface(
-        color = kuro.bgCard,
-        shape = RoundedCornerShape(16.dp),
+        color = kuro.bgSurface,
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier
-            .width(224.dp)
-            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
+            .width(220.dp)
+            .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -1068,9 +1050,9 @@ private fun HomeCompactProgressCard(
         ) {
             Box(
                 modifier = Modifier
-                    .width(52.dp)
-                    .height(72.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .width(50.dp)
+                    .height(70.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .background(kuro.bgElevated)
             ) {
                 MangaCoverImage(manga.coverPath, manga.title, Modifier.fillMaxSize())
@@ -1081,7 +1063,7 @@ private fun HomeCompactProgressCard(
             ) {
                 Text(
                     text = manga.title,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = kuro.textPrimary,
                     maxLines = 1,
@@ -1101,7 +1083,7 @@ private fun HomeCompactProgressCard(
                     trackColor = kuro.bgElevated,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(5.dp)
+                        .height(3.dp)
                         .clip(CircleShape)
                 )
             }
@@ -1120,28 +1102,28 @@ private fun HomePrimaryActionTile(
 ) {
     val kuro = LocalKuroColors.current
     Surface(
-        color = kuro.bgCard,
-        shape = RoundedCornerShape(16.dp),
+        color = kuro.bgSurface,
+        shape = RoundedCornerShape(13.dp),
         modifier = modifier
-            .heightIn(min = 78.dp)
-            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
+            .heightIn(min = 68.dp)
+            .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 11.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(accent.copy(alpha = 0.16f))
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(accent.copy(alpha = 0.14f))
             ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(19.dp))
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
             }
             Text(
                 text = label,
@@ -1168,33 +1150,25 @@ private fun HomeQuickActionChip(
 ) {
     val kuro = LocalKuroColors.current
     Surface(
-        color = kuro.bgCard,
-        shape = RoundedCornerShape(14.dp),
+        color = kuro.bgSurface,
+        shape = RoundedCornerShape(10.dp),
         modifier = modifier
-            .heightIn(min = 50.dp)
-            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-            .clip(RoundedCornerShape(14.dp))
+            .heightIn(min = 46.dp)
+            .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(accent.copy(alpha = 0.16f))
-            ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-            }
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Medium,
                 color = kuro.textPrimary,
                 maxLines = 1,
                 softWrap = false,
@@ -1218,12 +1192,12 @@ private fun HomeShelfCoverTile(
     val pct = manga.progressPercent
 
     Surface(
-        color = kuro.bgCard,
-        shape = RoundedCornerShape(16.dp),
+        color = kuro.bgSurface,
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier
-            .width(130.dp)
-            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
+            .width(126.dp)
+            .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onOpenDetails)
             .testTag("home_shelf_card_${manga.id}")
     ) {
@@ -1231,7 +1205,7 @@ private fun HomeShelfCoverTile(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(178.dp)
+                    .height(172.dp)
                     .background(kuro.bgElevated)
             ) {
                 MangaCoverImage(manga.coverPath, manga.title, Modifier.fillMaxSize())
@@ -1240,71 +1214,59 @@ private fun HomeShelfCoverTile(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.18f), Color.Transparent, Color.Black.copy(alpha = 0.65f))
+                                listOf(Color.Black.copy(alpha = 0.14f), Color.Transparent, Color.Black.copy(alpha = 0.65f))
                             )
                         )
                 )
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                ) {
-                    Box(
+                if (manga.isFavorite) {
+                    Icon(
+                        imageVector = Icons.Default.Favorite,
+                        contentDescription = s.t("Favorito", "Favorite"),
+                        tint = kuro.warning,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.78f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = manga.format.ext.uppercase(),
-                            fontFamily = KuroMonoFont,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    if (manga.isFavorite) {
-                        Icon(
-                            imageVector = Icons.Default.Favorite,
-                            contentDescription = s.t("Favorito", "Favorite"),
-                            tint = kuro.warning,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
+                            .align(Alignment.TopEnd)
+                            .padding(7.dp)
+                            .size(16.dp)
+                    )
                 }
 
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .size(32.dp)
+                        .padding(7.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
                         .background(accent)
                         .clickable(onClick = onRead)
                 ) {
-                    Icon(Icons.Default.PlayArrow, s.t("Leer", "Read"), tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.PlayArrow, s.t("Leer", "Read"), tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(17.dp))
                 }
             }
             Column(
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp)
             ) {
                 Text(
                     text = manga.title,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = kuro.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (isIncomplete) s.t("Incompleto", "Incomplete") else if (pct > 0) "$pct%" else "${manga.pageCount} ${if (manga.format.isBookFormat) s.t("caps", "ch") else s.t("págs", "pp")}",
+                    text = buildString {
+                        append(manga.format.ext.uppercase())
+                        append(" · ")
+                        append(
+                            when {
+                                isIncomplete -> s.t("Inc.", "Inc.")
+                                pct > 0 -> "$pct%"
+                                else -> "${manga.pageCount} ${if (manga.format.isBookFormat) s.t("cap", "ch") else s.t("pág", "pp")}"
+                            }
+                        )
+                    },
                     fontFamily = KuroMonoFont,
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 10.sp,
@@ -1329,12 +1291,12 @@ private fun HomeShelfVideoTile(
     var thumbFailed by remember(thumbPath) { mutableStateOf(false) }
 
     Surface(
-        color = kuro.bgCard,
-        shape = RoundedCornerShape(16.dp),
+        color = kuro.bgSurface,
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier
-            .width(130.dp)
-            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
+            .width(126.dp)
+            .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .testTag("home_shelf_video_${video.id}")
     ) {
@@ -1342,7 +1304,7 @@ private fun HomeShelfVideoTile(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(178.dp)
+                    .height(172.dp)
                     .background(kuro.bgElevated)
             ) {
                 if (!thumbPath.isNullOrBlank() && !thumbFailed) {
@@ -1367,7 +1329,7 @@ private fun HomeShelfVideoTile(
                         tint = kuro.textMuted,
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .size(36.dp)
+                            .size(32.dp)
                     )
                 }
                 Box(
@@ -1375,54 +1337,36 @@ private fun HomeShelfVideoTile(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.2f), Color.Transparent, Color.Black.copy(alpha = 0.68f))
+                                listOf(Color.Black.copy(alpha = 0.14f), Color.Transparent, Color.Black.copy(alpha = 0.65f))
                             )
                         )
                 )
                 Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(kuro.infoAccent.copy(alpha = 0.9f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = s.t("VIDEO", "VIDEO"),
-                        fontFamily = KuroMonoFont,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .size(32.dp)
+                        .padding(7.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
                         .background(kuro.infoAccent)
                 ) {
-                    Icon(Icons.Default.PlayArrow, s.t("Reproducir", "Play"), tint = Color.White, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.PlayArrow, s.t("Reproducir", "Play"), tint = Color.White, modifier = Modifier.size(17.dp))
                 }
             }
             Column(
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp)
             ) {
                 Text(
                     text = video.title,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = kuro.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (video.durationMs > 0L) formatVideoDuration(video.durationMs) else s.t("Video", "Video"),
+                    text = if (video.durationMs > 0L) "Video · ${formatVideoDuration(video.durationMs)}" else s.t("Video", "Video"),
                     fontFamily = KuroMonoFont,
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 10.sp,
@@ -1438,7 +1382,8 @@ private fun HomeShelfVideoTile(
 @Composable
 private fun HomeShelfPhotoTile(
     photo: HomeRecentPhoto,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onDelete: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
@@ -1446,12 +1391,12 @@ private fun HomeShelfPhotoTile(
     var loadFailed by remember(photo.filePath) { mutableStateOf(false) }
 
     Surface(
-        color = kuro.bgCard,
-        shape = RoundedCornerShape(16.dp),
+        color = kuro.bgSurface,
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier
-            .width(130.dp)
-            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
+            .width(126.dp)
+            .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .testTag("home_shelf_photo_${photo.id}")
     ) {
@@ -1459,7 +1404,7 @@ private fun HomeShelfPhotoTile(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(178.dp)
+                    .height(172.dp)
                     .background(kuro.bgElevated)
             ) {
                 if (!loadFailed) {
@@ -1484,46 +1429,46 @@ private fun HomeShelfPhotoTile(
                         tint = kuro.textMuted,
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .size(36.dp)
+                            .size(32.dp)
                     )
                 }
                 Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(kuro.accentSecondary.copy(alpha = 0.9f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .clickable(onClick = onDelete)
+                        .testTag("home_shelf_photo_delete_${photo.id}")
                 ) {
-                    Text(
-                        text = s.t("FOTO", "PHOTO"),
-                        fontFamily = KuroMonoFont,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        softWrap = false
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = s.t("Eliminar foto", "Delete photo"),
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
             Column(
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp)
             ) {
                 Text(
-                    text = photo.title.ifBlank { s.t("Imagen", "Image") },
-                    style = MaterialTheme.typography.labelMedium,
+                    text = photo.title.ifBlank { s.t("Imagen IA", "AI Image") },
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = kuro.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = s.t("Foto", "Photo"),
+                    text = s.t("IA · Foto", "AI · Photo"),
                     fontFamily = KuroMonoFont,
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 10.sp,
-                    color = kuro.textMuted,
+                    color = kuro.accentSecondary,
                     maxLines = 1,
                     softWrap = false
                 )

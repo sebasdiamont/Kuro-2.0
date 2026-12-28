@@ -824,10 +824,13 @@ private fun KuroMusicPageHeader(
             extraAction?.invoke()
             Box(
                 modifier = Modifier
-                    .clip(CircleShape)
+                    .heightIn(min = 40.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(colors.surfaceVariant)
+                    .border(0.75.dp, if (activeDownloadsCount > 0) KuroMusicAccentRed.copy(alpha = 0.65f) else colors.outline.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
                     .clickable { onOpenDownloads() }
-                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -842,9 +845,12 @@ private fun KuroMusicPageHeader(
                     if (activeDownloadsCount > 0) {
                         Text(
                             text = "$activeDownloadsCount",
+                            fontFamily = KuroMonoFont,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = KuroMusicAccentRed
+                            color = KuroMusicAccentRed,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -948,18 +954,27 @@ private fun KuroMusicHomeTab(
                         val selected = selectedChipParams == chip.params
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) KuroMusicAccentRed else colors.surfaceVariant)
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) KuroMusicAccentRed.copy(alpha = 0.16f) else colors.surfaceVariant)
+                                .border(
+                                    width = if (selected) 1.dp else 0.75.dp,
+                                    color = if (selected) KuroMusicAccentRed else colors.outline.copy(alpha = 0.75f),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
                                 .clickable {
                                     onSelectChip(if (selected) null else chip)
                                 }
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = chip.title,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (selected) Color.White else colors.onBackground
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                color = if (selected) KuroMusicAccentRed else colors.onBackground,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -985,10 +1000,11 @@ private fun KuroMusicHomeTab(
             item {
                 Surface(
                     color = colors.surfaceVariant,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 10.dp)
+                        .border(0.75.dp, colors.outline, RoundedCornerShape(14.dp))
                 ) {
                     Column(
                         modifier = Modifier.padding(18.dp),
@@ -999,7 +1015,7 @@ private fun KuroMusicHomeTab(
                         Button(
                             onClick = onRefresh,
                             colors = ButtonDefaults.buttonColors(containerColor = KuroMusicAccentRed)
-                        ) { Text(s.retryWord) }
+                        ) { Text(s.retryWord, maxLines = 1, softWrap = false) }
                     }
                 }
             }
@@ -1009,12 +1025,12 @@ private fun KuroMusicHomeTab(
         item {
             Surface(
                 color = colors.surfaceVariant,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 6.dp)
-                    .border(1.dp, colors.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-                    .clip(RoundedCornerShape(16.dp))
+                    .border(0.75.dp, colors.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .clickable(onClick = onOpenUrlDownloader)
             ) {
                 Row(
@@ -1022,15 +1038,7 @@ private fun KuroMusicHomeTab(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(14.dp)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(colors.accent.copy(alpha = 0.16f))
-                    ) {
-                        Icon(Icons.Rounded.CloudDownload, null, tint = colors.accent, modifier = Modifier.size(22.dp))
-                    }
+                    Icon(Icons.Rounded.CloudDownload, null, tint = colors.accent, modifier = Modifier.size(24.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = s.t("Descargar por enlace", "Download from link"),
@@ -1048,7 +1056,7 @@ private fun KuroMusicHomeTab(
                     }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .background(colors.accent)
                             .padding(horizontal = 11.dp, vertical = 7.dp)
                     ) {
@@ -1056,7 +1064,9 @@ private fun KuroMusicHomeTab(
                             text = s.t("Pegar URL", "Paste URL"),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimary
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -1446,12 +1456,13 @@ private fun KuroMusicMoodSleeveCard(
     Box(
         modifier = modifier
             .aspectRatio(1.72f)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(
                 Brush.linearGradient(
                     listOf(lerp(shadowTone, highlightTone, 0.35f), shadowTone)
                 )
             )
+            .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
             .clickable { onClick() }
     ) {
         // Left solid mood stripe matching Kuro Music MoodGenreSleeve
@@ -1607,8 +1618,10 @@ private fun KuroMusicSearchTab(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp)
+                .heightIn(min = 46.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.surfaceVariant)
+                .border(0.75.dp, colors.outline.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1741,8 +1754,9 @@ private fun KuroMusicSearchTab(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(14.dp))
                                 .background(colors.surfaceVariant)
+                                .border(0.75.dp, colors.outline.copy(alpha = 0.75f), RoundedCornerShape(14.dp))
                                 .clickable { onTopResultAction(topResult) }
                                 .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1831,11 +1845,11 @@ private fun KuroMusicSearchTab(
                                 if (item.isExplicit) {
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .background(colors.outline)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .border(0.75.dp, colors.outline, RoundedCornerShape(4.dp))
                                             .padding(horizontal = 4.dp, vertical = 1.dp)
                                     ) {
-                                        Text("E", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = colors.onSurfaceVariant)
+                                        Text("E", fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = KuroMonoFont, color = colors.onSurfaceVariant)
                                     }
                                 }
                             }
@@ -2121,7 +2135,7 @@ private fun KuroMusicLibraryTab(
                             }
                             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = colors.onSurfaceVariant)
                         }
-                        HorizontalDivider(color = colors.outline, thickness = 0.5.dp)
+                        HorizontalDivider(color = colors.outline, thickness = 0.75.dp)
                     }
                 }
             }
@@ -2188,7 +2202,7 @@ private fun KuroMusicLibraryTab(
                             }
                             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = colors.onSurfaceVariant)
                         }
-                        HorizontalDivider(color = colors.outline, thickness = 0.5.dp)
+                        HorizontalDivider(color = colors.outline, thickness = 0.75.dp)
                     }
                 }
             }
@@ -2226,7 +2240,7 @@ private fun KuroMusicLibraryTab(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(
                         Brush.linearGradient(
                             listOf(
@@ -2289,11 +2303,11 @@ private fun KuroMusicLibraryTab(
         item {
             Surface(
                 color = colors.surfaceVariant,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 4.dp)
-                    .border(0.6.dp, colors.outline, RoundedCornerShape(16.dp))
+                    .border(0.75.dp, colors.outline, RoundedCornerShape(14.dp))
             ) {
                 if (!ytmSession.isSignedIn) {
                     Row(
@@ -2304,15 +2318,7 @@ private fun KuroMusicLibraryTab(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(KuroMusicAccentRed.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.AccountCircle, null, tint = KuroMusicAccentRed, modifier = Modifier.size(26.dp))
-                        }
+                        Icon(Icons.Rounded.AccountCircle, null, tint = KuroMusicAccentRed, modifier = Modifier.size(32.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = s.t("Conectar YouTube Music", "Connect YouTube Music"),
@@ -2329,15 +2335,17 @@ private fun KuroMusicLibraryTab(
                         }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(KuroMusicAccentRed)
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Text(
                                 text = s.t("Entrar", "Sign in"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -2395,7 +2403,7 @@ private fun KuroMusicLibraryTab(
                                 }
                             }
                         }
-                        HorizontalDivider(color = colors.outline, thickness = 0.5.dp)
+                        HorizontalDivider(color = colors.outline, thickness = 0.75.dp)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2417,7 +2425,7 @@ private fun KuroMusicLibraryTab(
                             }
                             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
-                        HorizontalDivider(color = colors.outline, thickness = 0.5.dp, modifier = Modifier.padding(start = 45.dp))
+                        HorizontalDivider(color = colors.outline, thickness = 0.75.dp, modifier = Modifier.padding(start = 45.dp))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2477,7 +2485,7 @@ private fun KuroMusicLibraryTab(
             }
             HorizontalDivider(
                 color = colors.outline,
-                thickness = 0.5.dp,
+                thickness = 0.75.dp,
                 modifier = Modifier.padding(start = 54.dp, end = 18.dp)
             )
         }
@@ -2507,7 +2515,7 @@ private fun KuroMusicLibraryTab(
                                 .size(136.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(colors.surfaceVariant)
-                                .border(0.6.dp, colors.outline, RoundedCornerShape(12.dp)),
+                                .border(0.75.dp, colors.outline, RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(Icons.Rounded.Add, null, tint = KuroMusicAccentRed, modifier = Modifier.size(36.dp))
@@ -2770,7 +2778,7 @@ private fun LibraryTrackCollectionScreen(
                         }
                     }
                 }
-                HorizontalDivider(color = colors.outline, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
+                HorizontalDivider(color = colors.outline, thickness = 0.75.dp, modifier = Modifier.padding(start = 60.dp))
             }
         }
     }
@@ -3048,7 +3056,7 @@ private fun KuroMusicDetailOverlay(
                         }
                     }
                 }
-                HorizontalDivider(color = colors.outline, thickness = 0.5.dp, modifier = Modifier.padding(start = 44.dp, end = 18.dp))
+                HorizontalDivider(color = colors.outline, thickness = 0.75.dp, modifier = Modifier.padding(start = 44.dp, end = 18.dp))
             }
 
             // Related Artist / Album Shelves
@@ -3089,6 +3097,7 @@ private fun DownloadQueueDialog(
     val s = LocalKuroStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -3118,9 +3127,11 @@ private fun DownloadQueueDialog(
                 ) {
                     items(downloadQueue) { task ->
                         Surface(
-                            tonalElevation = 2.dp,
+                            color = colors.surfaceVariant,
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(0.75.dp, colors.outline, RoundedCornerShape(10.dp))
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3159,12 +3170,18 @@ private fun DownloadQueueDialog(
                                         LinearProgressIndicator(
                                             progress = { (p / 100f).coerceIn(0f, 1f) },
                                             color = KuroMusicAccentRed,
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(4.dp))
                                         )
                                     } else {
                                         LinearProgressIndicator(
                                             color = KuroMusicAccentRed,
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(4.dp))
                                         )
                                     }
                                 }
@@ -3192,6 +3209,7 @@ private fun EditTrackDialog(
     var album by remember(track.id) { mutableStateOf(track.album) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         title = { Text(s.t("Editar información", "Edit information")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3222,6 +3240,7 @@ private fun CreateOrRenamePlaylistDialog(
     var name by remember(initialName) { mutableStateOf(initialName) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
             OutlinedTextField(
@@ -3255,6 +3274,7 @@ private fun LibraryAddToPlaylistDialog(
     var newName by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         title = { Text(s.t("Añadir a playlist", "Add to playlist"), fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3275,7 +3295,7 @@ private fun LibraryAddToPlaylistDialog(
                         Icon(Icons.Rounded.Add, null)
                     }
                 }
-                HorizontalDivider()
+                HorizontalDivider(thickness = 0.75.dp)
                 LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
                     items(playlists) { pl ->
                         Row(
@@ -3356,23 +3376,26 @@ private fun KuroMusicVideosTab(
                 extraAction = {
                     Surface(
                         color = colors.surfaceVariant,
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .border(0.8.dp, colors.outline, CircleShape)
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(0.75.dp, colors.outline, RoundedCornerShape(10.dp))
                             .clickable { importLauncher.launch(arrayOf("video/*")) }
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
                             Text(
                                 text = s.t("Importar", "Import"),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = colors.onBackground
+                                color = colors.onBackground,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -3390,19 +3413,19 @@ private fun KuroMusicVideosTab(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(12.dp)
             )
         }
 
         item {
             Surface(
                 color = colors.surfaceVariant,
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 8.dp)
-                    .border(1.2.dp, colors.accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
-                    .clip(RoundedCornerShape(18.dp))
+                    .border(0.75.dp, colors.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -3412,15 +3435,7 @@ private fun KuroMusicVideosTab(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.accent.copy(alpha = 0.16f))
-                        ) {
-                            Icon(Icons.Rounded.CloudDownload, null, tint = colors.accent, modifier = Modifier.size(22.dp))
-                        }
+                        Icon(Icons.Rounded.CloudDownload, null, tint = colors.accent, modifier = Modifier.size(24.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = s.t("Descargar vídeo por enlace", "Download video from link"),
@@ -3466,7 +3481,7 @@ private fun KuroMusicVideosTab(
                         ) {
                             Icon(Icons.Rounded.Add, null, tint = colors.accent, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Local", color = colors.onBackground, fontWeight = FontWeight.SemiBold)
+                            Text("Local", color = colors.onBackground, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -3501,7 +3516,7 @@ private fun KuroMusicVideosTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 6.dp)
-                        .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+                        .border(0.75.dp, colors.outline, RoundedCornerShape(14.dp))
                         .clip(RoundedCornerShape(14.dp))
                         .clickable { onPlayVideo(vid) }
                 ) {
@@ -3604,6 +3619,7 @@ private fun KuroMusicVideosTab(
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
+            shape = RoundedCornerShape(16.dp),
             title = { Text(s.t("Renombrar vídeo", "Rename video"), fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
@@ -3639,6 +3655,7 @@ private fun KuroMusicVideosTab(
                 inlineVaultPass = ""
                 inlineVaultError = false
             },
+            shape = RoundedCornerShape(16.dp),
             title = { Text(s.t("Mover a la bóveda", "Move to Vault"), fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3848,6 +3865,7 @@ private fun YtmAccountOverviewDialog(
     val s = LocalKuroStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
         containerColor = colors.surface,
         title = {
             Row(
@@ -4096,7 +4114,10 @@ private fun YtmSignInWebViewDialog(
                     LinearProgressIndicator(
                         color = KuroMusicAccentRed,
                         trackColor = colors.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(4.dp))
                     )
                 }
                 AndroidView(

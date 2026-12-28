@@ -63,10 +63,9 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import com.example.ui.components.KuroHairlineChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -402,13 +401,13 @@ fun LibraryTranslateModal(
     ) {
         Surface(
             color = kuro.bgBase,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(10.dp)
-                .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
                 .testTag("library_translate_dialog")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -446,7 +445,7 @@ fun LibraryTranslateModal(
                         )
                     }
                 }
-                HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
+                HorizontalDivider(color = kuro.borderSubtle, thickness = 0.75.dp)
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -456,11 +455,11 @@ fun LibraryTranslateModal(
                         .padding(16.dp)
                 ) {
                     Surface(
-                        color = kuro.accentSubtle.copy(alpha = 0.35f),
+                        color = kuro.bgSurface,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .border(0.75.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
                     ) {
                         Row(
                             verticalAlignment = Alignment.Top,
@@ -489,11 +488,11 @@ fun LibraryTranslateModal(
                         }
 
                         Surface(
-                            color = kuro.bgCard,
+                            color = kuro.bgSurface,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, borderColor.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                .border(0.75.dp, borderColor.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
                                 .testTag("doc_translation_monitor_card")
                         ) {
                             Column(
@@ -699,20 +698,14 @@ fun LibraryTranslateModal(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         DocumentTranslationProvider.entries.forEach { provider ->
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = provider.labelEs,
                                 selected = selectedProvider == provider,
                                 onClick = {
                                     selectedProvider = provider
                                     onUpdateSettings { it.copy(translatorProviderId = provider.id) }
                                 },
-                                label = { Text(provider.labelEs, maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                ),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("doc_provider_${provider.id}")
+                                modifier = Modifier.testTag("doc_provider_${provider.id}")
                             )
                         }
                     }
@@ -735,6 +728,7 @@ fun LibraryTranslateModal(
                         },
                         label = { Text("Nombre del documento traducido") },
                         singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("lib_translate_output_name")
@@ -746,7 +740,8 @@ fun LibraryTranslateModal(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { opt ->
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = opt.labelEs,
                                 selected = targetLang == opt.code,
                                 onClick = {
                                     targetLang = opt.code
@@ -754,7 +749,6 @@ fun LibraryTranslateModal(
                                         outputDisplayName = "${manga.title} (${opt.code.uppercase(Locale.ROOT)})"
                                     }
                                 },
-                                label = { Text(opt.labelEs, maxLines = 1, softWrap = false) },
                                 modifier = Modifier.testTag("lib_translate_lang_${opt.code}")
                             )
                         }
@@ -767,8 +761,8 @@ fun LibraryTranslateModal(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(kuro.bgCard)
-                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                            .background(kuro.bgSurface)
+                            .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
                             .clickable { showAdvancedOptions = !showAdvancedOptions }
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
@@ -799,10 +793,10 @@ fun LibraryTranslateModal(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             SUPPORTED_TRANSLATION_LANGUAGES.take(7).forEach { opt ->
-                                FilterChip(
+                                KuroHairlineChip(
+                                    label = opt.labelEs,
                                     selected = sourceLang == opt.code,
-                                    onClick = { sourceLang = opt.code },
-                                    label = { Text(opt.labelEs, maxLines = 1, softWrap = false) }
+                                    onClick = { sourceLang = opt.code }
                                 )
                             }
                         }
@@ -813,27 +807,27 @@ fun LibraryTranslateModal(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                FilterChip(
+                                KuroHairlineChip(
+                                    label = "Sin serie",
                                     selected = selectedSeriesId == null,
-                                    onClick = { selectedSeriesId = null },
-                                    label = { Text("Sin serie") }
+                                    onClick = { selectedSeriesId = null }
                                 )
                                 seriesList.forEach { ser ->
-                                    FilterChip(
+                                    KuroHairlineChip(
+                                        label = ser.title,
                                         selected = selectedSeriesId == ser.id,
-                                        onClick = { selectedSeriesId = ser.id },
-                                        label = { Text(ser.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                        onClick = { selectedSeriesId = ser.id }
                                     )
                                 }
                             }
                         }
 
                         Surface(
-                            color = kuro.bgCard,
+                            color = kuro.bgSurface,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                                .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -855,6 +849,8 @@ fun LibraryTranslateModal(
                                     Switch(checked = autoImport, onCheckedChange = { autoImport = it })
                                 }
 
+                                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
+
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -871,6 +867,8 @@ fun LibraryTranslateModal(
                                     }
                                     Switch(checked = keepOriginal, onCheckedChange = { keepOriginal = it })
                                 }
+
+                                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -933,7 +931,7 @@ fun LibraryTranslateModal(
                     }
                 }
 
-                HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
+                HorizontalDivider(color = kuro.borderSubtle, thickness = 0.75.dp)
 
                 // Footer Buttons
                 Row(
@@ -944,6 +942,7 @@ fun LibraryTranslateModal(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -954,6 +953,7 @@ fun LibraryTranslateModal(
                         enabled = !isMaterializingSource,
                         onClick = ::openDirectTranslatorPage,
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1.9f)
                             .heightIn(min = 48.dp)
@@ -1364,13 +1364,11 @@ internal fun InAppTranslationPortalDialog(
                         ) {
                             Text("Guardar en:", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
                             ExternalDownloadDestination.entries.forEach { dest ->
-                                FilterChip(
+                                KuroHairlineChip(
+                                    label = dest.label,
                                     selected = destinationMode == dest,
                                     onClick = { destinationMode = dest },
-                                    label = { Text(dest.label, maxLines = 1, softWrap = false) },
-                                    modifier = Modifier
-                                        .heightIn(min = 36.dp)
-                                        .testTag("portal_dest_${dest.id}")
+                                    modifier = Modifier.testTag("portal_dest_${dest.id}")
                                 )
                             }
                         }
@@ -1382,13 +1380,10 @@ internal fun InAppTranslationPortalDialog(
                                     .horizontalScroll(rememberScrollState())
                             ) {
                                 pkg.uploadFiles.forEachIndexed { idx, _ ->
-                                    FilterChip(
+                                    KuroHairlineChip(
+                                        label = "Parte ${idx + 1}/${pkg.uploadFiles.size}",
                                         selected = activePartIndex == idx,
-                                        onClick = { activePartIndex = idx },
-                                        label = {
-                                            Text("Parte ${idx + 1}/${pkg.uploadFiles.size}", maxLines = 1, softWrap = false)
-                                        },
-                                        modifier = Modifier.heightIn(min = 36.dp)
+                                        onClick = { activePartIndex = idx }
                                     )
                                 }
                             }
@@ -1409,7 +1404,7 @@ internal fun InAppTranslationPortalDialog(
                         }
                     }
                 }
-                HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
+                HorizontalDivider(color = kuro.borderSubtle, thickness = 0.75.dp)
 
                 // Interactive WebView
                 Box(modifier = Modifier.weight(1f)) {

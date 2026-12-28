@@ -8,30 +8,58 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import kotlin.math.abs
+
+data class ChatImageCleanupTarget(
+    val sourceRecordId: String = "",
+    val positivePrompt: String = "",
+    val providerId: String = "",
+    val seed: Long? = null,
+    val width: Int = 0,
+    val height: Int = 0,
+    val createdAtMs: Long = 0L
+)
 
 object GeneratedImageStore {
 
     private const val DIR_NAME = "kuro_generated"
     private const val INDEX_FILE = "history.json"
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = false }
+    private val storeLock = Any()
+
+    private val _historyVersion = MutableStateFlow(0L)
+    val historyVersion: StateFlow<Long> = _historyVersion.asStateFlow()
 
     fun rootDir(context: Context): File = File(context.filesDir, DIR_NAME).apply { mkdirs() }
 
     fun imageFileFor(context: Context, record: GeneratedImageRecord): File =
         File(rootDir(context), record.imageFileName)
 
-    fun loadHistory(context: Context): List<GeneratedImageRecord> {
+    fun loadHistory(context: Context): List<GeneratedImageRecord> = synchronized(storeLock) {
+        loadHistoryLocked(context)
+    }
+
+    private fun loadHistoryLocked(context: Context): List<GeneratedImageRecord> {
         val index = File(rootDir(context), INDEX_FILE)
         if (!index.exists()) return emptyList()
         return runCatching {
             json.decodeFromString<List<GeneratedImageRecord>>(index.readText())
                 .filter { imageFileFor(context, it).exists() }
         }.getOrDefault(emptyList())
+    }
+
+    private fun saveHistoryLocked(context: Context, records: List<GeneratedImageRecord>) {
+        File(rootDir(context), INDEX_FILE).writeText(json.encodeToString(records))
+        _historyVersion.update { it + 1L }
     }
 
     fun saveGeneration(
@@ -73,8 +101,10 @@ object GeneratedImageStore {
             createdAtMs = System.currentTimeMillis()
         )
 
-        val updated = listOf(record) + loadHistory(context)
-        File(rootDir(context), INDEX_FILE).writeText(json.encodeToString(updated))
+        synchronized(storeLock) {
+            val updated = listOf(record) + loadHistoryLocked(context)
+            saveHistoryLocked(context, updated)
+        }
         return record
     }
 
@@ -120,17 +150,59 @@ object GeneratedImageStore {
             createdAtMs = System.currentTimeMillis()
         )
 
-        val updated = listOf(record) + loadHistory(context)
-        File(rootDir(context), INDEX_FILE).writeText(json.encodeToString(updated))
+        synchronized(storeLock) {
+            val updated = listOf(record) + loadHistoryLocked(context)
+            saveHistoryLocked(context, updated)
+        }
         return record
     }
 
     fun deleteRecord(context: Context, recordId: String) {
-        val list = loadHistory(context)
-        val target = list.firstOrNull { it.id == recordId } ?: return
-        runCatching { imageFileFor(context, target).delete() }
-        val remaining = list.filterNot { it.id == recordId }
-        File(rootDir(context), INDEX_FILE).writeText(json.encodeToString(remaining))
+        synchronized(storeLock) {
+            val list = loadHistoryLocked(context)
+            val target = list.firstOrNull { it.id == recordId } ?: return
+            runCatching { imageFileFor(context, target).delete() }
+            val remaining = list.filterNot { it.id == recordId }
+            saveHistoryLocked(context, remaining)
+        }
+    }
+
+    /**
+     * Deletes records matching deleted AI Chat image messages (exact ID when available, or legacy
+     * metadata match when the message was created before `sourceRecordId` was persisted).
+     */
+    fun deleteRecordsMatchingChatImages(context: Context, targets: List<ChatImageCleanupTarget>) {
+        if (targets.isEmpty()) return
+        synchronized(storeLock) {
+            val list = loadHistoryLocked(context)
+            if (list.isEmpty()) return
+            val idsToDelete = mutableSetOf<String>()
+            targets.forEach { target ->
+                if (target.sourceRecordId.isNotBlank()) {
+                    list.filter { it.id == target.sourceRecordId }.forEach { idsToDelete += it.id }
+                } else {
+                    val promptNorm = target.positivePrompt.trim()
+                    list.filter { rec ->
+                        val samePrompt = promptNorm.isBlank() || rec.positivePrompt.trim() == promptNorm
+                        val sameProvider = target.providerId.isBlank() || rec.providerId == target.providerId
+                        val sameDimensions = target.width <= 0 || target.height <= 0 ||
+                            (rec.width == target.width && rec.height == target.height)
+                        val sameSeedOrWindow = if (target.seed != null) {
+                            rec.seed == target.seed
+                        } else {
+                            target.createdAtMs <= 0L || abs(target.createdAtMs - rec.createdAtMs) <= 1_800_000L
+                        }
+                        samePrompt && sameProvider && sameDimensions && sameSeedOrWindow
+                    }.forEach { idsToDelete += it.id }
+                }
+            }
+            if (idsToDelete.isEmpty()) return
+            list.filter { it.id in idsToDelete }.forEach { rec ->
+                runCatching { imageFileFor(context, rec).delete() }
+            }
+            val remaining = list.filterNot { it.id in idsToDelete }
+            saveHistoryLocked(context, remaining)
+        }
     }
 
     fun getShareUri(context: Context, record: GeneratedImageRecord): Uri {

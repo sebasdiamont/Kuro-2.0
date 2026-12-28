@@ -180,16 +180,7 @@ fun EpubTypographyAdvancedSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(kuro.accentSubtle)
-                                .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                        ) {
-                            Icon(Icons.Default.MenuBook, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                        }
+                        Icon(Icons.Default.MenuBook, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Ajustes del libro",
@@ -217,9 +208,9 @@ fun EpubTypographyAdvancedSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(9.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(kuro.bgElevated)
-                                .border(1.dp, kuro.border, RoundedCornerShape(9.dp))
+                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                         ) {
                             Icon(Icons.Default.Timer, null, tint = kuro.accent, modifier = Modifier.size(13.dp))
@@ -236,6 +227,7 @@ fun EpubTypographyAdvancedSheet(
                                 .size(36.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(kuro.bgElevated)
+                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                         ) {
                             Icon(Icons.Default.Close, "Cerrar ajustes", tint = kuro.textSecondary, modifier = Modifier.size(18.dp))
                         }
@@ -247,9 +239,9 @@ fun EpubTypographyAdvancedSheet(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(kuro.bgElevated)
-                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                         .padding(4.dp)
                 ) {
                     tabs.forEachIndexed { idx, (label, icon) ->
@@ -260,7 +252,7 @@ fun EpubTypographyAdvancedSheet(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 38.dp)
-                                .clip(RoundedCornerShape(9.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(if (sel) kuro.accent else Color.Transparent)
                                 .clickable { tab = idx }
                                 .padding(horizontal = 6.dp, vertical = 7.dp)
@@ -287,7 +279,7 @@ fun EpubTypographyAdvancedSheet(
                 }
             }
 
-            HorizontalDivider(color = kuro.border.copy(alpha = 0.6f))
+            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
             // Scrollable Body
             Column(
@@ -336,12 +328,12 @@ fun EpubTypographyAdvancedSheet(
                                         verticalArrangement = Arrangement.spacedBy(5.dp),
                                         modifier = Modifier
                                             .width(64.dp)
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(RoundedCornerShape(10.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgCard)
                                             .border(
-                                                width = if (sel) 1.75.dp else 1.dp,
-                                                color = if (sel) kuro.accent else kuro.border,
-                                                shape = RoundedCornerShape(12.dp)
+                                                width = if (sel) 1.25.dp else 0.75.dp,
+                                                color = if (sel) kuro.accent else kuro.borderSubtle,
+                                                shape = RoundedCornerShape(10.dp)
                                             )
                                             .clickable { onUpdateSettings { it.copy(epubTheme = key) } }
                                             .padding(horizontal = 6.dp, vertical = 7.dp)
@@ -354,7 +346,7 @@ fun EpubTypographyAdvancedSheet(
                                                 .height(30.dp)
                                                 .clip(RoundedCornerShape(7.dp))
                                                 .background(bgCol)
-                                                .border(1.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
+                                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(7.dp))
                                         ) {
                                             Text(
                                                 text = "Aa",
@@ -471,7 +463,7 @@ fun EpubTypographyAdvancedSheet(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(if (isActive) kuro.accentSubtle else kuro.bgCard)
-                                            .border(if (isActive) 1.5.dp else 1.dp, if (isActive) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                                            .border(if (isActive) 1.25.dp else 0.75.dp, if (isActive) kuro.accent else kuro.borderSubtle, RoundedCornerShape(12.dp))
                                             .clickable { onApplyProfile(prof) }
                                             .padding(horizontal = 12.dp, vertical = 10.dp)
                                             .testTag("epub_profile_${prof.id}")
@@ -611,9 +603,9 @@ fun EpubTypographyAdvancedSheet(
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 42.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                             .clickable { onUpdateSettings { it.copy(epubFontWeight = w) } }
                                             .padding(horizontal = 4.dp)
                                     ) {
@@ -651,9 +643,9 @@ fun EpubTypographyAdvancedSheet(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .heightIn(min = 44.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                             .clickable { onUpdateSettings { it.copy(epubFontFamily = fam) } }
                                             .padding(horizontal = 14.dp, vertical = 8.dp)
                                     ) {
@@ -675,9 +667,9 @@ fun EpubTypographyAdvancedSheet(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .heightIn(min = 44.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                             .clickable {
                                                 onUpdateSettings {
                                                     it.copy(
@@ -768,9 +760,9 @@ fun EpubTypographyAdvancedSheet(
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 42.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                             .clickable { onUpdateSettings { it.copy(epubTextAlign = key) } }
                                             .padding(horizontal = 6.dp)
                                     ) {
@@ -798,9 +790,9 @@ fun EpubTypographyAdvancedSheet(
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 42.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                             .clickable { onUpdateSettings { it.copy(epubMaxWidthDp = w) } }
                                             .padding(horizontal = 4.dp)
                                     ) {
@@ -832,14 +824,14 @@ fun EpubTypographyAdvancedSheet(
                                     onUpdateSettings { it.copy(epubPaginatedMode = v, epubAutoScrollEnabled = if (v) false else it.epubAutoScrollEnabled) }
                                 }
                             )
-                            HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                             EpubSwitchRow(
                                 title = "Avance automático de capítulo al terminar",
                                 checked = readerSettings.epubAutoNextChapter,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(epubAutoNextChapter = v) } }
                             )
                             if (!readerSettings.epubPaginatedMode) {
-                                HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
                                 EpubSwitchRow(
                                     title = "Desplazamiento automático (Auto-scroll)",
                                     checked = readerSettings.epubAutoScrollEnabled,
@@ -870,7 +862,7 @@ fun EpubTypographyAdvancedSheet(
                                 EpubSliderHeader("Brillo temporal ventana", bLabel, modifier = Modifier.weight(1f))
                                 if (readerSettings.tempWindowBrightness >= 0f) {
                                     TextButton(onClick = { onUpdateSettings { it.copy(tempWindowBrightness = -1f) } }) {
-                                        Text("Usar sistema", color = kuro.accent, style = MaterialTheme.typography.labelSmall)
+                                        Text("Usar sistema", color = kuro.accent, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -881,7 +873,7 @@ fun EpubTypographyAdvancedSheet(
                                 colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
                             )
 
-                            HorizontalDivider(color = kuro.border.copy(alpha = 0.45f))
+                            HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -901,9 +893,9 @@ fun EpubTypographyAdvancedSheet(
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 42.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                                            .border(if (sel) 1.5.dp else 1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(8.dp))
                                             .clickable { onUpdateSettings { it.copy(orientationLock = key) } }
                                             .padding(horizontal = 8.dp)
                                     ) {
@@ -930,7 +922,8 @@ fun EpubTypographyAdvancedSheet(
         AlertDialog(
             onDismissRequest = { showNewProfileDialog = false },
             containerColor = kuro.bgCard,
-            title = { Text("Guardar perfil de lectura", color = kuro.textPrimary) },
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("Guardar perfil de lectura", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
                     value = name,
@@ -947,11 +940,12 @@ fun EpubTypographyAdvancedSheet(
                         onSaveCustomProfile(name.trim())
                         showNewProfileDialog = false
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) { Text("Guardar") }
+                ) { Text("Guardar", maxLines = 1, softWrap = false) }
             },
             dismissButton = {
-                TextButton(onClick = { showNewProfileDialog = false }) { Text("Cancelar", color = kuro.textSecondary) }
+                TextButton(onClick = { showNewProfileDialog = false }) { Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false) }
             }
         )
     }
@@ -960,6 +954,7 @@ fun EpubTypographyAdvancedSheet(
         AlertDialog(
             onDismissRequest = { confirmDeleteProfile = null },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text("¿Eliminar perfil?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("Se eliminará el perfil personalizado «${prof.name}».", color = kuro.textSecondary) },
             confirmButton = {
@@ -968,12 +963,13 @@ fun EpubTypographyAdvancedSheet(
                         onDeleteCustomProfile(prof.id)
                         confirmDeleteProfile = null
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Eliminar") }
+                ) { Text("Eliminar", maxLines = 1, softWrap = false) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDeleteProfile = null }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                 }
             }
         )
@@ -1025,7 +1021,7 @@ fun EpubBookmarksAndNotesSheet(
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                            .border(if (sel) 1.25.dp else 0.75.dp, if (sel) kuro.accent else kuro.borderSubtle, RoundedCornerShape(10.dp))
                             .clickable { tab = idx }
                             .padding(horizontal = 10.dp, vertical = 10.dp)
                     ) {
@@ -1045,6 +1041,7 @@ fun EpubBookmarksAndNotesSheet(
                     )
                     Button(
                         onClick = { onAddBookmark(bookmarkLabel.trim().ifBlank { currentChapterTitle }) },
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                         modifier = Modifier.heightIn(min = 48.dp).testTag("epub_save_bookmark_button")
                     ) { Text("Guardar", maxLines = 1, softWrap = false) }
@@ -1058,6 +1055,7 @@ fun EpubBookmarksAndNotesSheet(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(kuro.bgElevated)
+                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                 .clickable {
                                     onJumpToChapter(bm.chapterIndex)
                                     onDismiss()
@@ -1102,6 +1100,7 @@ fun EpubBookmarksAndNotesSheet(
                             noteInput = ""
                             excerptInput = ""
                         },
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                         modifier = Modifier.heightIn(min = 48.dp).testTag("epub_save_note_button")
                     ) { Text("Añadir", maxLines = 1, softWrap = false) }
@@ -1115,6 +1114,7 @@ fun EpubBookmarksAndNotesSheet(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(kuro.bgElevated)
+                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                 .clickable {
                                     onJumpToChapter(note.chapterIndex)
                                     onDismiss()
@@ -1147,6 +1147,7 @@ fun EpubBookmarksAndNotesSheet(
         AlertDialog(
             onDismissRequest = { confirmDeleteBookmark = null },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text("¿Eliminar marcador?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("Se borrará el marcador «${bm.label.ifBlank { bm.chapterTitle }}».", color = kuro.textSecondary) },
             confirmButton = {
@@ -1155,12 +1156,13 @@ fun EpubBookmarksAndNotesSheet(
                         onDeleteBookmark(bm.id)
                         confirmDeleteBookmark = null
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Eliminar") }
+                ) { Text("Eliminar", maxLines = 1, softWrap = false) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDeleteBookmark = null }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                 }
             }
         )
@@ -1170,6 +1172,7 @@ fun EpubBookmarksAndNotesSheet(
         AlertDialog(
             onDismissRequest = { confirmDeleteNote = null },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = { Text("¿Eliminar nota?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
             text = { Text("Se borrará esta nota del capítulo ${note.chapterIndex + 1}.", color = kuro.textSecondary) },
             confirmButton = {
@@ -1178,12 +1181,13 @@ fun EpubBookmarksAndNotesSheet(
                         onDeleteNote(note.id)
                         confirmDeleteNote = null
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Eliminar") }
+                ) { Text("Eliminar", maxLines = 1, softWrap = false) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDeleteNote = null }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                 }
             }
         )
@@ -1226,7 +1230,7 @@ fun EpubSearchAndDictionarySheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(kuro.bgElevated)
-                        .border(1.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                        .border(0.75.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1238,6 +1242,7 @@ fun EpubSearchAndDictionarySheet(
                     ) {
                         OutlinedButton(
                             onClick = { onLookupExternalDictionary(selectedText) },
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
@@ -1247,6 +1252,7 @@ fun EpubSearchAndDictionarySheet(
                         }
                         OutlinedButton(
                             onClick = { onCopySelection(selectedText) },
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
@@ -1256,6 +1262,7 @@ fun EpubSearchAndDictionarySheet(
                         }
                         OutlinedButton(
                             onClick = { onAddSelectionAsNote(selectedText) },
+                            shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
@@ -1280,8 +1287,9 @@ fun EpubSearchAndDictionarySheet(
                 Button(
                     enabled = searchQuery.trim().length >= 2 && !isSearching,
                     onClick = onRunSearch,
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                    modifier = Modifier.testTag("epub_search_run_button")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("epub_search_run_button")
                 ) {
                     Icon(Icons.Default.Search, "Buscar")
                 }
@@ -1298,6 +1306,7 @@ fun EpubSearchAndDictionarySheet(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(kuro.bgElevated)
+                                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                                 .clickable {
                                     onJumpToMatch(hit.chapterIndex, searchQuery.trim())
                                     onDismiss()
@@ -1364,7 +1373,7 @@ private fun EpubLivePreviewCard(readerSettings: ReaderSettings) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(bgColor)
-            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
             .padding(horizontal = horizPad.dp, vertical = 11.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
@@ -1407,7 +1416,7 @@ private fun EpubSettingsSectionCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(kuro.bgElevated)
-            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
             .padding(13.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -1421,15 +1430,7 @@ private fun EpubSettingsSectionCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(kuro.accentSubtle)
-                ) {
-                    Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                }
+                Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                 Column {
                     Text(
                         text = title,
@@ -1467,21 +1468,13 @@ private fun EpubSliderHeader(
         modifier = modifier.fillMaxWidth()
     ) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(kuro.bgCard)
-                .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
-                .padding(horizontal = 8.dp, vertical = 3.dp)
-        ) {
-            Text(
-                text = valueLabel,
-                fontFamily = KuroMonoFont,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = kuro.accent
-            )
-        }
+        Text(
+            text = valueLabel,
+            fontFamily = KuroMonoFont,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = kuro.accent
+        )
     }
 }
 

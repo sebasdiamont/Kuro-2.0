@@ -45,7 +45,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,6 +74,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.audio.AudiobookTtsController
+import com.example.ui.components.KuroHairlineChip
 import com.example.ui.theme.LocalKuroColors
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -121,13 +121,13 @@ fun AudiobookPlayerSheet(
     ) {
         Surface(
             color = kuro.bgSurface,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(10.dp)
-                .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
                 .testTag("audiobook_player_dialog")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -162,7 +162,7 @@ fun AudiobookPlayerSheet(
                         Icon(Icons.Default.Close, "Cerrar", tint = kuro.textMuted)
                     }
                 }
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 if (!state.statusMessage.isNullOrBlank()) {
                     Surface(
@@ -196,7 +196,7 @@ fun AudiobookPlayerSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
-                                    width = if (active) 1.5.dp else 0.5.dp,
+                                    width = if (active) 1.dp else 0.75.dp,
                                     color = if (active) kuro.accent else kuro.border,
                                     shape = RoundedCornerShape(10.dp)
                                 )
@@ -214,7 +214,7 @@ fun AudiobookPlayerSheet(
                     }
                 }
 
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 // Controls Panel
                 Column(
@@ -301,20 +301,19 @@ fun AudiobookPlayerSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             val sleepOpts = listOf(0 to "Off", 15 to "15m", 30 to "30m", 60 to "60m")
                             sleepOpts.forEach { (mins, lbl) ->
-                                FilterChip(
+                                KuroHairlineChip(
+                                    label = lbl,
                                     selected = !state.stopAtChapterEnd && state.sleepMinutesRemaining == mins && (mins == 0 || state.sleepMinutesRemaining > 0),
-                                    onClick = { controller.setSleepTimerMinutes(mins, atChapterEnd = false) },
-                                    leadingIcon = if (mins == 0) { { Icon(Icons.Default.Bedtime, null, modifier = Modifier.size(14.dp)) } } else null,
-                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                                    onClick = { controller.setSleepTimerMinutes(mins, atChapterEnd = false) }
                                 )
                             }
-                            FilterChip(
+                            KuroHairlineChip(
+                                label = "Fin cap.",
                                 selected = state.stopAtChapterEnd,
-                                onClick = { controller.setSleepTimerMinutes(0, atChapterEnd = !state.stopAtChapterEnd) },
-                                label = { Text("Fin cap.", style = MaterialTheme.typography.labelSmall) }
+                                onClick = { controller.setSleepTimerMinutes(0, atChapterEnd = !state.stopAtChapterEnd) }
                             )
                         }
                         IconButton(
@@ -445,13 +444,13 @@ fun TtsVoicePickerDialog(
     ) {
         Surface(
             color = kuro.bgSurface,
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(14.dp)
-                .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                .border(0.75.dp, kuro.border, RoundedCornerShape(16.dp))
                 .testTag("tts_voice_picker_dialog")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -474,7 +473,7 @@ fun TtsVoicePickerDialog(
                         Icon(Icons.Default.Close, "Cerrar", tint = kuro.textMuted)
                     }
                 }
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -484,13 +483,13 @@ fun TtsVoicePickerDialog(
                         Text("Motor TTS del dispositivo", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             state.availableEngines.forEach { eng ->
-                                FilterChip(
+                                KuroHairlineChip(
+                                    label = eng.label,
                                     selected = state.selectedEnginePackage == eng.packageName,
                                     onClick = {
                                         controller.initTts(eng.packageName, "", state.speechRate, state.pitch)
                                         onPersistVoicePrefs(eng.packageName, "", state.speechRate, state.pitch)
-                                    },
-                                    label = { Text(eng.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    }
                                 )
                             }
                         }
@@ -507,27 +506,27 @@ fun TtsVoicePickerDialog(
 
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         val esCount = state.availableVoices.count { it.isSpanish() }
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = "Español ($esCount)",
                             selected = filterMode == "es",
                             onClick = { filterMode = "es" },
-                            label = { Text("Español ($esCount)", maxLines = 1, softWrap = false) },
                             modifier = Modifier.testTag("tts_filter_spanish")
                         )
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = "Todas (${state.availableVoices.size})",
                             selected = filterMode == "all",
                             onClick = { filterMode = "all" },
-                            label = { Text("Todas (${state.availableVoices.size})", maxLines = 1, softWrap = false) },
                             modifier = Modifier.testTag("tts_filter_all")
                         )
-                        FilterChip(
+                        KuroHairlineChip(
+                            label = "Solo instaladas",
                             selected = onlyInstalled,
-                            onClick = { onlyInstalled = !onlyInstalled },
-                            label = { Text("Solo instaladas", maxLines = 1, softWrap = false) }
+                            onClick = { onlyInstalled = !onlyInstalled }
                         )
                     }
                 }
 
-                HorizontalDivider(color = kuro.border)
+                HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle)
 
                 if (filteredVoices.isEmpty()) {
                     Column(
@@ -576,7 +575,7 @@ fun TtsVoicePickerDialog(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                                    .border(0.75.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         controller.selectVoice(voice.name)

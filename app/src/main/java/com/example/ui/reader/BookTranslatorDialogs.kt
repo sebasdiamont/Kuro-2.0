@@ -147,10 +147,10 @@ fun LocalProseModelsSection(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(kuro.bgCard)
-            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-            .padding(10.dp)
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
+            .padding(12.dp)
             .testTag("local_prose_models_section")
     ) {
         Row(
@@ -362,10 +362,10 @@ fun LocalProseModelsSection(
                             LinearProgressIndicator(
                                 progress = { state.progressFraction },
                                 color = kuro.accent,
-                                trackColor = kuro.border,
+                                trackColor = kuro.borderSubtle,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(5.dp)
+                                    .height(4.dp)
                                     .clip(RoundedCornerShape(4.dp))
                             )
                             Row(
@@ -394,7 +394,7 @@ fun LocalProseModelsSection(
                                 ) {
                                     Icon(Icons.Default.Close, null, tint = kuro.danger, modifier = Modifier.size(14.dp))
                                     Spacer(Modifier.width(3.dp))
-                                    Text("Pausar", color = kuro.danger, style = MaterialTheme.typography.labelSmall)
+                                    Text("Pausar", color = kuro.danger, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -404,10 +404,10 @@ fun LocalProseModelsSection(
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             LinearProgressIndicator(
                                 color = kuro.accent,
-                                trackColor = kuro.border,
+                                trackColor = kuro.borderSubtle,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(5.dp)
+                                    .height(4.dp)
                                     .clip(RoundedCornerShape(4.dp))
                             )
                             Text(
@@ -577,11 +577,14 @@ fun LocalProseModelsSection(
     pendingDeleteSpec?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingDeleteSpec = null },
-            title = { Text("Eliminar ${target.shortName}") },
+            containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
+            title = { Text("Eliminar ${target.shortName}", color = kuro.textPrimary) },
             text = {
                 Text(
                     "Se liberarán ${LocalProseModelCatalog.formatSizeEs(target.sizeBytes)} de almacenamiento interno. " +
-                        "Si estaba activo, Kuro volverá al traductor nativo ML Kit."
+                        "Si estaba activo, Kuro volverá al traductor nativo ML Kit.",
+                    color = kuro.textSecondary
                 )
             },
             confirmButton = {
@@ -591,12 +594,12 @@ fun LocalProseModelsSection(
                         onDeleteModel(target.id)
                     }
                 ) {
-                    Text("Eliminar", color = kuro.danger, fontWeight = FontWeight.Bold)
+                    Text("Eliminar", color = kuro.danger, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteSpec = null }) {
-                    Text("Cancelar", color = kuro.textSecondary)
+                    Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                 }
             }
         )
@@ -1066,10 +1069,10 @@ fun BookChapterTranslationDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             color = kuro.bgCard,
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, kuro.border, RoundedCornerShape(22.dp))
+                .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(16.dp))
                 .testTag("book_translation_dialog")
         ) {
             Column(
@@ -1760,11 +1763,11 @@ fun BookChapterTranslationDialog(
                         LinearProgressIndicator(
                             progress = { frac.coerceAtLeast(0.02f) },
                             color = barColor,
-                            trackColor = kuro.border,
+                            trackColor = kuro.borderSubtle,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp))
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp))
                         )
 
                         if (progressInfo.engineLabel.isNotBlank()) {
@@ -2042,9 +2045,9 @@ private fun EngineQuickChip(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) kuro.accentSubtle else kuro.bgCard)
-            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+            .border(if (selected) 1.25.dp else 0.75.dp, if (selected) kuro.accent else kuro.borderSubtle, RoundedCornerShape(10.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
     ) {
         Text(
             text = title,
@@ -2079,12 +2082,12 @@ private fun ChapterStepper(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(kuro.bgElevated)
-            .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+            .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
             .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onDecrement, modifier = Modifier.size(28.dp)) {
+            IconButton(onClick = onDecrement, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Remove, "Reducir $label", tint = kuro.textPrimary, modifier = Modifier.size(16.dp))
             }
             Text(
@@ -2095,7 +2098,7 @@ private fun ChapterStepper(
                 color = kuro.textPrimary,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
-            IconButton(onClick = onIncrement, modifier = Modifier.size(28.dp)) {
+            IconButton(onClick = onIncrement, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Add, "Aumentar $label", tint = kuro.textPrimary, modifier = Modifier.size(16.dp))
             }
         }
@@ -2118,6 +2121,7 @@ fun BookPostTranslationDecisionDialog(
         AlertDialog(
             onDismissRequest = { pendingConfirmReplace = false },
             containerColor = kuro.bgCard,
+            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
                     "Confirmar reemplazo de capítulo",
@@ -2137,15 +2141,16 @@ fun BookPostTranslationDecisionDialog(
                         pendingConfirmReplace = false
                         onChooseReplaceOriginal()
                     },
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                     modifier = Modifier.testTag("book_confirm_replace_button")
                 ) {
-                    Text("Confirmar reemplazo")
+                    Text("Confirmar reemplazo", maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingConfirmReplace = false }) {
-                    Text("Volver", color = kuro.textSecondary)
+                    Text("Volver", color = kuro.textSecondary, maxLines = 1, softWrap = false)
                 }
             }
         )
@@ -2155,6 +2160,7 @@ fun BookPostTranslationDecisionDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
         icon = { Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981)) },
         title = {
             Text(
@@ -2176,7 +2182,7 @@ fun BookPostTranslationDecisionDialog(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                        .border(0.75.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                         .clickable { pendingConfirmReplace = true }
                         .padding(12.dp)
                         .testTag("book_choice_replace_original")
@@ -2201,7 +2207,7 @@ fun BookPostTranslationDecisionDialog(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                        .border(0.75.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
                         .clickable(onClick = onChooseReadOnceOnly)
                         .padding(12.dp)
                         .testTag("book_choice_read_once")
@@ -2225,7 +2231,7 @@ fun BookPostTranslationDecisionDialog(
         confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Descartar", color = kuro.textMuted)
+                Text("Descartar", color = kuro.textMuted, maxLines = 1, softWrap = false)
             }
         }
     )

@@ -14,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "3.0"
+        versionName = "3.5"
         val otpEndpointProp = (project.findProperty("KURO_EMAIL_OTP_ENDPOINT") as? String)
             ?.takeIf { it.isNotBlank() }
             ?: System.getenv("KURO_EMAIL_OTP_ENDPOINT")?.takeIf { it.isNotBlank() }
