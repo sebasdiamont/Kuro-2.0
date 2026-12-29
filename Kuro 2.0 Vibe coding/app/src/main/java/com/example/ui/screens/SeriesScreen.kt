@@ -166,7 +166,6 @@ fun SeriesScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .background(kuro.bgBase)
         ) {
             Box(
                 modifier = Modifier
@@ -613,7 +612,6 @@ fun SeriesScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .background(kuro.bgBase)
         ) {
             LibrarySectionSwitcherStrip(
                 activeSection = "series",

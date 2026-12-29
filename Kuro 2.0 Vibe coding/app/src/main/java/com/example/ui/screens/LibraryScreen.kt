@@ -164,7 +164,6 @@ fun LibraryScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(kuro.bgBase)
     ) {
         LibrarySectionSwitcherStrip(
             activeSection = normalizedShelf,

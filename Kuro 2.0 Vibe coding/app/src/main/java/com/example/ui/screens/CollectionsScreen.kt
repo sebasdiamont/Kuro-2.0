@@ -126,7 +126,6 @@ fun CollectionsScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .background(kuro.bgBase)
         ) {
             Box(
                 modifier = Modifier
@@ -264,7 +263,6 @@ fun CollectionsScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .background(kuro.bgBase)
         ) {
             LibrarySectionSwitcherStrip(
                 activeSection = "collections",

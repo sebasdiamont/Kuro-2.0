@@ -1,8 +1,15 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -98,29 +106,45 @@ fun KuroBottomNavigationBar(
         Triple(NavTab.WEB, "Web", Icons.Default.Public)
     )
 
+    val infiniteDock = rememberInfiniteTransition(label = "vibe_dock_glow")
+    val glowPhase by infiniteDock.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 6500, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "vibe_dock_phase"
+    )
+    val dockBorderBrush = Brush.linearGradient(
+        listOf(
+            kuro.accent.copy(alpha = 0.55f + 0.30f * glowPhase),
+            kuro.infoAccent.copy(alpha = 0.35f + 0.30f * (1f - glowPhase)),
+            kuro.accentSecondary.copy(alpha = 0.45f + 0.25f * glowPhase)
+        )
+    )
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color.Transparent, kuro.bgBase.copy(alpha = 0.88f), kuro.bgBase)
+                    listOf(Color.Transparent, kuro.bgBase.copy(alpha = 0.85f), kuro.bgBase)
                 )
             )
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Surface(
-            color = kuro.bgSurface.copy(alpha = 0.94f),
-            shape = RoundedCornerShape(26.dp),
-            shadowElevation = 12.dp,
+            color = kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.90f else 0.96f),
+            shape = RoundedCornerShape(28.dp),
+            shadowElevation = 16.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .border(
-                    width = 1.dp,
-                    brush = Brush.linearGradient(
-                        listOf(kuro.accent.copy(alpha = 0.42f), kuro.infoAccent.copy(alpha = 0.22f), kuro.border)
-                    ),
-                    shape = RoundedCornerShape(26.dp)
+                    width = 1.2.dp,
+                    brush = dockBorderBrush,
+                    shape = RoundedCornerShape(28.dp)
                 )
         ) {
             Row(
@@ -161,43 +185,72 @@ private fun DockNavItem(
 ) {
     val kuro = LocalKuroColors.current
     val contentColor by animateColorAsState(
-        targetValue = if (selected) kuro.accentSecondary else kuro.textMuted,
+        targetValue = if (selected) (if (kuro.isDark) Color.White else kuro.accent) else kuro.textMuted,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "dock_fg"
     )
-    val pillBg by animateColorAsState(
-        targetValue = if (selected) kuro.accentSubtle else Color.Transparent,
+    val iconTint by animateColorAsState(
+        targetValue = if (selected) kuro.infoAccent else kuro.textMuted,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "dock_pill_bg"
+        label = "dock_icon_tint"
     )
-    val iconScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (selected) 1.14f else 1.0f,
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.20f else 1.0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "dock_scale"
     )
+    val liftY by animateFloatAsState(
+        targetValue = if (selected) -2.5f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "dock_lift"
+    )
+    val pillBrush = if (selected) {
+        Brush.linearGradient(
+            listOf(kuro.accent.copy(alpha = 0.30f), kuro.infoAccent.copy(alpha = 0.18f))
+        )
+    } else {
+        Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
-            .heightIn(min = 50.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(pillBg)
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(pillBrush)
+            .then(
+                if (selected) {
+                    Modifier.border(
+                        width = 0.9.dp,
+                        brush = Brush.horizontalGradient(
+                            listOf(kuro.accent.copy(alpha = 0.65f), kuro.infoAccent.copy(alpha = 0.50f))
+                        ),
+                        shape = RoundedCornerShape(20.dp)
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 6.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = contentColor,
+            tint = iconTint,
             modifier = Modifier
                 .size(21.dp)
                 .graphicsLayer {
                     scaleX = iconScale
                     scaleY = iconScale
+                    translationY = liftY.dp.toPx()
                 }
         )
         Spacer(modifier = Modifier.height(3.dp))
@@ -211,6 +264,16 @@ private fun DockNavItem(
             softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
+        if (selected) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Box(
+                modifier = Modifier
+                    .width(12.dp)
+                    .height(2.5.dp)
+                    .clip(CircleShape)
+                    .background(Brush.horizontalGradient(listOf(kuro.accent, kuro.infoAccent)))
+            )
+        }
     }
 }
 

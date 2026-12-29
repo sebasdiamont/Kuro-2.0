@@ -88,10 +88,27 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
+      - name: Build Kuro Vibe Release APK
+        working-directory: "Kuro 2.0 Vibe coding"
+        continue-on-error: true
+        run: |
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "Missing gradle-wrapper.jar in Kuro 2.0 Vibe coding"
+            exit 1
+          fi
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :app:assembleRelease
+        env:
+          RELEASE_STORE_FILE: ${{ github.workspace }}/release.jks
+          RELEASE_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
       - name: Verify APKs
         run: |
           DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          VIBE_RELEASE_APK="Kuro 2.0 Vibe coding/app/build/outputs/apk/release/app-release.apk"
 
           if [ ! -f "$DEBUG_APK" ]; then
             echo "Debug APK not found!"
@@ -104,6 +121,13 @@ jobs:
             ls -lh "$RELEASE_APK"
           else
             echo "Release APK not found or signing skipped/failed."
+          fi
+
+          if [ -f "$VIBE_RELEASE_APK" ]; then
+            echo "Kuro Vibe Release APK found and signed successfully!"
+            ls -lh "$VIBE_RELEASE_APK"
+          else
+            echo "Kuro Vibe Release APK not found or signing skipped/failed."
           fi
 
       - name: Upload Debug APK
@@ -120,6 +144,15 @@ jobs:
         with:
           name: Kuro-Library-Release-APK
           path: app/build/outputs/apk/release/app-release.apk
+          archive: false
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload Kuro Vibe Release APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: Kuro-Vibe-Release-APK
+          path: "Kuro 2.0 Vibe coding/app/build/outputs/apk/release/app-release.apk"
           archive: false
           if-no-files-found: ignore
           retention-days: 14

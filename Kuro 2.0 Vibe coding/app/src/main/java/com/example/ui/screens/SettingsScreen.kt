@@ -9,9 +9,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -492,10 +497,18 @@ fun SettingsScreen(
         activeCategoryIndex = null
     }
 
-    Column(modifier = modifier.fillMaxSize().background(kuro.bgBase)) {
+    Column(modifier = modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = activeCategory,
-            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+            transitionSpec = {
+                val forward = targetState != null
+                (slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { if (forward) (it * 0.22f).toInt() else -(it * 0.18f).toInt() } +
+                    fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                    scaleIn(initialScale = 0.95f, animationSpec = tween(300, easing = FastOutSlowInEasing))) togetherWith
+                    (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { if (forward) -(it * 0.14f).toInt() else (it * 0.18f).toInt() } +
+                        fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                        scaleOut(targetScale = 1.02f, animationSpec = tween(220, easing = FastOutSlowInEasing)))
+            },
             label = "settings_category_anim",
             modifier = Modifier.fillMaxSize()
         ) { category ->
@@ -2946,7 +2959,7 @@ fun SettingsScreen(
                                         }
                                         Column {
                                             Text(
-                                                text = "Kuro Library 3.8",
+                                                text = "Kuro Vibe 3.9",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
                                                 color = kuro.textPrimary

@@ -15,6 +15,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import com.example.ui.components.VibeAmbientBackdrop
+import com.example.ui.components.vibeNavTransitionSpec
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -743,7 +745,15 @@ fun KuroLibraryApp(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxSize()
+                                    .background(kuro.bgBase)
                             ) {
+                                if (uiState.currentTab != NavTab.WEB) {
+                                    VibeAmbientBackdrop(
+                                        intensity = 0.72f,
+                                        phaseShift = uiState.currentTab.ordinal * 0.7f,
+                                        showGrid = true
+                                    )
+                                }
                                 if (hasVisitedWebTab) {
                                     Box(
                                         modifier = Modifier
@@ -868,13 +878,12 @@ fun KuroLibraryApp(
                                     AnimatedContent(
                                         targetState = uiState.currentTab,
                                         transitionSpec = {
-                                            fadeIn(tween(110)) togetherWith fadeOut(tween(80))
+                                            vibeNavTransitionSpec(initialState, targetState)
                                         },
                                         label = "main_tab_transition",
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .zIndex(1f)
-                                            .background(kuro.bgBase)
                                     ) { activeTab ->
                                         when (activeTab) {
                                             NavTab.HOME -> {

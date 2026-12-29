@@ -8,6 +8,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -116,7 +118,7 @@ fun HeaderAndFilters(
     val isUtilityScreen = currentTab == NavTab.DOWNLOADS || currentTab == NavTab.SETTINGS
 
     val displayTitle = when {
-        currentTab == NavTab.HOME -> "Kuro"
+        currentTab == NavTab.HOME -> "Kuro Vibe"
         currentTab == NavTab.LIBRARY && libraryShelf == "books" -> if (s.isEnglish) "Books" else "Libros"
         currentTab == NavTab.LIBRARY && libraryShelf == "manga" -> "Manga"
         currentTab == NavTab.LIBRARY -> s.tabLibrary
@@ -125,7 +127,7 @@ fun HeaderAndFilters(
     }
 
     val subtitleText = when {
-        currentTab == NavTab.HOME -> if (s.isEnglish) "$totalCount ITEMS · V3.8" else "$totalCount TÍTULOS · V3.8"
+        currentTab == NavTab.HOME -> if (s.isEnglish) "$totalCount ITEMS · AI V3.9" else "$totalCount TÍTULOS · IA V3.9"
         currentTab == NavTab.LIBRARY -> "$totalCount ${if (totalCount == 1) s.titleSingular.uppercase() else s.titlePlural.uppercase()}"
         currentTab == NavTab.DOWNLOADS -> if (s.isEnglish) "QUEUE & EXTRACTORS" else "COLA Y EXTRACTORES"
         currentTab == NavTab.SETTINGS -> if (s.isEnglish) "PREFERENCES & VAULT" else "SISTEMA Y PRIVACIDAD"
@@ -144,7 +146,11 @@ fun HeaderAndFilters(
                 .fillMaxWidth()
                 .background(
                     Brush.verticalGradient(
-                        listOf(kuro.accent.copy(alpha = 0.16f), kuro.bgBase)
+                        listOf(
+                            kuro.accent.copy(alpha = 0.24f),
+                            kuro.infoAccent.copy(alpha = 0.08f),
+                            Color.Transparent
+                        )
                     )
                 )
         ) {
@@ -170,8 +176,12 @@ fun HeaderAndFilters(
                                     modifier = Modifier
                                         .size(40.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(kuro.bgSurface)
-                                        .border(0.75.dp, kuro.border, RoundedCornerShape(14.dp))
+                                        .background(kuro.bgSurface.copy(alpha = 0.85f))
+                                        .border(
+                                            1.dp,
+                                            Brush.linearGradient(listOf(kuro.accent.copy(alpha = 0.55f), kuro.infoAccent.copy(alpha = 0.35f))),
+                                            RoundedCornerShape(14.dp)
+                                        )
                                         .testTag("header_back_button")
                                 ) {
                                     Icon(
@@ -185,20 +195,24 @@ fun HeaderAndFilters(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(42.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(
                                             Brush.linearGradient(
-                                                listOf(kuro.accent.copy(alpha = 0.34f), kuro.infoAccent.copy(alpha = 0.16f))
+                                                listOf(kuro.accent.copy(alpha = 0.44f), kuro.infoAccent.copy(alpha = 0.28f))
                                             )
                                         )
-                                        .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                        .border(
+                                            1.2.dp,
+                                            Brush.linearGradient(listOf(kuro.accent, kuro.infoAccent)),
+                                            RoundedCornerShape(14.dp)
+                                        )
                                 ) {
                                     Text(
                                         text = "讀",
-                                        color = kuro.accent,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 18.sp
+                                        color = if (kuro.isDark) Color.White else kuro.accent,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 19.sp
                                     )
                                 }
                             }
@@ -207,14 +221,17 @@ fun HeaderAndFilters(
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             AnimatedContent(
                                 targetState = displayTitle,
-                                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
+                                transitionSpec = {
+                                    (slideInVertically { it / 2 } + fadeIn(tween(240))) togetherWith
+                                        (slideOutVertically { -it / 2 } + fadeOut(tween(160)))
+                                },
                                 label = "header_title"
                             ) { title ->
                                 Text(
                                     text = title,
                                     style = MaterialTheme.typography.headlineSmall,
                                     fontSize = 23.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.ExtraBold,
                                     color = kuro.textPrimary,
                                     maxLines = 1,
                                     softWrap = false,

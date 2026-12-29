@@ -96,6 +96,11 @@ import com.example.ui.components.KuroActionTile
 import com.example.ui.components.KuroSectionHeader
 import com.example.ui.components.KuroStatMetricTile
 import com.example.ui.components.MangaCoverImage
+import com.example.ui.components.VibeGlassCard
+import com.example.ui.components.VibeGlowBadge
+import com.example.ui.components.VibePageEntrance
+import com.example.ui.components.VibePulseOrbIcon
+import com.example.ui.components.VibeShimmerProgressBar
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -235,97 +240,70 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(22.dp),
             modifier = modifier
                 .fillMaxSize()
-                .background(kuro.bgBase)
         ) {
             item {
-                Surface(
-                    color = kuro.bgSurface,
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .widthIn(max = 560.dp)
-                        .fillMaxWidth()
-                        .border(0.85.dp, kuro.border.copy(alpha = 0.78f), RoundedCornerShape(24.dp))
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(kuro.accent.copy(alpha = 0.14f), Color.Transparent)
-                                )
-                            )
-                            .padding(24.dp)
+                VibePageEntrance {
+                    VibeGlassCard(
+                        cornerRadius = 28.dp,
+                        accent = kuro.accent,
+                        secondaryAccent = kuro.infoAccent,
+                        contentPadding = 24.dp,
+                        modifier = Modifier.widthIn(max = 560.dp)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(74.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(kuro.accent.copy(alpha = 0.25f), kuro.accentSubtle)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            VibePulseOrbIcon(
+                                size = 112.dp,
+                                accent = kuro.accent,
+                                secondaryAccent = kuro.infoAccent,
+                                icon = Icons.AutoMirrored.Filled.MenuBook
+                            )
+                            VibeGlowBadge(label = "KURO VIBE · V3.9")
+                            Text(
+                                text = if (s.isEnglish) "Welcome to Kuro Vibe" else "Tu santuario IA de lectura",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = kuro.textPrimary,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = if (s.isEnglish) {
+                                    "Import EPUB, PDF, CBZ or CBR files, grab web novels & manga, or explore online with AI tools."
+                                } else {
+                                    "Mangas, novelas, música local, descargas web y estudio IA reunidos en una experiencia luminosa y privada."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = kuro.textSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Brush.horizontalGradient(listOf(kuro.accent, kuro.infoAccent)))
+                                    .clickable(onClick = onOpenImport)
+                                    .padding(horizontal = 18.dp, vertical = 14.dp)
+                                    .testTag("home_empty_import")
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Add, null, tint = Color.White)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = s.t("Importar tu primer libro o manga", "Import your first book or manga"),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
-                                )
-                                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.accent, modifier = Modifier.size(34.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(kuro.accentSubtle)
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = "KURO LIBRARY · V3.8",
-                                fontFamily = KuroMonoFont,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp,
-                                color = kuro.accent
-                            )
-                        }
-                        Text(
-                            text = if (s.isEnglish) "Welcome to Kuro" else "Tu santuario de lectura",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = kuro.textPrimary,
-                            textAlign = TextAlign.Center
-                        )
-                        Text(
-                            text = if (s.isEnglish) {
-                                "Import EPUB, PDF, CBZ or CBR files, grab web novels & manga, or explore online."
-                            } else {
-                                "Mangas, novelas, música local, descargas web y estudio IA reunidos en un espacio limpio y privado."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = kuro.textSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Button(
-                            onClick = onOpenImport,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = kuro.accent,
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(15.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .testTag("home_empty_import")
-                        ) {
-                            Icon(Icons.Default.Add, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = s.t("Importar tu primer libro o manga", "Import your first book or manga"),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                                }
+                            }
                         }
                     }
                 }
@@ -398,7 +376,6 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(22.dp),
         modifier = modifier
             .fillMaxSize()
-            .background(kuro.bgBase)
     ) {
         if (activeDownloadsCount > 0 || pausedDownloadsCount > 0) {
             item {
@@ -487,19 +464,30 @@ fun HomeScreen(
                     )
 
                     Surface(
-                        color = kuro.bgSurface,
-                        shape = RoundedCornerShape(22.dp),
+                        color = kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.82f else 0.94f),
+                        shape = RoundedCornerShape(24.dp),
+                        shadowElevation = if (kuro.isDark) 12.dp else 4.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(0.85.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
-                            .clip(RoundedCornerShape(22.dp))
+                            .border(
+                                width = 1.15.dp,
+                                brush = Brush.linearGradient(
+                                    listOf(accentColor.copy(alpha = 0.72f), kuro.infoAccent.copy(alpha = 0.42f), kuro.accentSecondary.copy(alpha = 0.35f))
+                                ),
+                                shape = RoundedCornerShape(24.dp)
+                            )
+                            .clip(RoundedCornerShape(24.dp))
                             .clickable { onRead(heroManga) }
                             .testTag("home_hero_card")
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(kuro.bgSurface)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(accentColor.copy(alpha = 0.16f), Color.Transparent, kuro.infoAccent.copy(alpha = 0.10f))
+                                    )
+                                )
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -510,8 +498,12 @@ fun HomeScreen(
                                     modifier = Modifier
                                         .width(96.dp)
                                         .height(138.dp)
-                                        .clip(RoundedCornerShape(15.dp))
-                                        .border(0.85.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(15.dp))
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .border(
+                                            1.dp,
+                                            Brush.linearGradient(listOf(accentColor.copy(alpha = 0.65f), kuro.border.copy(alpha = 0.6f))),
+                                            RoundedCornerShape(16.dp)
+                                        )
                                         .background(kuro.bgElevated)
                                 ) {
                                     MangaCoverImage(heroManga.coverPath, heroManga.title, Modifier.fillMaxSize())
@@ -519,8 +511,8 @@ fun HomeScreen(
                                         modifier = Modifier
                                             .align(Alignment.TopStart)
                                             .padding(6.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(Color.Black.copy(alpha = 0.72f))
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(Color.Black.copy(alpha = 0.74f))
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
                                     ) {
                                         Text(
@@ -543,9 +535,10 @@ fun HomeScreen(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(accentColor.copy(alpha = 0.16f))
-                                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(accentColor.copy(alpha = 0.18f))
+                                                .border(0.75.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
                                         ) {
                                             Text(
                                                 text = "$unitLabel ${heroManga.currentPage}/${heroManga.pageCount.coerceAtLeast(1)}",
@@ -561,13 +554,13 @@ fun HomeScreen(
                                             fontFamily = KuroMonoFont,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = kuro.textSecondary
+                                            color = kuro.infoAccent
                                         )
                                     }
                                     Text(
                                         text = heroManga.title,
                                         style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.ExtraBold,
                                         color = kuro.textPrimary,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
@@ -581,14 +574,10 @@ fun HomeScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    LinearProgressIndicator(
-                                        progress = { animatedProgress },
-                                        color = accentColor,
-                                        trackColor = kuro.bgElevated,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(5.dp)
-                                            .clip(CircleShape)
+                                    VibeShimmerProgressBar(
+                                        progress = animatedProgress,
+                                        height = 6.dp,
+                                        accent = accentColor
                                     )
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -598,7 +587,7 @@ fun HomeScreen(
                                     ) {
                                         OutlinedButton(
                                             onClick = { onOpenDetails(heroManga) },
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = RoundedCornerShape(13.dp),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                             modifier = Modifier.heightIn(min = 42.dp)
                                         ) {
@@ -610,25 +599,28 @@ fun HomeScreen(
                                                 softWrap = false
                                             )
                                         }
-                                        Button(
-                                            onClick = { onRead(heroManga) },
-                                            colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                                            shape = RoundedCornerShape(12.dp),
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        Box(
+                                            contentAlignment = Alignment.Center,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .heightIn(min = 42.dp)
+                                                .clip(RoundedCornerShape(13.dp))
+                                                .background(Brush.horizontalGradient(listOf(accentColor, kuro.infoAccent)))
+                                                .clickable { onRead(heroManga) }
+                                                .padding(horizontal = 14.dp, vertical = 6.dp)
                                         ) {
-                                            Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(
-                                                text = if (heroManga.currentPage > 1) s.t("Reanudar", "Resume") else s.t("Leer", "Read"),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(
+                                                    text = if (heroManga.currentPage > 1) s.t("Reanudar", "Resume") else s.t("Leer", "Read"),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
                                         }
                                     }
                                 }

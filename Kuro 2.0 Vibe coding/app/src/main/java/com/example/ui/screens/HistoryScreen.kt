@@ -87,7 +87,6 @@ fun HistoryScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(kuro.bgBase)
     ) {
         LibrarySectionSwitcherStrip(
             activeSection = "history",
