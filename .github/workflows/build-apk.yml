@@ -109,23 +109,27 @@ jobs:
           DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
           RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
           VIBE_RELEASE_APK="Kuro 2.0 Vibe coding/app/build/outputs/apk/release/app-release.apk"
+          mkdir -p apk-artifacts
 
           if [ ! -f "$DEBUG_APK" ]; then
             echo "Debug APK not found!"
             exit 1
           fi
-          ls -lh "$DEBUG_APK"
+          cp "$DEBUG_APK" apk-artifacts/Kuro-Library-Debug.apk
+          ls -lh apk-artifacts/Kuro-Library-Debug.apk
 
           if [ -f "$RELEASE_APK" ]; then
             echo "Release APK found and signed successfully!"
-            ls -lh "$RELEASE_APK"
+            cp "$RELEASE_APK" apk-artifacts/Kuro-Library-Release.apk
+            ls -lh apk-artifacts/Kuro-Library-Release.apk
           else
             echo "Release APK not found or signing skipped/failed."
           fi
 
           if [ -f "$VIBE_RELEASE_APK" ]; then
             echo "Kuro Vibe Release APK found and signed successfully!"
-            ls -lh "$VIBE_RELEASE_APK"
+            cp "$VIBE_RELEASE_APK" apk-artifacts/Kuro-Vibe-Release.apk
+            ls -lh apk-artifacts/Kuro-Vibe-Release.apk
           else
             echo "Kuro Vibe Release APK not found or signing skipped/failed."
           fi
@@ -134,8 +138,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: Kuro-Library-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: apk-artifacts/Kuro-Library-Debug.apk
           archive: false
+          overwrite: true
           if-no-files-found: error
           retention-days: 14
 
@@ -143,8 +148,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: Kuro-Library-Release-APK
-          path: app/build/outputs/apk/release/app-release.apk
+          path: apk-artifacts/Kuro-Library-Release.apk
           archive: false
+          overwrite: true
           if-no-files-found: ignore
           retention-days: 14
 
@@ -152,8 +158,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: Kuro-Vibe-Release-APK
-          path: "Kuro 2.0 Vibe coding/app/build/outputs/apk/release/app-release.apk"
+          path: apk-artifacts/Kuro-Vibe-Release.apk
           archive: false
+          overwrite: true
           if-no-files-found: ignore
           retention-days: 14
 
