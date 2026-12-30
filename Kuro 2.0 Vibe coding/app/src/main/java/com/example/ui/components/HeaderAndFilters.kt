@@ -562,10 +562,7 @@ fun HeaderAndFilters(
                     }
                 }
             }
-            HorizontalDivider(
-                thickness = 0.75.dp,
-                color = kuro.border.copy(alpha = 0.55f)
-            )
+            VibeNeonDivider()
         }
     }
 }
@@ -582,12 +579,12 @@ private fun HeaderIconCapsule(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(40.dp)
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(if (active) kuro.accentSubtle else kuro.bgSurface)
             .border(
                 0.75.dp,
-                if (active) kuro.accent.copy(alpha = 0.55f) else kuro.border.copy(alpha = 0.72f),
-                RoundedCornerShape(13.dp)
+                if (active) kuro.accent.copy(alpha = 0.55f) else kuro.glassHighlight,
+                RoundedCornerShape(14.dp)
             )
             .clickable(onClick = onClick)
             .testTag(testTag)
@@ -623,12 +620,12 @@ private fun FilterChipGroup(
                 val isSel = selected == key
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .background(if (isSel) kuro.accentSubtle else kuro.bgElevated)
                         .border(
                             0.75.dp,
                             if (isSel) kuro.accent.copy(alpha = 0.8f) else kuro.border.copy(alpha = 0.68f),
-                            RoundedCornerShape(9.dp)
+                            RoundedCornerShape(999.dp)
                         )
                         .clickable { onSelect(key) }
                         .padding(horizontal = 10.dp, vertical = 6.dp)

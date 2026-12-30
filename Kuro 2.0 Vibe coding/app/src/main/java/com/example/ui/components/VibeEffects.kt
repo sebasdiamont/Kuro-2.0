@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -23,6 +24,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,7 +42,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -59,6 +63,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -69,6 +75,50 @@ import com.example.ui.theme.LocalKuroColors
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.delay
+
+/**
+ * Returns true when system animator duration scale is set to 0 (reduced motion).
+ */
+@Composable
+fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        try {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
+
+/**
+ * Tactile spring scale feedback modifier for press interactions.
+ */
+fun Modifier.vibePressScale(pressedScale: Float = 0.97f): Modifier = composed {
+    var pressed by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "vibe_press_scale"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                pressed = true
+                waitForUpOrCancellation()
+                pressed = false
+            }
+        }
+}
 
 /**
  * Animated aurora + subtle dot-matrix backdrop exclusive to Kuro Vibe.
@@ -86,26 +136,36 @@ fun VibeAmbientBackdrop(
     val accentA = primaryAccent ?: kuro.accent
     val accentB = secondaryAccent ?: kuro.infoAccent
     val accentC = kuro.accentSecondary
+    val reducedMotion = rememberReducedMotion()
 
-    val infinite = rememberInfiniteTransition(label = "vibe_aurora")
-    val drift by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (Math.PI * 2.0).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 14000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "vibe_drift"
-    )
-    val pulse by infinite.animateFloat(
-        initialValue = 0.86f,
-        targetValue = 1.14f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "vibe_pulse"
-    )
+    val drift: Float
+    val pulse: Float
+    if (reducedMotion) {
+        drift = 0f
+        pulse = 1f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "vibe_aurora")
+        val animatedDrift by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = (Math.PI * 2.0).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 14000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "vibe_drift"
+        )
+        val animatedPulse by infinite.animateFloat(
+            initialValue = 0.86f,
+            targetValue = 1.14f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 5200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "vibe_pulse"
+        )
+        drift = animatedDrift
+        pulse = animatedPulse
+    }
 
     val darkMul = if (kuro.isDark) 1f else 0.5f
     val alphaScale = (intensity * darkMul).coerceIn(0.05f, 1.35f)
@@ -188,6 +248,29 @@ fun VibeAmbientBackdrop(
             radius = orb3Radius,
             center = orb3Center
         )
+
+        // Subtle deterministic grain layer to reduce banding on OLED displays
+        if (w > 0f && h > 0f) {
+            val grainColor = if (kuro.isDark) {
+                Color.White.copy(alpha = 0.03f)
+            } else {
+                Color.Black.copy(alpha = 0.025f)
+            }
+            val grainRadius = 0.75.dp.toPx()
+            val grainCount = 140
+            for (i in 0 until grainCount) {
+                val hx = ((i * 73856093) xor (i * 19349663)).ushr(1) % 1000
+                val hy = ((i * 83492791) xor (i * 297121507)).ushr(1) % 1000
+                drawCircle(
+                    color = grainColor,
+                    radius = grainRadius,
+                    center = Offset(
+                        x = w * (hx / 1000f),
+                        y = h * (hy / 1000f)
+                    )
+                )
+            }
+        }
     }
 }
 
@@ -207,35 +290,48 @@ fun VibePulseOrbIcon(
     val c1 = accent ?: kuro.accent
     val c2 = secondaryAccent ?: kuro.infoAccent
     val c3 = kuro.accentSecondary
+    val reducedMotion = rememberReducedMotion()
 
-    val infinite = rememberInfiniteTransition(label = "vibe_orb")
-    val spin by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 7200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "vibe_orb_spin"
-    )
-    val floatY by infinite.animateFloat(
-        initialValue = -5f,
-        targetValue = 5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "vibe_orb_float"
-    )
-    val ringScale by infinite.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.07f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "vibe_orb_ring"
-    )
+    val spin: Float
+    val floatY: Float
+    val ringScale: Float
+    if (reducedMotion) {
+        spin = 0f
+        floatY = 0f
+        ringScale = 1f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "vibe_orb")
+        val animatedSpin by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 7200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "vibe_orb_spin"
+        )
+        val animatedFloatY by infinite.animateFloat(
+            initialValue = -5f,
+            targetValue = 5f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "vibe_orb_float"
+        )
+        val animatedRingScale by infinite.animateFloat(
+            initialValue = 0.94f,
+            targetValue = 1.07f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "vibe_orb_ring"
+        )
+        spin = animatedSpin
+        floatY = animatedFloatY
+        ringScale = animatedRingScale
+    }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -451,7 +547,7 @@ fun VibeShimmerProgressBar(
 }
 
 /**
- * Frosted luminous glass card with animated subtle sheen rim.
+ * Frosted luminous glass card with dual-light specular rim.
  */
 @Composable
 fun VibeGlassCard(
@@ -476,9 +572,9 @@ fun VibeGlassCard(
                 width = 1.dp,
                 brush = Brush.linearGradient(
                     listOf(
-                        c1.copy(alpha = 0.62f),
-                        kuro.borderSubtle.copy(alpha = 0.40f),
-                        c2.copy(alpha = 0.45f)
+                        kuro.glassHighlight,
+                        kuro.borderSubtle.copy(alpha = 0.36f),
+                        kuro.infoAccent.copy(alpha = 0.24f)
                     )
                 ),
                 shape = shape

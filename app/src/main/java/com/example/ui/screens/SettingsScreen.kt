@@ -186,6 +186,7 @@ import com.example.ui.components.KuroActionTile
 import com.example.ui.components.KuroSectionHeader
 import com.example.ui.components.KuroStatMetricTile
 import com.example.ui.components.KuroSurfaceCard
+import com.example.ui.components.LiquidGlassSupport
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -685,8 +686,8 @@ fun SettingsScreen(
                                                     "${accountState.activeEmail}$folderTag"
                                                 } else {
                                                     s.t(
-                                                        "Sin servidor de pago · Elige qué progreso, series y ajustes guardar",
-                                                        "Zero paid servers · Choose exactly what progress & settings to save"
+                                                        "Sincronización opcional",
+                                                        "Optional sync"
                                                     )
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
@@ -873,7 +874,7 @@ fun SettingsScreen(
                                                     color = kuro.textPrimary
                                                 )
                                                 Text(
-                                                    text = if (s.isEnglish) "Cleaner web browsing" else "Navega sin publicidad molesta",
+                                                    text = if (s.isEnglish) "DNS blocking" else "Bloqueo DNS",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = kuro.textSecondary
                                                 )
@@ -1098,6 +1099,28 @@ fun SettingsScreen(
                                             )
                                         }
                                     }
+                                }
+                            }
+
+                            item {
+                                SettingsSectionCard(title = s.t("Liquid Glass", "Liquid Glass"), icon = Icons.Default.Palette) {
+                                    val glassContext = LocalContext.current
+                                    val glassNativeSupported = remember(glassContext) { LiquidGlassSupport.isNativelySupported(glassContext) }
+                                    SettingToggleRow(
+                                        label = s.t("Activar Liquid Glass (experimental)", "Activar Liquid Glass (experimental)"),
+                                        checked = settings.liquidGlassEnabled
+                                    ) { enabled ->
+                                        onUpdateSettings { it.copy(liquidGlassEnabled = enabled) }
+                                    }
+                                    Text(
+                                        text = if (glassNativeSupported) {
+                                            s.t("Compatible nativamente con este dispositivo (autoactivado).", "Natively supported on this device (auto-enabled).")
+                                        } else {
+                                            s.t("Modo manual seguro para API 26+.", "Safe manual mode for API 26+.")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textSecondary
+                                    )
                                 }
                             }
 

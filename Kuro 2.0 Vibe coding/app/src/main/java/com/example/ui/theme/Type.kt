@@ -27,21 +27,21 @@ val KuroTypography = Typography(
         fontWeight = FontWeight.Bold,
         fontSize = 28.sp,
         lineHeight = 34.sp,
-        letterSpacing = (-0.5).sp
+        letterSpacing = (-0.8).sp
     ),
     headlineLarge = TextStyle(
         fontFamily = KuroSansFont,
         fontWeight = FontWeight.Bold,
         fontSize = 25.sp,
         lineHeight = 31.sp,
-        letterSpacing = (-0.4).sp
+        letterSpacing = (-0.6).sp
     ),
     headlineMedium = TextStyle(
         fontFamily = KuroSansFont,
         fontWeight = FontWeight.SemiBold,
         fontSize = 21.sp,
         lineHeight = 27.sp,
-        letterSpacing = (-0.25).sp
+        letterSpacing = (-0.35).sp
     ),
     titleLarge = TextStyle(
         fontFamily = KuroSansFont,
@@ -93,7 +93,8 @@ val KuroTypography = Typography(
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.1.sp
+        letterSpacing = 0.1.sp,
+        fontFeatureSettings = "tnum"
     ),
     labelSmall = TextStyle(
         fontFamily = KuroMonoFont,

@@ -97,6 +97,7 @@ fun KuroBottomNavigationBar(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
 
     val primaryItems = listOf(
         Triple(NavTab.HOME, s.tabHome, Icons.Default.Home),
@@ -136,16 +137,22 @@ fun KuroBottomNavigationBar(
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Surface(
-            color = kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.90f else 0.96f),
+            color =if (liquidGlassActive) Color.Transparent else  kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.90f else 0.96f),
             shape = RoundedCornerShape(28.dp),
             shadowElevation = 16.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(
+                .let { m ->
+if (liquidGlassActive) {
+m.liquidGlassSurface(active = true, shape = RoundedCornerShape(28.dp), tintColor = kuro.bgSurface, borderHighlight = Color.White, borderLowlight = kuro.border, cornerRadius = 28.dp)
+} else {
+m.border(
                     width = 1.2.dp,
                     brush = dockBorderBrush,
                     shape = RoundedCornerShape(28.dp)
                 )
+}
+                }
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -185,7 +192,7 @@ private fun DockNavItem(
 ) {
     val kuro = LocalKuroColors.current
     val contentColor by animateColorAsState(
-        targetValue = if (selected) (if (kuro.isDark) Color.White else kuro.accent) else kuro.textMuted,
+        targetValue = if (selected) (if (kuro.isDark) Color.White else kuro.accent) else kuro.textMuted.copy(alpha = 0.72f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "dock_fg"
     )
@@ -268,8 +275,8 @@ private fun DockNavItem(
             Spacer(modifier = Modifier.height(2.dp))
             Box(
                 modifier = Modifier
-                    .width(12.dp)
-                    .height(2.5.dp)
+                    .width(18.dp)
+                    .height(3.dp)
                     .clip(CircleShape)
                     .background(Brush.horizontalGradient(listOf(kuro.accent, kuro.infoAccent)))
             )
@@ -290,21 +297,35 @@ fun KuroNavigationRail(
     val s = LocalKuroStrings.current
 
     Surface(
-        color = kuro.bgSurface,
+        color = kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.90f else 0.96f),
+        shape = RoundedCornerShape(28.dp),
+        shadowElevation = 10.dp,
         modifier = modifier
+            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        kuro.glassHighlight,
+                        kuro.border.copy(alpha = 0.5f),
+                        kuro.infoAccent.copy(alpha = 0.25f)
+                    )
+                ),
+                shape = RoundedCornerShape(28.dp)
+            )
     ) {
         Row {
             NavigationRail(
-                containerColor = kuro.bgSurface,
+                containerColor = Color.Transparent,
                 header = {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .padding(top = 14.dp, bottom = 12.dp)
                             .size(42.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(kuro.accentSubtle)
-                            .border(0.75.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            .border(0.75.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
                             .clickable { onSelectTab(NavTab.HOME) }
                     ) {
                         Text(

@@ -1211,7 +1211,8 @@ data class AppSettings(
     val autoOptimizeMangaStorage: Boolean = true,
     val mangaOptimizationPreset: String = "high_fidelity",
     val autoOptimizeVideoStorage: Boolean = false,
-    val videoOptimizationPreset: String = "high_fidelity"
+    val videoOptimizationPreset: String = "high_fidelity",
+    val liquidGlassEnabled: Boolean = false,
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

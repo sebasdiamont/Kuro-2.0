@@ -88,6 +88,7 @@ fun KuroBottomNavigationBar(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+val liquidGlassActive = LocalLiquidGlassActive.current
 
     val primaryItems = listOf(
         Triple(NavTab.HOME, s.tabHome, Icons.Default.Home),
@@ -105,15 +106,15 @@ fun KuroBottomNavigationBar(
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Surface(
-            color = kuro.bgSurface,
+            color = if (liquidGlassActive) Color.Transparent else kuro.bgSurface,
             shape = RoundedCornerShape(18.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(
+                .then(if (liquidGlassActive) Modifier.liquidGlassSurface(active = true, shape = RoundedCornerShape(18.dp), tintColor = kuro.bgSurface, borderHighlight = Color.White, borderLowlight = kuro.border, cornerRadius = 18.dp) else Modifier.border(
                     width = 0.75.dp,
                     color = kuro.border,
                     shape = RoundedCornerShape(18.dp)
-                )
+                ))
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -204,14 +205,15 @@ fun KuroNavigationRail(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+val liquidGlassActive = LocalLiquidGlassActive.current
 
     Surface(
-        color = kuro.bgSurface,
+        color = if (liquidGlassActive) Color.Transparent else kuro.bgSurface,
         modifier = modifier
     ) {
         Row {
             NavigationRail(
-                containerColor = kuro.bgSurface,
+                containerColor = if (liquidGlassActive) kuro.bgSurface.copy(alpha = 0.72f) else kuro.bgSurface,
                 header = {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -356,7 +358,7 @@ fun KuroNavigationRail(
             Box(
                 modifier = Modifier
                     .width(0.75.dp)
-                    .background(kuro.border.copy(alpha = 0.75f))
+                    .background(if (liquidGlassActive) Color.White.copy(alpha = 0.28f) else kuro.border.copy(alpha = 0.75f))
             )
         }
     }
