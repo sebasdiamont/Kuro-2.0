@@ -63,6 +63,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -106,6 +107,8 @@ import com.example.ui.NavTab
 import com.example.ui.components.HeaderAndFilters
 import com.example.ui.components.KuroBottomNavigationBar
 import com.example.ui.components.KuroNavigationRail
+import com.example.ui.components.LocalLiquidGlassActive
+import com.example.ui.components.rememberLiquidGlassActive
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.screens.HomeRecentPhoto
 import com.example.ui.modals.AddToCollectionModal
@@ -530,6 +533,7 @@ fun KuroLibraryApp(
     }
 
     KuroTheme(settings = settings) {
+        val liquidGlassActive = rememberLiquidGlassActive(settings.liquidGlassEnabled)
         val kuro = LocalKuroColors.current
         val kuroStrings = LocalKuroStrings.current
         val activeReader = uiState.activeReaderManga
@@ -592,6 +596,8 @@ fun KuroLibraryApp(
         LaunchedEffect(isWebVisible, uiState.activeWebTabId) {
             webHolder.setPoolVisibility(isWebVisible)
         }
+
+CompositionLocalProvider(LocalLiquidGlassActive provides liquidGlassActive) {
 
         Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
@@ -2306,6 +2312,7 @@ fun KuroLibraryApp(
                 }
             )
         }
+}
     }
 }
 
