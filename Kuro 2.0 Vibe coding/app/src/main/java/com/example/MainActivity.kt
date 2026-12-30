@@ -16,6 +16,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import com.example.ui.components.VibeAmbientBackdrop
+import androidx.compose.runtime.CompositionLocalProvider
+import com.example.ui.components.LocalLiquidGlassActive
+import com.example.ui.components.rememberLiquidGlassActive
 import com.example.ui.components.vibeNavTransitionSpec
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -594,7 +597,8 @@ fun KuroLibraryApp(
         LaunchedEffect(isWebVisible, uiState.activeWebTabId) {
             webHolder.setPoolVisibility(isWebVisible)
         }
-
+        val liquidGlassActive = rememberLiquidGlassActive(settings.liquidGlassEnabled)
+        CompositionLocalProvider(LocalLiquidGlassActive provides liquidGlassActive) {
         Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
                 containerColor = kuro.bgBase,
@@ -2314,6 +2318,7 @@ fun KuroLibraryApp(
                     viewModel.dismissWordBridgeCloudPortal()
                 }
             )
+        }
         }
     }
 }
