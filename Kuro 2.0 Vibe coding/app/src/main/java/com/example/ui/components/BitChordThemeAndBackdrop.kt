@@ -120,7 +120,11 @@ data class KuroMusicColors(
 @Composable
 fun rememberKuroMusicColors(isDark: Boolean): KuroMusicColors {
     val kuro = LocalKuroColors.current
+    val auroraViolet = Color(0xFF8E7BFF)
+    val auroraCyan = Color(0xFF67E8F9)
     return remember(kuro, isDark) {
+        val harmonizedAccent = lerp(kuro.accent, auroraViolet, if (kuro.isDark) 0.55f else 0.40f)
+        val harmonizedHighlight = lerp(auroraViolet, auroraCyan, if (kuro.isDark) 0.35f else 0.45f)
         KuroMusicColors(
             isDark = kuro.isDark,
             background = kuro.bgBase,
@@ -128,11 +132,11 @@ fun rememberKuroMusicColors(isDark: Boolean): KuroMusicColors {
             surfaceVariant = kuro.bgElevated,
             onBackground = kuro.textPrimary,
             onSurfaceVariant = kuro.textSecondary,
-            outline = kuro.border,
-            accent = kuro.accent,
-            floatingPillBg = kuro.bgElevated.copy(alpha = 0.94f),
-            floatingPillBorder = kuro.border,
-            selectedTabPillBg = kuro.accent.copy(alpha = 0.2f)
+       outline = lerp(kuro.border, auroraCyan, if (kuro.isDark) 0.14f else 0.10f),
+            accent = harmonizedAccent,
+            floatingPillBg = lerp(kuro.bgElevated, auroraViolet, if (kuro.isDark) 0.08f else 0.05f).copy(alpha = 0.94f),
+            floatingPillBorder = lerp(kuro.border, harmonizedHighlight, if (kuro.isDark) 0.28f else 0.20f),
+            selectedTabPillBg = lerp(harmonizedAccent, auroraCyan, 0.25f).copy(alpha = 0.22f)
         )
     }
 }
