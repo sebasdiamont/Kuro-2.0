@@ -171,16 +171,17 @@ fun MangaCard(
     if (viewMode == ViewMode.LIST) {
         Surface(
             color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.35f) else kuro.bgSurface,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             modifier = modifier
                 .fillMaxWidth()
                 .padding(vertical = 3.dp)
+                .vibePressScale()
                 .border(
                     width = if (isSelected) 1.25.dp else 0.75.dp,
-                    color = if (isSelected) kuro.accent else kuro.border.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(16.dp)
+                    color = if (isSelected) kuro.accent else kuro.glassHighlight.copy(alpha = if (kuro.isDark) 0.55f else 0.75f),
+                    shape = RoundedCornerShape(18.dp)
                 )
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(18.dp))
                 .combinedClickable(
                     onClick = { onOpen(manga) },
                     onLongClick = { onLongSelect?.invoke(manga) }
@@ -195,8 +196,8 @@ fun MangaCard(
                     modifier = Modifier
                         .width(58.dp)
                         .height(84.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(11.dp))
+                        .clip(RoundedCornerShape(13.dp))
+                        .border(0.75.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(13.dp))
                         .background(kuro.bgElevated)
                 ) {
                     MangaCoverImage(manga.coverPath, manga.title, Modifier.fillMaxSize())
@@ -316,7 +317,7 @@ fun MangaCard(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp))
+                                .clip(RoundedCornerShape(13.dp))
                                 .background(typeAccent.copy(alpha = 0.14f))
                                 .clickable { onRead(manga) }
                                 .testTag("read_button_${manga.id}")
@@ -368,9 +369,10 @@ fun MangaCard(
             shape = RoundedCornerShape(cornerRadius),
             modifier = modifier
                 .fillMaxWidth()
+                .vibePressScale()
                 .border(
                     width = if (isSelected) 1.5.dp else 0.75.dp,
-                    color = if (isSelected) kuro.accent else kuro.border.copy(alpha = 0.72f),
+                    color = if (isSelected) kuro.accent else kuro.glassHighlight.copy(alpha = if (kuro.isDark) 0.55f else 0.75f),
                     shape = RoundedCornerShape(cornerRadius)
                 )
                 .clip(RoundedCornerShape(cornerRadius))
@@ -397,8 +399,8 @@ fun MangaCard(
                                     colors = listOf(
                                         Color.Black.copy(alpha = 0.25f),
                                         Color.Transparent,
-                                        Color.Transparent,
-                                        Color.Black.copy(alpha = 0.78f)
+                                        typeAccent.copy(alpha = 0.14f),
+                                        kuro.bgBase.copy(alpha = 0.88f)
                                     )
                                 )
                             )
@@ -408,12 +410,12 @@ fun MangaCard(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(if (compact) 6.dp else 8.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(
                                 if (isBook) kuro.infoAccent.copy(alpha = 0.92f)
                                 else Color.Black.copy(alpha = 0.72f)
                             )
-                            .border(0.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+                            .border(0.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
                             .padding(horizontal = 7.dp, vertical = 3.dp)
                     ) {
                         Text(
