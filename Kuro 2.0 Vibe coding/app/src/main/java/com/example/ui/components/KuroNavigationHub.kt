@@ -97,6 +97,7 @@ fun KuroBottomNavigationBar(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
 
     val primaryItems = listOf(
         Triple(NavTab.HOME, s.tabHome, Icons.Default.Home),
@@ -136,16 +137,22 @@ fun KuroBottomNavigationBar(
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Surface(
-            color = kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.90f else 0.96f),
+            color =if (liquidGlassActive) Color.Transparent else  kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.90f else 0.96f),
             shape = RoundedCornerShape(28.dp),
             shadowElevation = 16.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(
+                .let { m ->
+if (liquidGlassActive) {
+m.liquidGlassSurface(active = true, shape = RoundedCornerShape(28.dp), tintColor = kuro.bgSurface, borderHighlight = Color.White, borderLowlight = kuro.border, cornerRadius = 28.dp)
+} else {
+m.border(
                     width = 1.2.dp,
                     brush = dockBorderBrush,
                     shape = RoundedCornerShape(28.dp)
                 )
+}
+                }
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
