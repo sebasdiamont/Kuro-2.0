@@ -17,15 +17,22 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import com.example.ui.components.VibeAmbientBackdrop
 import androidx.compose.runtime.CompositionLocalProvider
+import com.example.ui.components.LiquidGlassBox
+import com.example.ui.components.LocalInsideLiquidGlassBackdrop
 import com.example.ui.components.LocalLiquidGlassActive
+import com.example.ui.components.LocalLiquidGlassBackdrop
+import com.example.ui.components.liquidGlassBackdropSource
 import com.example.ui.components.rememberLiquidGlassActive
+import com.example.ui.components.rememberLiquidGlassBackdropState
 import com.example.ui.components.vibeNavTransitionSpec
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -79,6 +86,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -551,37 +559,40 @@ fun KuroLibraryApp(
             return@KuroTheme
         }
 
+        val liquidGlassActive = rememberLiquidGlassActive(settings.liquidGlassEnabled)
         if (uiState.showOnboarding) {
-            OnboardingScreen(
-                currentLanguagePref = settings.language,
-                onSelectLanguage = { lang -> viewModel.updateSettings { it.copy(language = lang) } },
-                currentAiMaxRamMb = settings.aiMaxRamMb,
-                onSelectAiMaxRamMb = { ramMb -> viewModel.updateSettings { it.copy(aiMaxRamMb = ramMb) } },
-                aiModelStates = enhancerState.modelStates,
-                downloadingAiModelId = enhancerState.downloadingModelId,
-                onDownloadAiModel = viewModel::downloadAiModel,
-                onCancelAiModelDownload = viewModel::cancelAiModelDownload,
-                onDeleteAiModel = viewModel::deleteAiModel,
-                accountState = accountState,
-                accountBusy = accountBusy,
-                accountAuthError = accountAuthError,
-                onClearAccountAuthError = viewModel::clearAccountAuthError,
-                onSignInOrCreateAccount = viewModel::signInOrCreateAccount,
-                onSwitchAccount = viewModel::switchSavedAccount,
-                onVerifySignInCode = viewModel::verifySignInCode,
-                onResendSignInCode = viewModel::resendSignInCode,
-                onCancelPendingSignIn = viewModel::cancelPendingSignIn,
-                onSignOutAccount = viewModel::signOutAccount,
-                onDeleteAccount = viewModel::deleteActiveAccount,
-                onUpdateAccountSyncPrefs = viewModel::updateAccountSyncPrefs,
-                onSyncAccountNow = viewModel::syncAccountNow,
-                onLinkAccountSyncFolder = viewModel::linkAccountSyncFolder,
-                onUnlinkAccountSyncFolder = viewModel::unlinkAccountSyncFolder,
-                onExportAccountSnapshot = viewModel::exportAccountSnapshot,
-                onImportAccountSnapshot = viewModel::importAccountSnapshot,
-                onSaveAccountVerificationEndpoint = viewModel::saveAccountVerificationEndpoint,
-                onFinish = viewModel::completeOnboarding
-            )
+            CompositionLocalProvider(LocalLiquidGlassActive provides liquidGlassActive) {
+                OnboardingScreen(
+                    currentLanguagePref = settings.language,
+                    onSelectLanguage = { lang -> viewModel.updateSettings { it.copy(language = lang) } },
+                    currentAiMaxRamMb = settings.aiMaxRamMb,
+                    onSelectAiMaxRamMb = { ramMb -> viewModel.updateSettings { it.copy(aiMaxRamMb = ramMb) } },
+                    aiModelStates = enhancerState.modelStates,
+                    downloadingAiModelId = enhancerState.downloadingModelId,
+                    onDownloadAiModel = viewModel::downloadAiModel,
+                    onCancelAiModelDownload = viewModel::cancelAiModelDownload,
+                    onDeleteAiModel = viewModel::deleteAiModel,
+                    accountState = accountState,
+                    accountBusy = accountBusy,
+                    accountAuthError = accountAuthError,
+                    onClearAccountAuthError = viewModel::clearAccountAuthError,
+                    onSignInOrCreateAccount = viewModel::signInOrCreateAccount,
+                    onSwitchAccount = viewModel::switchSavedAccount,
+                    onVerifySignInCode = viewModel::verifySignInCode,
+                    onResendSignInCode = viewModel::resendSignInCode,
+                    onCancelPendingSignIn = viewModel::cancelPendingSignIn,
+                    onSignOutAccount = viewModel::signOutAccount,
+                    onDeleteAccount = viewModel::deleteActiveAccount,
+                    onUpdateAccountSyncPrefs = viewModel::updateAccountSyncPrefs,
+                    onSyncAccountNow = viewModel::syncAccountNow,
+                    onLinkAccountSyncFolder = viewModel::linkAccountSyncFolder,
+                    onUnlinkAccountSyncFolder = viewModel::unlinkAccountSyncFolder,
+                    onExportAccountSnapshot = viewModel::exportAccountSnapshot,
+                    onImportAccountSnapshot = viewModel::importAccountSnapshot,
+                    onSaveAccountVerificationEndpoint = viewModel::saveAccountVerificationEndpoint,
+                    onFinish = viewModel::completeOnboarding
+                )
+            }
             return@KuroTheme
         }
 
@@ -597,25 +608,76 @@ fun KuroLibraryApp(
         LaunchedEffect(isWebVisible, uiState.activeWebTabId) {
             webHolder.setPoolVisibility(isWebVisible)
         }
-        val liquidGlassActive = rememberLiquidGlassActive(settings.liquidGlassEnabled)
-        CompositionLocalProvider(LocalLiquidGlassActive provides liquidGlassActive) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        val glassBackdropState = rememberLiquidGlassBackdropState()
+        val glassSceneActive = liquidGlassActive && uiState.currentTab != NavTab.WEB
+        val useFloatingGlassDock = glassSceneActive && !useNavRail
+        val showMusicMiniPlayer = musicPlayerState.currentTrack != null &&
+            !musicPlayerState.isMiniPlayerDismissed &&
+            !uiState.showMusicPlayerSheet &&
+            uiState.activeVideo == null &&
+            (activeReader == null || uiState.isReaderMinimized)
+        LaunchedEffect(glassSceneActive) {
+            glassBackdropState.canSample = glassSceneActive
+        }
+        CompositionLocalProvider(
+            LocalLiquidGlassActive provides liquidGlassActive,
+            LocalLiquidGlassBackdrop provides (if (glassSceneActive) glassBackdropState else null)
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(kuro.bgBase)
+        ) {
+            if (glassSceneActive) {
+                VibeAmbientBackdrop(
+                    intensity = 0.78f,
+                    phaseShift = uiState.currentTab.ordinal * 0.7f,
+                    showGrid = true
+                )
+            }
             Scaffold(
-                containerColor = kuro.bgBase,
-                contentWindowInsets = WindowInsets.safeDrawing,
+                containerColor = if (glassSceneActive) Color.Transparent else kuro.bgBase,
+                contentWindowInsets = if (useFloatingGlassDock) {
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                } else {
+                    WindowInsets.safeDrawing
+                },
                 snackbarHost = {
-                    SnackbarHost(snackbarHostState) { data ->
-                        Snackbar(
-                            snackbarData = data,
-                            shape = RoundedCornerShape(10.dp),
-                            containerColor = kuro.bgElevated,
-                            contentColor = kuro.textPrimary,
-                            actionColor = kuro.accent
-                        )
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier.padding(bottom = if (useFloatingGlassDock) 94.dp else 0.dp)
+                    ) { data ->
+                        if (liquidGlassActive) {
+                            LiquidGlassBox(
+                                shape = RoundedCornerShape(18.dp),
+                                cornerRadius = 18.dp,
+                                tintColor = kuro.bgElevated,
+                                blurRadius = 22.dp,
+                                refractionPx = 14f,
+                                dispersionPx = 2.0f,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Snackbar(
+                                    snackbarData = data,
+                                    shape = RoundedCornerShape(18.dp),
+                                    containerColor = Color.Transparent,
+                                    contentColor = kuro.textPrimary,
+                                    actionColor = kuro.accent
+                                )
+                            }
+                        } else {
+                            Snackbar(
+                                snackbarData = data,
+                                shape = RoundedCornerShape(10.dp),
+                                containerColor = kuro.bgElevated,
+                                contentColor = kuro.textPrimary,
+                                actionColor = kuro.accent
+                            )
+                        }
                     }
                 },
                 bottomBar = {
-                    if (!useNavRail) {
+                    if (!useNavRail && !useFloatingGlassDock) {
                         KuroBottomNavigationBar(
                             currentTab = uiState.currentTab,
                             onSelectTab = viewModel::navigateToTab
@@ -629,63 +691,58 @@ fun KuroLibraryApp(
                         .padding(innerPadding)
                 ) {
                     if (useNavRail) {
-                        KuroNavigationRail(
-                            currentTab = uiState.currentTab,
-                            currentShelf = uiState.libraryMediaShelf,
-                            activeDownloadsCount = activeDownloadsCount,
-                            onSelectTab = viewModel::navigateToTab,
-                            onSelectShelf = { shelf ->
-                                viewModel.setLibraryMediaShelf(shelf)
-                                viewModel.navigateToTab(NavTab.LIBRARY)
-                            }
-                        )
+                        CompositionLocalProvider(LocalInsideLiquidGlassBackdrop provides true) {
+                            KuroNavigationRail(
+                                currentTab = uiState.currentTab,
+                                currentShelf = uiState.libraryMediaShelf,
+                                activeDownloadsCount = activeDownloadsCount,
+                                onSelectTab = viewModel::navigateToTab,
+                                onSelectShelf = { shelf ->
+                                    viewModel.setLibraryMediaShelf(shelf)
+                                    viewModel.navigateToTab(NavTab.LIBRARY)
+                                }
+                            )
+                        }
                     }
 
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxSize()
-                            .background(kuro.bgBase)
+                            .then(if (glassSceneActive) Modifier else Modifier.background(kuro.bgBase))
                     ) {
                         if (uiState.currentTab !in setOf(NavTab.WEB, NavTab.MULTIMEDIA, NavTab.EDITOR, NavTab.PRIVATE, NavTab.AI_GENERATOR)) {
-                            HeaderAndFilters(
-                                currentTab = uiState.currentTab,
-                                totalCount = mangas.size,
-                                searchQuery = uiState.searchQuery,
-                                onSearchChange = viewModel::setSearchQuery,
-                                showFilters = uiState.showFilters,
-                                onToggleFilters = viewModel::toggleFiltersVisible,
-                                formatFilter = uiState.formatFilter,
-                                onFormatFilterChange = viewModel::setFormatFilter,
-                                statusFilter = uiState.statusFilter,
-                                onStatusFilterChange = viewModel::setStatusFilter,
-                                storageFilter = uiState.storageFilter,
-                                onStorageFilterChange = viewModel::setStorageFilter,
-                                sortBy = settings.sortBy,
-                                onSortChange = viewModel::setSortOption,
-                                viewMode = settings.libraryViewMode,
-                                onViewModeChange = viewModel::setViewMode,
-                                onOpenImport = { viewModel.openImportModal() },
-                                onClearFilters = viewModel::clearFilters,
-                                libraryShelf = uiState.libraryMediaShelf,
-                                activeDownloadsCount = activeDownloadsCount,
-                                onNavigateTab = viewModel::navigateToTab,
-                                onBack = { viewModel.handleBackPressed() }
-                            )
+                            CompositionLocalProvider(LocalInsideLiquidGlassBackdrop provides true) {
+                                HeaderAndFilters(
+                                    currentTab = uiState.currentTab,
+                                    totalCount = mangas.size,
+                                    searchQuery = uiState.searchQuery,
+                                    onSearchChange = viewModel::setSearchQuery,
+                                    showFilters = uiState.showFilters,
+                                    onToggleFilters = viewModel::toggleFiltersVisible,
+                                    formatFilter = uiState.formatFilter,
+                                    onFormatFilterChange = viewModel::setFormatFilter,
+                                    statusFilter = uiState.statusFilter,
+                                    onStatusFilterChange = viewModel::setStatusFilter,
+                                    storageFilter = uiState.storageFilter,
+                                    onStorageFilterChange = viewModel::setStorageFilter,
+                                    sortBy = settings.sortBy,
+                                    onSortChange = viewModel::setSortOption,
+                                    viewMode = settings.libraryViewMode,
+                                    onViewModeChange = viewModel::setViewMode,
+                                    onOpenImport = { viewModel.openImportModal() },
+                                    onClearFilters = viewModel::clearFilters,
+                                    libraryShelf = uiState.libraryMediaShelf,
+                                    activeDownloadsCount = activeDownloadsCount,
+                                    onNavigateTab = viewModel::navigateToTab,
+                                    onBack = { viewModel.handleBackPressed() }
+                                )
+                            }
                         }
 
                         if (activeReader != null && uiState.isReaderMinimized) {
-                            Surface(
-                                color = kuro.bgSurface,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { viewModel.restoreMinimizedReader() }
-                                    .testTag("minimized_reader_banner")
-                            ) {
+                            val bannerShape = RoundedCornerShape(if (liquidGlassActive) 16.dp else 10.dp)
+                            val bannerContent: @Composable () -> Unit = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -736,6 +793,38 @@ fun KuroLibraryApp(
                                     }
                                 }
                             }
+                            if (liquidGlassActive) {
+                                CompositionLocalProvider(LocalInsideLiquidGlassBackdrop provides true) {
+                                    LiquidGlassBox(
+                                        shape = bannerShape,
+                                        cornerRadius = 16.dp,
+                                        tintColor = kuro.bgSurface,
+                                        borderHighlight = Color.White,
+                                        borderLowlight = kuro.accent.copy(alpha = 0.35f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            .clickable { viewModel.restoreMinimizedReader() }
+                                            .testTag("minimized_reader_banner")
+                                    ) {
+                                        bannerContent()
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    color = kuro.bgSurface,
+                                    shape = bannerShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .border(0.75.dp, kuro.accent.copy(alpha = 0.45f), bannerShape)
+                                        .clip(bannerShape)
+                                        .clickable { viewModel.restoreMinimizedReader() }
+                                        .testTag("minimized_reader_banner")
+                                ) {
+                                    bannerContent()
+                                }
+                            }
                         }
 
                         MinimizedProcessBannersHost(viewModel = viewModel)
@@ -749,14 +838,29 @@ fun KuroLibraryApp(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxSize()
-                                    .background(kuro.bgBase)
+                                    .liquidGlassBackdropSource(glassBackdropState, active = glassSceneActive)
+                                    .then(if (glassSceneActive) Modifier else Modifier.background(kuro.bgBase))
                             ) {
                                 if (uiState.currentTab != NavTab.WEB) {
-                                    VibeAmbientBackdrop(
-                                        intensity = 0.72f,
-                                        phaseShift = uiState.currentTab.ordinal * 0.7f,
-                                        showGrid = true
-                                    )
+                                    if (glassSceneActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(kuro.bgBase)
+                                        ) {
+                                            VibeAmbientBackdrop(
+                                                intensity = 0.80f,
+                                                phaseShift = uiState.currentTab.ordinal * 0.7f,
+                                                showGrid = true
+                                            )
+                                        }
+                                    } else {
+                                        VibeAmbientBackdrop(
+                                            intensity = 0.72f,
+                                            phaseShift = uiState.currentTab.ordinal * 0.7f,
+                                            showGrid = true
+                                        )
+                                    }
                                 }
                                 if (hasVisitedWebTab) {
                                     Box(
@@ -879,6 +983,7 @@ fun KuroLibraryApp(
                                 }
 
                                 if (uiState.currentTab != NavTab.WEB) {
+                                    CompositionLocalProvider(LocalInsideLiquidGlassBackdrop provides glassSceneActive) {
                                     AnimatedContent(
                                         targetState = uiState.currentTab,
                                         transitionSpec = {
@@ -1374,16 +1479,12 @@ fun KuroLibraryApp(
                                             }
                                         }
                                     }
+                                    }
                                 }
                             }
                         }
 
-                        if (musicPlayerState.currentTrack != null &&
-                            !musicPlayerState.isMiniPlayerDismissed &&
-                            !uiState.showMusicPlayerSheet &&
-                            uiState.activeVideo == null &&
-                            (activeReader == null || uiState.isReaderMinimized)
-                        ) {
+                        if (!useFloatingGlassDock && showMusicMiniPlayer) {
                             MusicMiniPlayerBar(
                                 playerState = musicPlayerState,
                                 onOpenFullPlayer = { viewModel.openMusicPlayerSheet(openToLyrics = false) },
@@ -1396,6 +1497,33 @@ fun KuroLibraryApp(
                             )
                         }
                     }
+                }
+            }
+
+            if (useFloatingGlassDock) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .zIndex(3f)
+                ) {
+                    if (showMusicMiniPlayer) {
+                        MusicMiniPlayerBar(
+                            playerState = musicPlayerState,
+                            onOpenFullPlayer = { viewModel.openMusicPlayerSheet(openToLyrics = false) },
+                            onTogglePlayPause = viewModel.musicPlayerController::togglePlayPause,
+                            onNext = viewModel.musicPlayerController::playNext,
+                            onToggleFavorite = viewModel::toggleMusicFavorite,
+                            onStop = viewModel.musicPlayerController::stopPlayback,
+                            onPrevious = viewModel.musicPlayerController::playPrevious,
+                            onDismiss = viewModel.musicPlayerController::dismissMiniPlayer
+                        )
+                    }
+                    KuroBottomNavigationBar(
+                        currentTab = uiState.currentTab,
+                        onSelectTab = viewModel::navigateToTab,
+                        applyNavigationBarInsets = true
+                    )
                 }
             }
 

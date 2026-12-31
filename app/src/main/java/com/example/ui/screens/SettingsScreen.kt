@@ -187,6 +187,9 @@ import com.example.ui.components.KuroSectionHeader
 import com.example.ui.components.KuroStatMetricTile
 import com.example.ui.components.KuroSurfaceCard
 import com.example.ui.components.LiquidGlassSupport
+import com.example.ui.components.LiquidGlassTier
+import com.example.ui.components.LocalLiquidGlassActive
+import com.example.ui.components.liquidGlassSurface
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -493,7 +496,8 @@ fun SettingsScreen(
         activeCategoryIndex = null
     }
 
-    Column(modifier = modifier.fillMaxSize().background(kuro.bgBase)) {
+    val liquidGlassActive = LocalLiquidGlassActive.current
+    Column(modifier = modifier.fillMaxSize().then(if (liquidGlassActive) Modifier else Modifier.background(kuro.bgBase))) {
         AnimatedContent(
             targetState = activeCategory,
             transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
@@ -1104,22 +1108,35 @@ fun SettingsScreen(
 
                             item {
                                 SettingsSectionCard(title = s.t("Liquid Glass", "Liquid Glass"), icon = Icons.Default.Palette) {
-                                    val glassContext = LocalContext.current
-                                    val glassNativeSupported = remember(glassContext) { LiquidGlassSupport.isNativelySupported(glassContext) }
+                                    val glassTier = remember { LiquidGlassSupport.currentTier() }
                                     SettingToggleRow(
-                                        label = s.t("Activar Liquid Glass (experimental)", "Activar Liquid Glass (experimental)"),
+                                        label = s.t("Activar Liquid Glass (experimental)", "Enable Liquid Glass (experimental)"),
                                         checked = settings.liquidGlassEnabled
                                     ) { enabled ->
                                         onUpdateSettings { it.copy(liquidGlassEnabled = enabled) }
                                     }
+                                    val tierLabel = when (glassTier) {
+                                        LiquidGlassTier.AGSL_REFRACTION -> s.t(
+                                            "Motor óptico AGSL + blur + refracción (API 33+)",
+                                            "AGSL optical engine + blur + refraction (API 33+)"
+                                        )
+                                        LiquidGlassTier.RENDER_EFFECT_BLUR -> s.t(
+                                            "Motor RenderEffect blur + saturación (API 31–32)",
+                                            "RenderEffect blur + saturation engine (API 31–32)"
+                                        )
+                                        LiquidGlassTier.OPTICAL_FALLBACK -> s.t(
+                                            "Cristal esmerilado multicapa (API 26–30)",
+                                            "Multi-layer frosted optical glass (API 26–30)"
+                                        )
+                                    }
                                     Text(
-                                        text = if (glassNativeSupported) {
-                                            s.t("Compatible nativamente con este dispositivo (autoactivado).", "Natively supported on this device (auto-enabled).")
+                                        text = if (settings.liquidGlassEnabled) {
+                                            s.t("Estado: ACTIVADO · $tierLabel", "Status: ON · $tierLabel")
                                         } else {
-                                            s.t("Modo manual seguro para API 26+.", "Safe manual mode for API 26+.")
+                                            s.t("Estado: DESACTIVADO (solo se activa con este botón) · $tierLabel", "Status: OFF (controlled only by this switch) · $tierLabel")
                                         },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = kuro.textSecondary
+                                        color = if (settings.liquidGlassEnabled) kuro.accent else kuro.textSecondary
                                     )
                                 }
                             }
@@ -3768,6 +3785,7 @@ private fun SettingsSectionCard(
     content: @Composable () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     KuroSurfaceCard(
         cornerRadius = 18.dp,
         contentPadding = 16.dp
@@ -3777,11 +3795,27 @@ private fun SettingsSectionCard(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(kuro.accent.copy(alpha = 0.14f))
-                    .border(0.7.dp, kuro.accent.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                    .then(
+                        if (liquidGlassActive) {
+                            Modifier.liquidGlassSurface(
+                                active = true,
+                                shape = RoundedCornerShape(10.dp),
+                                tintColor = kuro.accent.copy(alpha = 0.28f),
+                                borderHighlight = Color.White,
+                                borderLowlight = kuro.accent.copy(alpha = 0.45f),
+                                cornerRadius = 10.dp,
+                                accentGlow = kuro.infoAccent,
+                                isDark = kuro.isDark
+                            )
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(kuro.accent.copy(alpha = 0.14f))
+                                .border(0.7.dp, kuro.accent.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                        }
+                    )
             ) {
-                Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(17.dp))
+                Icon(icon, null, tint = if (liquidGlassActive && kuro.isDark) Color.White else kuro.accent, modifier = Modifier.size(17.dp))
             }
             Text(
                 text = title,
@@ -3791,7 +3825,10 @@ private fun SettingsSectionCard(
             )
         }
         Spacer(modifier = Modifier.height(10.dp))
-        HorizontalDivider(thickness = 0.75.dp, color = kuro.borderSubtle.copy(alpha = 0.6f))
+        HorizontalDivider(
+            thickness = 0.75.dp,
+            color = if (liquidGlassActive) Color.White.copy(alpha = if (kuro.isDark) 0.16f else 0.45f) else kuro.borderSubtle.copy(alpha = 0.6f)
+        )
         Spacer(modifier = Modifier.height(12.dp))
         content()
     }
@@ -4133,13 +4170,30 @@ private fun SettingsDocumentTranslatorCard(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
+        val subcardGlassActive = LocalLiquidGlassActive.current
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(kuro.bgElevated)
-                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                .then(
+                    if (subcardGlassActive) {
+                        Modifier.liquidGlassSurface(
+                            active = true,
+                            shape = RoundedCornerShape(16.dp),
+                            tintColor = kuro.bgElevated,
+                            borderHighlight = Color.White,
+                            borderLowlight = kuro.border,
+                            cornerRadius = 16.dp,
+                            accentGlow = kuro.infoAccent,
+                            isDark = kuro.isDark
+                        )
+                    } else {
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(kuro.bgElevated)
+                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                    }
+                )
                 .padding(12.dp)
         ) {
             val downloadedCount = mlKitStatuses.values.count { it.isDownloaded }
@@ -4245,9 +4299,25 @@ private fun SettingsDocumentTranslatorCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(kuro.bgElevated)
-                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                .then(
+                    if (subcardGlassActive) {
+                        Modifier.liquidGlassSurface(
+                            active = true,
+                            shape = RoundedCornerShape(16.dp),
+                            tintColor = kuro.bgElevated,
+                            borderHighlight = Color.White,
+                            borderLowlight = kuro.border,
+                            cornerRadius = 16.dp,
+                            accentGlow = kuro.infoAccent,
+                            isDark = kuro.isDark
+                        )
+                    } else {
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(kuro.bgElevated)
+                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                    }
+                )
                 .padding(12.dp)
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
@@ -4439,13 +4509,14 @@ private fun SettingsHairlineOption(
 @Composable
 private fun SettingToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     val kuro = LocalKuroColors.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable { onCheckedChange(!checked) }
             .padding(horizontal = 2.dp, vertical = 4.dp)
     ) {
@@ -4458,7 +4529,14 @@ private fun SettingToggleRow(label: String, checked: Boolean, onCheckedChange: (
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = if (liquidGlassActive) kuro.accent.copy(alpha = 0.82f) else kuro.accent,
+                checkedBorderColor = if (liquidGlassActive) Color.White.copy(alpha = 0.65f) else Color.Transparent,
+                uncheckedThumbColor = if (liquidGlassActive) Color.White.copy(alpha = 0.92f) else kuro.textSecondary,
+                uncheckedTrackColor = if (liquidGlassActive) kuro.bgElevated.copy(alpha = 0.50f) else kuro.bgElevated,
+                uncheckedBorderColor = if (liquidGlassActive) Color.White.copy(alpha = 0.34f) else kuro.border
+            )
         )
     }
 }

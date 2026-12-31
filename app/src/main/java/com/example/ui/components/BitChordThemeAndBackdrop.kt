@@ -409,6 +409,7 @@ fun KuroMusicPillSegmentedControl(
     modifier: Modifier = Modifier
 ) {
     if (options.isEmpty()) return
+    val liquidGlassActive = LocalLiquidGlassActive.current
     val haptics = LocalHapticFeedback.current
     val trackColor = if (colors.isDark) {
         Color(0xFF767680).copy(alpha = 0.24f)
@@ -420,8 +421,24 @@ fun KuroMusicPillSegmentedControl(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(trackColor)
+            .then(
+                if (liquidGlassActive) {
+                    Modifier.liquidGlassSurface(
+                        active = true,
+                        shape = RoundedCornerShape(999.dp),
+                        tintColor = trackColor,
+                        borderHighlight = Color.White,
+                        borderLowlight = Color.White.copy(alpha = 0.24f),
+                        cornerRadius = 999.dp,
+                        accentGlow = colors.accent,
+                        isDark = colors.isDark
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(trackColor)
+                }
+            )
             .horizontalScroll(rememberScrollState())
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -434,15 +451,33 @@ fun KuroMusicPillSegmentedControl(
                 animationSpec = tween(180),
                 label = "segBg_$idx"
             )
+            val segShape = RoundedCornerShape(if (liquidGlassActive) 999.dp else 8.dp)
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
                     .then(
-                        if (selected && !colors.isDark) {
-                            Modifier.shadow(1.5.dp, RoundedCornerShape(8.dp), ambientColor = Color.Black.copy(alpha = 0.12f))
-                        } else Modifier
+                        if (liquidGlassActive && selected) {
+                            Modifier.liquidGlassSurface(
+                                active = true,
+                                shape = segShape,
+                                tintColor = colors.accent.copy(alpha = 0.42f),
+                                borderHighlight = Color.White,
+                                borderLowlight = colors.accent.copy(alpha = 0.65f),
+                                cornerRadius = 999.dp,
+                                accentGlow = colors.accent,
+                                isDark = colors.isDark,
+                                elevated = true
+                            )
+                        } else {
+                            Modifier
+                                .clip(segShape)
+                                .then(
+                                    if (selected && !colors.isDark) {
+                                        Modifier.shadow(1.5.dp, segShape, ambientColor = Color.Black.copy(alpha = 0.12f))
+                                    } else Modifier
+                                )
+                                .background(bg)
+                        }
                     )
-                    .background(bg)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -479,102 +514,154 @@ fun KuroMusicFloatingTabBar(
     modifier: Modifier = Modifier
 ) {
     val s = LocalKuroStrings.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     val tabs = KuroMusicTab.entries
     val selectedIdx = tabs.indexOf(selectedTab).coerceAtLeast(0)
     val density = LocalDensity.current
+    val pillShape = RoundedCornerShape(if (liquidGlassActive) 28.dp else 22.dp)
 
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .shadow(
-                elevation = if (colors.isDark) 18.dp else 10.dp,
-                shape = RoundedCornerShape(22.dp),
-                ambientColor = Color.Black.copy(alpha = 0.50f),
-                spotColor = colors.accent.copy(alpha = 0.22f)
-            )
-            .clip(RoundedCornerShape(22.dp))
-            .background(colors.floatingPillBg)
-            .border(
-                width = 0.85.dp,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        colors.floatingPillBorder.copy(alpha = 0.9f),
-                        colors.accent.copy(alpha = 0.32f),
-                        colors.floatingPillBorder.copy(alpha = 0.9f)
-                    )
-                ),
-                shape = RoundedCornerShape(22.dp)
-            )
-            .padding(5.dp)
-    ) {
-        val totalWidthPx = with(density) { maxWidth.toPx() }
-        val tabWidthPx = totalWidthPx / tabs.size.coerceAtLeast(1)
-        val indicatorOffsetPx by animateFloatAsState(
-            targetValue = selectedIdx * tabWidthPx,
-            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
-            label = "tabPillOffset"
-        )
-
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(indicatorOffsetPx.roundToInt(), 0) }
-                .width(with(density) { tabWidthPx.toDp() })
-                .height(48.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.selectedTabPillBg)
-                .border(0.75.dp, colors.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-        )
-
-        Row(
+    val tabBarContent: @Composable () -> Unit = {
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(5.dp)
         ) {
-            tabs.forEach { tab ->
-                val isSelected = tab == selectedTab
-                val tint by animateColorAsState(
-                    targetValue = if (isSelected) colors.accent else colors.onSurfaceVariant,
-                    animationSpec = tween(160),
-                    label = "tabTint_${tab.name}"
-                )
-                val icon = when (tab) {
-                    KuroMusicTab.HOME -> if (isSelected) Icons.Rounded.Home else Icons.Outlined.Home
-                    KuroMusicTab.EXPLORE -> if (isSelected) Icons.Rounded.Explore else Icons.Outlined.Explore
-                    KuroMusicTab.SEARCH -> if (isSelected) Icons.Rounded.Search else Icons.Outlined.Search
-                    KuroMusicTab.LIBRARY -> if (isSelected) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic
-                    KuroMusicTab.VIDEOS -> if (isSelected) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary
-                }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onSelectTab(tab) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = tab.localizedLabel(s),
-                        tint = tint,
-                        modifier = Modifier.size(21.dp)
+            val totalWidthPx = with(density) { maxWidth.toPx() }
+            val tabWidthPx = totalWidthPx / tabs.size.coerceAtLeast(1)
+            val indicatorOffsetPx by animateFloatAsState(
+                targetValue = selectedIdx * tabWidthPx,
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+                label = "tabPillOffset"
+            )
+
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(indicatorOffsetPx.roundToInt(), 0) }
+                    .width(with(density) { tabWidthPx.toDp() })
+                    .height(48.dp)
+                    .then(
+                        if (liquidGlassActive) {
+                            Modifier.liquidGlassSurface(
+                                active = true,
+                                shape = RoundedCornerShape(22.dp),
+                                tintColor = colors.accent.copy(alpha = 0.28f),
+                                borderHighlight = Color.White,
+                                borderLowlight = colors.accent.copy(alpha = 0.55f),
+                                cornerRadius = 22.dp,
+                                accentGlow = colors.accent,
+                                isDark = colors.isDark,
+                                elevated = true
+                            )
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(colors.selectedTabPillBg)
+                                .border(0.75.dp, colors.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                        }
                     )
-                    Spacer(Modifier.height(1.dp))
-                    Text(
-                        text = tab.localizedLabel(s),
-                        fontSize = 10.sp,
-                        lineHeight = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = tint,
-                        maxLines = 1
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEach { tab ->
+                    val isSelected = tab == selectedTab
+                    val tint by animateColorAsState(
+                        targetValue = if (isSelected) (if (liquidGlassActive && colors.isDark) Color.White else colors.accent) else colors.onSurfaceVariant,
+                        animationSpec = tween(160),
+                        label = "tabTint_${tab.name}"
                     )
+                    val icon = when (tab) {
+                        KuroMusicTab.HOME -> if (isSelected) Icons.Rounded.Home else Icons.Outlined.Home
+                        KuroMusicTab.EXPLORE -> if (isSelected) Icons.Rounded.Explore else Icons.Outlined.Explore
+                        KuroMusicTab.SEARCH -> if (isSelected) Icons.Rounded.Search else Icons.Outlined.Search
+                        KuroMusicTab.LIBRARY -> if (isSelected) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic
+                        KuroMusicTab.VIDEOS -> if (isSelected) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelectTab(tab) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = tab.localizedLabel(s),
+                            tint = tint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Text(
+                            text = tab.localizedLabel(s),
+                            fontSize = 10.sp,
+                            lineHeight = 11.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = tint,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    if (liquidGlassActive) {
+        LiquidGlassBox(
+            shape = pillShape,
+            cornerRadius = 28.dp,
+            tintColor = colors.floatingPillBg,
+            borderHighlight = Color.White,
+            borderLowlight = colors.accent.copy(alpha = 0.32f),
+            blurRadius = 24.dp,
+            refractionPx = 20f,
+            dispersionPx = 2.8f,
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .shadow(
+                    elevation = if (colors.isDark) 18.dp else 10.dp,
+                    shape = pillShape,
+                    ambientColor = Color.Black.copy(alpha = 0.45f),
+                    spotColor = colors.accent.copy(alpha = 0.24f)
+                )
+        ) {
+            tabBarContent()
+        }
+    } else {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .shadow(
+                    elevation = if (colors.isDark) 18.dp else 10.dp,
+                    shape = pillShape,
+                    ambientColor = Color.Black.copy(alpha = 0.50f),
+                    spotColor = colors.accent.copy(alpha = 0.22f)
+                )
+                .clip(pillShape)
+                .background(colors.floatingPillBg)
+                .border(
+                    width = 0.85.dp,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            colors.floatingPillBorder.copy(alpha = 0.9f),
+                            colors.accent.copy(alpha = 0.32f),
+                            colors.floatingPillBorder.copy(alpha = 0.9f)
+                        )
+                    ),
+                    shape = pillShape
+                )
+        ) {
+            tabBarContent()
         }
     }
 }

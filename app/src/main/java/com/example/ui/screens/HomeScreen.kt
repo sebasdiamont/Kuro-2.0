@@ -95,6 +95,7 @@ import com.example.ui.NavTab
 import com.example.ui.components.KuroActionTile
 import com.example.ui.components.KuroSectionHeader
 import com.example.ui.components.KuroStatMetricTile
+import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -235,7 +236,7 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(22.dp),
             modifier = modifier
                 .fillMaxSize()
-                .background(kuro.bgBase)
+                .then(if (LocalLiquidGlassActive.current) Modifier else Modifier.background(kuro.bgBase))
         ) {
             item {
                 Surface(
@@ -279,7 +280,7 @@ fun HomeScreen(
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = "KURO LIBRARY · V3.8",
+                                text = "KURO LIBRARY · V3.9",
                                 fontFamily = KuroMonoFont,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -398,7 +399,7 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(22.dp),
         modifier = modifier
             .fillMaxSize()
-            .background(kuro.bgBase)
+            .then(if (LocalLiquidGlassActive.current) Modifier else Modifier.background(kuro.bgBase))
     ) {
         if (activeDownloadsCount > 0 || pausedDownloadsCount > 0) {
             item {

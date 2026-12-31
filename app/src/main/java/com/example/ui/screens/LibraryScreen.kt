@@ -85,6 +85,7 @@ import com.example.data.model.MangaItem
 import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.ViewMode
 import com.example.ui.components.KuroEmptyStateCard
+import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.components.MangaCard
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -164,7 +165,7 @@ fun LibraryScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(kuro.bgBase)
+            .then(if (LocalLiquidGlassActive.current) Modifier else Modifier.background(kuro.bgBase))
     ) {
         LibrarySectionSwitcherStrip(
             activeSection = normalizedShelf,

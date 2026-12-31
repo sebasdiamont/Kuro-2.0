@@ -69,6 +69,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import com.example.ui.components.KuroHairlineChip
+import com.example.ui.components.LocalLiquidGlassActive
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -190,7 +191,7 @@ fun PrivateVaultScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(kuro.bgBase)
+            .then(if (LocalLiquidGlassActive.current) Modifier else Modifier.background(kuro.bgBase))
     ) {
         LibrarySectionSwitcherStrip(
             activeSection = "private",
@@ -223,7 +224,7 @@ fun PrivateVaultScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(kuro.bgBase)
+                    .then(if (LocalLiquidGlassActive.current) Modifier else Modifier.background(kuro.bgBase))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

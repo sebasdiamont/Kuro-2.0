@@ -13,8 +13,8 @@ android {
         applicationId = "com.aistudio.kurolibrary.kxmpzq.vibe"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "3.9"
+        versionCode = 6
+        versionName = "4.0"
         val otpEndpointProp = (project.findProperty("KURO_EMAIL_OTP_ENDPOINT") as? String)
             ?.takeIf { it.isNotBlank() }
             ?: System.getenv("KURO_EMAIL_OTP_ENDPOINT")?.takeIf { it.isNotBlank() }

@@ -116,6 +116,8 @@ import com.example.data.model.VideoItem
 import com.example.data.model.VideoStorageMode
 import com.example.ui.components.KuroEmptyStateCard
 import com.example.ui.components.KuroHairlineChip
+import com.example.ui.components.LocalLiquidGlassActive
+import com.example.ui.components.liquidGlassSurface
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.KuroStrings
 import com.example.ui.theme.LocalKuroColors
@@ -207,10 +209,11 @@ fun VideosScreen(
         }
     }
 
+    val liquidGlassActive = LocalLiquidGlassActive.current
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(kuro.bgBase)
+            .then(if (liquidGlassActive) Modifier else Modifier.background(kuro.bgBase))
     ) {
         // Unified Video Studio Header with atmospheric ambient wash
         Column(
@@ -219,7 +222,11 @@ fun VideosScreen(
                 .fillMaxWidth()
                 .background(
                     Brush.verticalGradient(
-                        listOf(kuro.accent.copy(alpha = 0.09f), kuro.bgBase)
+                        if (liquidGlassActive) {
+                            listOf(kuro.accent.copy(alpha = 0.14f), Color.Transparent)
+                        } else {
+                            listOf(kuro.accent.copy(alpha = 0.09f), kuro.bgBase)
+                        }
                     )
                 )
                 .padding(horizontal = 16.dp, vertical = 12.dp)
@@ -1314,6 +1321,7 @@ fun LibrarySectionSwitcherStrip(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     val tabs = remember(s.isEnglish) {
         listOf(
             Triple("all", s.allLabel, Icons.Default.Apps),
@@ -1329,7 +1337,7 @@ fun LibrarySectionSwitcherStrip(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(kuro.bgBase)
+            .then(if (liquidGlassActive) Modifier else Modifier.background(kuro.bgBase))
     ) {
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -1339,17 +1347,35 @@ fun LibrarySectionSwitcherStrip(
         ) {
             items(tabs, key = { it.first }) { (key, label, icon) ->
                 val selected = activeSection == key
+                val pillShape = RoundedCornerShape(if (liquidGlassActive) 999.dp else 12.dp)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .heightIn(min = 38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) kuro.accentSubtle else kuro.bgSurface)
-                        .border(
-                            width = if (selected) 1.dp else 0.75.dp,
-                            color = if (selected) kuro.accent.copy(alpha = 0.75f) else kuro.border.copy(alpha = 0.65f),
-                            shape = RoundedCornerShape(12.dp)
+                        .then(
+                            if (liquidGlassActive) {
+                                Modifier.liquidGlassSurface(
+                                    active = true,
+                                    shape = pillShape,
+                                    tintColor = if (selected) kuro.accentSubtle else kuro.bgSurface,
+                                    borderHighlight = Color.White,
+                                    borderLowlight = if (selected) kuro.accent.copy(alpha = 0.78f) else kuro.border,
+                                    cornerRadius = 999.dp,
+                                    accentGlow = if (selected) kuro.accent else kuro.infoAccent,
+                                    isDark = kuro.isDark,
+                                    elevated = selected
+                                )
+                            } else {
+                                Modifier
+                                    .clip(pillShape)
+                                    .background(if (selected) kuro.accentSubtle else kuro.bgSurface)
+                                    .border(
+                                        width = if (selected) 1.dp else 0.75.dp,
+                                        color = if (selected) kuro.accent.copy(alpha = 0.75f) else kuro.border.copy(alpha = 0.65f),
+                                        shape = pillShape
+                                    )
+                            }
                         )
                         .clickable { onSelectSection(key) }
                         .padding(horizontal = 12.dp, vertical = 7.dp)
@@ -1358,14 +1384,14 @@ fun LibrarySectionSwitcherStrip(
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = if (selected) kuro.accent else kuro.textMuted,
+                        tint = if (selected) (if (liquidGlassActive && kuro.isDark) Color.White else kuro.accent) else kuro.textMuted,
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) kuro.accent else kuro.textSecondary,
+                        color = if (selected) (if (liquidGlassActive && kuro.isDark) Color.White else kuro.accent) else kuro.textSecondary,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -1376,7 +1402,10 @@ fun LibrarySectionSwitcherStrip(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(0.75.dp)
-                .background(kuro.borderSubtle.copy(alpha = 0.6f))
+                .background(
+                    if (liquidGlassActive) Color.White.copy(alpha = if (kuro.isDark) 0.14f else 0.40f)
+                    else kuro.borderSubtle.copy(alpha = 0.6f)
+                )
         )
     }
 }

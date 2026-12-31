@@ -28,10 +28,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.TranslationProviderProfile
+import com.example.ui.components.LocalLiquidGlassActive
+import com.example.ui.components.liquidGlassSurface
 import com.example.ui.gen.AiGeneratorScreen
 import com.example.ui.gen.GenViewModel
 import com.example.ui.theme.LocalKuroColors
@@ -58,14 +61,18 @@ fun AiStudioHubScreen(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     var activeModule by rememberSaveable { mutableStateOf(AiStudioModule.CHAT) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(kuro.bgBase)
+            .then(if (liquidGlassActive) Modifier else Modifier.background(kuro.bgBase))
     ) {
-        Surface(color = kuro.bgSurface, modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            color = if (liquidGlassActive) Color.Transparent else kuro.bgSurface,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -75,17 +82,34 @@ fun AiStudioHubScreen(
                 ) {
                     AiStudioModule.entries.forEach { module ->
                         val selected = activeModule == module
+                        val pillShape = RoundedCornerShape(if (liquidGlassActive) 14.dp else 10.dp)
                         Surface(
-                            color = if (selected) kuro.accentSubtle else kuro.bgCard,
-                            shape = RoundedCornerShape(10.dp),
+                            color = if (liquidGlassActive) Color.Transparent else if (selected) kuro.accentSubtle else kuro.bgCard,
+                            shape = pillShape,
                             modifier = Modifier
                                 .weight(1f)
-                                .border(
-                                    width = if (selected) 1.25.dp else 0.75.dp,
-                                    color = if (selected) kuro.accent else kuro.borderSubtle,
-                                    shape = RoundedCornerShape(10.dp)
+                                .then(
+                                    if (liquidGlassActive) {
+                                        Modifier.liquidGlassSurface(
+                                            active = true,
+                                            shape = pillShape,
+                                            tintColor = if (selected) kuro.accentSubtle else kuro.bgCard,
+                                            borderHighlight = if (selected) kuro.accent else if (kuro.isDark) Color.White else kuro.border,
+                                            borderLowlight = if (selected) kuro.accent.copy(alpha = 0.45f) else kuro.borderSubtle,
+                                            cornerRadius = 14.dp,
+                                            accentGlow = if (selected) kuro.accent else null,
+                                            isDark = kuro.isDark,
+                                            elevated = selected
+                                        )
+                                    } else {
+                                        Modifier.border(
+                                            width = if (selected) 1.25.dp else 0.75.dp,
+                                            color = if (selected) kuro.accent else kuro.borderSubtle,
+                                            shape = pillShape
+                                        )
+                                    }
                                 )
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(pillShape)
                                 .clickable { activeModule = module }
                         ) {
                             Row(

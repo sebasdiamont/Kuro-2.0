@@ -62,6 +62,7 @@ import com.example.data.model.MangaItem
 import com.example.data.model.ReadingStatus
 import com.example.data.model.ViewMode
 import com.example.ui.components.KuroEmptyStateCard
+import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.components.MangaCard
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
@@ -126,14 +127,17 @@ fun CollectionsScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .background(kuro.bgBase)
+                .then(if (LocalLiquidGlassActive.current) Modifier else Modifier.background(kuro.bgBase))
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(colColor.copy(alpha = 0.14f), kuro.bgBase)
+                            colors = listOf(
+                                colColor.copy(alpha = if (LocalLiquidGlassActive.current) 0.16f else 0.14f),
+                                if (LocalLiquidGlassActive.current) Color.Transparent else kuro.bgBase
+                            )
                         )
                     )
             ) {
@@ -264,7 +268,7 @@ fun CollectionsScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .background(kuro.bgBase)
+                .then(if (LocalLiquidGlassActive.current) Modifier else Modifier.background(kuro.bgBase))
         ) {
             LibrarySectionSwitcherStrip(
                 activeSection = "collections",
@@ -276,7 +280,10 @@ fun CollectionsScreen(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(kuro.accent.copy(alpha = 0.09f), kuro.bgBase)
+                            colors = listOf(
+                                kuro.accent.copy(alpha = if (LocalLiquidGlassActive.current) 0.12f else 0.09f),
+                                if (LocalLiquidGlassActive.current) Color.Transparent else kuro.bgBase
+                            )
                         )
                     )
             ) {

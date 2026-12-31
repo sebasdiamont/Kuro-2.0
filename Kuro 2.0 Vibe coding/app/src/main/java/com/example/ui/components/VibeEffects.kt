@@ -445,6 +445,7 @@ fun VibeGlowBadge(
     accent: Color? = null
 ) {
     val kuro = LocalKuroColors.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     val c1 = accent ?: kuro.accent
     val c2 = kuro.infoAccent
     val infinite = rememberInfiniteTransition(label = "vibe_badge")
@@ -461,18 +462,35 @@ fun VibeGlowBadge(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                Brush.horizontalGradient(
-                    listOf(c1.copy(alpha = 0.20f), c2.copy(alpha = 0.14f))
-                )
-            )
-            .border(
-                width = 0.9.dp,
-                brush = Brush.horizontalGradient(
-                    listOf(c1.copy(alpha = 0.72f), c2.copy(alpha = 0.55f))
-                ),
-                shape = RoundedCornerShape(999.dp)
+            .then(
+                if (liquidGlassActive) {
+                    Modifier.liquidGlassSurface(
+                        active = true,
+                        shape = RoundedCornerShape(999.dp),
+                        tintColor = c1.copy(alpha = 0.30f),
+                        borderHighlight = Color.White,
+                        borderLowlight = c2.copy(alpha = 0.55f),
+                        cornerRadius = 999.dp,
+                        accentGlow = c2,
+                        isDark = kuro.isDark,
+                        elevated = true
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(c1.copy(alpha = 0.20f), c2.copy(alpha = 0.14f))
+                            )
+                        )
+                        .border(
+                            width = 0.9.dp,
+                            brush = Brush.horizontalGradient(
+                                listOf(c1.copy(alpha = 0.72f), c2.copy(alpha = 0.55f))
+                            ),
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                }
             )
             .padding(horizontal = 11.dp, vertical = 5.dp)
     ) {
@@ -559,25 +577,42 @@ fun VibeGlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     val c1 = accent ?: kuro.accent
     val c2 = secondaryAccent ?: kuro.infoAccent
     val shape = RoundedCornerShape(cornerRadius)
     Surface(
-        color = kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.78f else 0.90f),
+        color = if (liquidGlassActive) Color.Transparent else kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.78f else 0.90f),
         shape = shape,
-        shadowElevation = if (kuro.isDark) 10.dp else 4.dp,
+        shadowElevation = if (liquidGlassActive) 0.dp else if (kuro.isDark) 10.dp else 4.dp,
         modifier = modifier
             .fillMaxWidth()
-            .border(
-                width = 1.dp,
-                brush = Brush.linearGradient(
-                    listOf(
-                        kuro.glassHighlight,
-                        kuro.borderSubtle.copy(alpha = 0.36f),
-                        kuro.infoAccent.copy(alpha = 0.24f)
+            .then(
+                if (liquidGlassActive) {
+                    Modifier.liquidGlassSurface(
+                        active = true,
+                        shape = shape,
+                        tintColor = kuro.bgSurface,
+                        borderHighlight = Color.White,
+                        borderLowlight = c2.copy(alpha = 0.35f),
+                        cornerRadius = cornerRadius,
+                        accentGlow = c1,
+                        isDark = kuro.isDark,
+                        elevated = true
                     )
-                ),
-                shape = shape
+                } else {
+                    Modifier.border(
+                        width = 1.dp,
+                        brush = Brush.linearGradient(
+                            listOf(
+                                kuro.glassHighlight,
+                                kuro.borderSubtle.copy(alpha = 0.36f),
+                                kuro.infoAccent.copy(alpha = 0.24f)
+                            )
+                        ),
+                        shape = shape
+                    )
+                }
             )
     ) {
         Column(

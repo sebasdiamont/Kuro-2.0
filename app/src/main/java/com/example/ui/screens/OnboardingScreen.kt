@@ -85,6 +85,8 @@ import com.example.data.ai.LocalAiModelState
 import com.example.ui.component.AiModelDownloadList
 import com.example.ui.component.AiRamBudgetSelector
 import com.example.ui.components.KuroAccountModalDialog
+import com.example.ui.components.LiquidGlassAmbientField
+import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -235,6 +237,7 @@ fun OnboardingScreen(
     val pagerState = rememberPagerState(pageCount = { slides.size })
     val isLastPage = pagerState.currentPage == slides.lastIndex
 
+    val liquidGlassActive = LocalLiquidGlassActive.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -242,6 +245,9 @@ fun OnboardingScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
+        if (liquidGlassActive) {
+            LiquidGlassAmbientField(modifier = Modifier.fillMaxSize())
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()

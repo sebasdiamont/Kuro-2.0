@@ -49,6 +49,7 @@ import com.example.data.model.ReadingStatus
 import com.example.ui.components.KuroEmptyStateCard
 import com.example.ui.components.KuroSectionHeader
 import com.example.ui.components.KuroStatMetricTile
+import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.KuroStrings
@@ -87,7 +88,7 @@ fun HistoryScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(kuro.bgBase)
+            .then(if (LocalLiquidGlassActive.current) Modifier else Modifier.background(kuro.bgBase))
     ) {
         LibrarySectionSwitcherStrip(
             activeSection = "history",

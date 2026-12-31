@@ -151,6 +151,7 @@ fun MangaCard(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     var showMenu by remember { mutableStateOf(false) }
     val progress = manga.progressPercent
     val progressFraction = (progress / 100f).coerceIn(0f, 1f)
@@ -169,19 +170,37 @@ fun MangaCard(
     }
 
     if (viewMode == ViewMode.LIST) {
+        val listShape = RoundedCornerShape(if (liquidGlassActive) 20.dp else 18.dp)
         Surface(
-            color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.35f) else kuro.bgSurface,
-            shape = RoundedCornerShape(18.dp),
+            color = if (liquidGlassActive) Color.Transparent else if (isSelected) kuro.accentSubtle.copy(alpha = 0.35f) else kuro.bgSurface,
+            shape = listShape,
             modifier = modifier
                 .fillMaxWidth()
                 .padding(vertical = 3.dp)
                 .vibePressScale()
-                .border(
-                    width = if (isSelected) 1.25.dp else 0.75.dp,
-                    color = if (isSelected) kuro.accent else kuro.glassHighlight.copy(alpha = if (kuro.isDark) 0.55f else 0.75f),
-                    shape = RoundedCornerShape(18.dp)
+                .then(
+                    if (liquidGlassActive) {
+                        Modifier.liquidGlassSurface(
+                            active = true,
+                            shape = listShape,
+                            tintColor = if (isSelected) kuro.accentSubtle else kuro.bgSurface,
+                            borderHighlight = Color.White,
+                            borderLowlight = if (isSelected) kuro.accent else kuro.border,
+                            cornerRadius = 20.dp,
+                            accentGlow = if (isSelected) kuro.accent else typeAccent,
+                            isDark = kuro.isDark,
+                            elevated = isSelected
+                        )
+                    } else {
+                        Modifier
+                            .border(
+                                width = if (isSelected) 1.25.dp else 0.75.dp,
+                                color = if (isSelected) kuro.accent else kuro.glassHighlight.copy(alpha = if (kuro.isDark) 0.55f else 0.75f),
+                                shape = listShape
+                            )
+                            .clip(listShape)
+                    }
                 )
-                .clip(RoundedCornerShape(18.dp))
                 .combinedClickable(
                     onClick = { onOpen(manga) },
                     onLongClick = { onLongSelect?.invoke(manga) }
@@ -317,8 +336,25 @@ fun MangaCard(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(38.dp)
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(typeAccent.copy(alpha = 0.14f))
+                                .then(
+                                    if (liquidGlassActive) {
+                                        Modifier.liquidGlassSurface(
+                                            active = true,
+                                            shape = CircleShape,
+                                            tintColor = typeAccent.copy(alpha = 0.34f),
+                                            borderHighlight = Color.White,
+                                            borderLowlight = typeAccent.copy(alpha = 0.65f),
+                                            cornerRadius = 19.dp,
+                                            accentGlow = typeAccent,
+                                            isDark = kuro.isDark,
+                                            elevated = true
+                                        )
+                                    } else {
+                                        Modifier
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(typeAccent.copy(alpha = 0.14f))
+                                    }
+                                )
                                 .clickable { onRead(manga) }
                                 .testTag("read_button_${manga.id}")
                         ) {
@@ -363,19 +399,37 @@ fun MangaCard(
         }
     } else {
         val compact = viewMode == ViewMode.GRID_COMPACT
-        val cornerRadius = if (compact) 14.dp else 17.dp
+        val cornerRadius = if (liquidGlassActive) (if (compact) 16.dp else 20.dp) else (if (compact) 14.dp else 17.dp)
+        val gridShape = RoundedCornerShape(cornerRadius)
         Surface(
-            color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.3f) else kuro.bgSurface,
-            shape = RoundedCornerShape(cornerRadius),
+            color = if (liquidGlassActive) Color.Transparent else if (isSelected) kuro.accentSubtle.copy(alpha = 0.3f) else kuro.bgSurface,
+            shape = gridShape,
             modifier = modifier
                 .fillMaxWidth()
                 .vibePressScale()
-                .border(
-                    width = if (isSelected) 1.5.dp else 0.75.dp,
-                    color = if (isSelected) kuro.accent else kuro.glassHighlight.copy(alpha = if (kuro.isDark) 0.55f else 0.75f),
-                    shape = RoundedCornerShape(cornerRadius)
+                .then(
+                    if (liquidGlassActive) {
+                        Modifier.liquidGlassSurface(
+                            active = true,
+                            shape = gridShape,
+                            tintColor = if (isSelected) kuro.accentSubtle else kuro.bgSurface,
+                            borderHighlight = Color.White,
+                            borderLowlight = if (isSelected) kuro.accent else kuro.border,
+                            cornerRadius = cornerRadius,
+                            accentGlow = if (isSelected) kuro.accent else typeAccent,
+                            isDark = kuro.isDark,
+                            elevated = isSelected
+                        )
+                    } else {
+                        Modifier
+                            .border(
+                                width = if (isSelected) 1.5.dp else 0.75.dp,
+                                color = if (isSelected) kuro.accent else kuro.glassHighlight.copy(alpha = if (kuro.isDark) 0.55f else 0.75f),
+                                shape = gridShape
+                            )
+                            .clip(gridShape)
+                    }
                 )
-                .clip(RoundedCornerShape(cornerRadius))
                 .combinedClickable(
                     onClick = { onOpen(manga) },
                     onLongClick = { onLongSelect?.invoke(manga) }
@@ -410,13 +464,30 @@ fun MangaCard(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(if (compact) 6.dp else 8.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isBook) kuro.infoAccent.copy(alpha = 0.92f)
-                                else Color.Black.copy(alpha = 0.72f)
+                            .then(
+                                if (liquidGlassActive) {
+                                    Modifier.liquidGlassSurface(
+                                        active = true,
+                                        shape = RoundedCornerShape(999.dp),
+                                        tintColor = if (isBook) kuro.infoAccent.copy(alpha = 0.72f) else Color.Black.copy(alpha = 0.56f),
+                                        borderHighlight = Color.White,
+                                        borderLowlight = Color.White.copy(alpha = 0.32f),
+                                        cornerRadius = 999.dp,
+                                        accentGlow = if (isBook) kuro.infoAccent else kuro.accent,
+                                        isDark = true,
+                                        elevated = true
+                                    )
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (isBook) kuro.infoAccent.copy(alpha = 0.92f)
+                                            else Color.Black.copy(alpha = 0.72f)
+                                        )
+                                        .border(0.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
+                                }
                             )
-                            .border(0.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .padding(horizontal = if (liquidGlassActive) 8.dp else 7.dp, vertical = 3.dp)
                     ) {
                         Text(
                             text = if (compact) manga.format.ext.uppercase() else formatTag,

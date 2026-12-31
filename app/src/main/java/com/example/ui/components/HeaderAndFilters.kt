@@ -104,6 +104,7 @@ fun HeaderAndFilters(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     var showSortMenu by remember { mutableStateOf(false) }
     val hasActiveFilter = formatFilter != "all" || statusFilter != "all" || storageFilter != "all"
     val searchBorder by animateColorAsState(
@@ -125,7 +126,7 @@ fun HeaderAndFilters(
     }
 
     val subtitleText = when {
-        currentTab == NavTab.HOME -> if (s.isEnglish) "$totalCount ITEMS · V3.8" else "$totalCount TÍTULOS · V3.8"
+        currentTab == NavTab.HOME -> if (s.isEnglish) "$totalCount ITEMS · V3.9" else "$totalCount TÍTULOS · V3.9"
         currentTab == NavTab.LIBRARY -> "$totalCount ${if (totalCount == 1) s.titleSingular.uppercase() else s.titlePlural.uppercase()}"
         currentTab == NavTab.DOWNLOADS -> if (s.isEnglish) "QUEUE & EXTRACTORS" else "COLA Y EXTRACTORES"
         currentTab == NavTab.SETTINGS -> if (s.isEnglish) "PREFERENCES & VAULT" else "SISTEMA Y PRIVACIDAD"
@@ -136,13 +137,27 @@ fun HeaderAndFilters(
     }
 
     Surface(
-        color = kuro.bgBase,
+        color = if (liquidGlassActive) Color.Transparent else kuro.bgBase,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(kuro.bgBase)
+                .then(
+                    if (liquidGlassActive) {
+                        Modifier.background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.56f else 0.72f),
+                                    kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.28f else 0.42f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                    } else {
+                        Modifier.background(kuro.bgBase)
+                    }
+                )
         ) {
             Column(
                 modifier = Modifier
@@ -165,9 +180,25 @@ fun HeaderAndFilters(
                                     onClick = onBack,
                                     modifier = Modifier
                                         .size(40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(kuro.bgSurface)
-                                        .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
+                                        .then(
+                                            if (liquidGlassActive) {
+                                                Modifier.liquidGlassSurface(
+                                                    active = true,
+                                                    shape = CircleShape,
+                                                    tintColor = kuro.bgSurface,
+                                                    borderHighlight = Color.White,
+                                                    borderLowlight = kuro.border,
+                                                    cornerRadius = 20.dp,
+                                                    accentGlow = kuro.infoAccent,
+                                                    isDark = kuro.isDark
+                                                )
+                                            } else {
+                                                Modifier
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(kuro.bgSurface)
+                                                    .border(0.75.dp, kuro.border, RoundedCornerShape(12.dp))
+                                            }
+                                        )
                                         .testTag("header_back_button")
                                 ) {
                                     Icon(
@@ -182,13 +213,30 @@ fun HeaderAndFilters(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .size(38.dp)
-                                        .clip(RoundedCornerShape(11.dp))
-                                        .background(kuro.accentSubtle)
-                                        .border(0.75.dp, kuro.accent.copy(alpha = 0.32f), RoundedCornerShape(11.dp))
+                                        .then(
+                                            if (liquidGlassActive) {
+                                                Modifier.liquidGlassSurface(
+                                                    active = true,
+                                                    shape = RoundedCornerShape(13.dp),
+                                                    tintColor = kuro.accentSubtle,
+                                                    borderHighlight = Color.White,
+                                                    borderLowlight = kuro.accent.copy(alpha = 0.35f),
+                                                    cornerRadius = 13.dp,
+                                                    accentGlow = kuro.infoAccent,
+                                                    isDark = kuro.isDark,
+                                                    elevated = true
+                                                )
+                                            } else {
+                                                Modifier
+                                                    .clip(RoundedCornerShape(11.dp))
+                                                    .background(kuro.accentSubtle)
+                                                    .border(0.75.dp, kuro.accent.copy(alpha = 0.32f), RoundedCornerShape(11.dp))
+                                            }
+                                        )
                                 ) {
                                     Text(
                                         text = "讀",
-                                        color = kuro.accent,
+                                        color = if (liquidGlassActive && kuro.isDark) Color.White else kuro.accent,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 18.sp
                                     )
@@ -270,7 +318,7 @@ fun HeaderAndFilters(
                                 DropdownMenu(
                                     expanded = showSortMenu,
                                     onDismissRequest = { showSortMenu = false },
-                                    containerColor = kuro.bgSurface
+                                    containerColor = if (liquidGlassActive) kuro.bgSurface.copy(alpha = 0.90f) else kuro.bgSurface
                                 ) {
                                     SortOption.entries.filter { it != SortOption.MANUAL }.forEach { opt ->
                                         DropdownMenuItem(
@@ -363,11 +411,28 @@ fun HeaderAndFilters(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(40.dp)
-                                    .clip(RoundedCornerShape(13.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(kuro.accent, kuro.accentSecondary)
-                                        )
+                                    .then(
+                                        if (liquidGlassActive) {
+                                            Modifier.liquidGlassSurface(
+                                                active = true,
+                                                shape = CircleShape,
+                                                tintColor = kuro.accent,
+                                                borderHighlight = Color.White,
+                                                borderLowlight = kuro.accentSecondary.copy(alpha = 0.55f),
+                                                cornerRadius = 20.dp,
+                                                accentGlow = kuro.accentSecondary,
+                                                isDark = kuro.isDark,
+                                                elevated = true
+                                            )
+                                        } else {
+                                            Modifier
+                                                .clip(RoundedCornerShape(13.dp))
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(kuro.accent, kuro.accentSecondary)
+                                                    )
+                                                )
+                                        }
                                     )
                                     .clickable(onClick = onOpenImport)
                                     .testTag("header_import_button")
@@ -395,9 +460,25 @@ fun HeaderAndFilters(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 46.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(kuro.bgInput)
-                                .border(0.85.dp, searchBorder, RoundedCornerShape(14.dp))
+                                .then(
+                                    if (liquidGlassActive) {
+                                        Modifier.liquidGlassSurface(
+                                            active = true,
+                                            shape = RoundedCornerShape(999.dp),
+                                            tintColor = kuro.bgInput,
+                                            borderHighlight = Color.White,
+                                            borderLowlight = searchBorder,
+                                            cornerRadius = 999.dp,
+                                            accentGlow = if (searchQuery.isNotEmpty()) kuro.accent else kuro.infoAccent,
+                                            isDark = kuro.isDark
+                                        )
+                                    } else {
+                                        Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(kuro.bgInput)
+                                            .border(0.85.dp, searchBorder, RoundedCornerShape(14.dp))
+                                    }
+                                )
                                 .padding(horizontal = 13.dp)
                         ) {
                             Icon(
@@ -449,12 +530,28 @@ fun HeaderAndFilters(
                             exit = shrinkVertically(tween(140)) + fadeOut(tween(120))
                         ) {
                             Surface(
-                                color = kuro.bgSurface,
-                                shape = RoundedCornerShape(16.dp),
+                                color = if (liquidGlassActive) Color.Transparent else kuro.bgSurface,
+                                shape = RoundedCornerShape(if (liquidGlassActive) 20.dp else 16.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 10.dp)
-                                    .border(0.75.dp, kuro.border.copy(alpha = 0.78f), RoundedCornerShape(16.dp))
+                                    .then(
+                                        if (liquidGlassActive) {
+                                            Modifier.liquidGlassSurface(
+                                                active = true,
+                                                shape = RoundedCornerShape(20.dp),
+                                                tintColor = kuro.bgSurface,
+                                                borderHighlight = Color.White,
+                                                borderLowlight = kuro.border,
+                                                cornerRadius = 20.dp,
+                                                accentGlow = kuro.infoAccent,
+                                                isDark = kuro.isDark,
+                                                elevated = true
+                                            )
+                                        } else {
+                                            Modifier.border(0.75.dp, kuro.border.copy(alpha = 0.78f), RoundedCornerShape(16.dp))
+                                        }
+                                    )
                             ) {
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -539,7 +636,7 @@ fun HeaderAndFilters(
             }
             HorizontalDivider(
                 thickness = 0.75.dp,
-                color = kuro.border.copy(alpha = 0.55f)
+                color = if (liquidGlassActive) Color.White.copy(alpha = if (kuro.isDark) 0.16f else 0.45f) else kuro.border.copy(alpha = 0.55f)
             )
         }
     }
@@ -553,16 +650,34 @@ private fun HeaderIconCapsule(
     content: @Composable () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(40.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .background(if (active) kuro.accentSubtle else kuro.bgSurface)
-            .border(
-                0.75.dp,
-                if (active) kuro.accent.copy(alpha = 0.55f) else kuro.border.copy(alpha = 0.72f),
-                RoundedCornerShape(13.dp)
+            .then(
+                if (liquidGlassActive) {
+                    Modifier.liquidGlassSurface(
+                        active = true,
+                        shape = CircleShape,
+                        tintColor = if (active) kuro.accentSubtle else kuro.bgSurface,
+                        borderHighlight = Color.White,
+                        borderLowlight = if (active) kuro.accent.copy(alpha = 0.55f) else kuro.border,
+                        cornerRadius = 20.dp,
+                        accentGlow = if (active) kuro.accent else kuro.infoAccent,
+                        isDark = kuro.isDark,
+                        elevated = active
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(if (active) kuro.accentSubtle else kuro.bgSurface)
+                        .border(
+                            0.75.dp,
+                            if (active) kuro.accent.copy(alpha = 0.55f) else kuro.border.copy(alpha = 0.72f),
+                            RoundedCornerShape(13.dp)
+                        )
+                }
             )
             .clickable(onClick = onClick)
             .testTag(testTag)
@@ -581,6 +696,7 @@ private fun FilterChipGroup(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = modifier) {
         Text(
             text = label,
@@ -596,14 +712,32 @@ private fun FilterChipGroup(
         ) {
             options.forEach { (key, title) ->
                 val isSel = selected == key
+                val chipShape = RoundedCornerShape(if (liquidGlassActive) 999.dp else 9.dp)
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (isSel) kuro.accentSubtle else kuro.bgElevated)
-                        .border(
-                            0.75.dp,
-                            if (isSel) kuro.accent.copy(alpha = 0.8f) else kuro.border.copy(alpha = 0.68f),
-                            RoundedCornerShape(9.dp)
+                        .then(
+                            if (liquidGlassActive) {
+                                Modifier.liquidGlassSurface(
+                                    active = true,
+                                    shape = chipShape,
+                                    tintColor = if (isSel) kuro.accentSubtle else kuro.bgElevated,
+                                    borderHighlight = Color.White,
+                                    borderLowlight = if (isSel) kuro.accent.copy(alpha = 0.8f) else kuro.border,
+                                    cornerRadius = 999.dp,
+                                    accentGlow = if (isSel) kuro.accent else null,
+                                    isDark = kuro.isDark,
+                                    elevated = isSel
+                                )
+                            } else {
+                                Modifier
+                                    .clip(chipShape)
+                                    .background(if (isSel) kuro.accentSubtle else kuro.bgElevated)
+                                    .border(
+                                        0.75.dp,
+                                        if (isSel) kuro.accent.copy(alpha = 0.8f) else kuro.border.copy(alpha = 0.68f),
+                                        chipShape
+                                    )
+                            }
                         )
                         .clickable { onSelect(key) }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -612,7 +746,7 @@ private fun FilterChipGroup(
                         text = title,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSel) kuro.accent else kuro.textSecondary,
+                        color = if (isSel) (if (liquidGlassActive && kuro.isDark) Color.White else kuro.accent) else kuro.textSecondary,
                         maxLines = 1,
                         softWrap = false
                     )

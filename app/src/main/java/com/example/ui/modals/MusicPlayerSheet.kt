@@ -128,6 +128,8 @@ import com.example.ui.components.KuroMusicAccentRed
 import com.example.ui.components.KuroMusicMeshBackdrop
 import com.example.ui.components.KuroMusicPillSegmentedControl
 import com.example.ui.components.KuroMusicThinSlider
+import com.example.ui.components.LiquidGlassBox
+import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.components.rememberKuroMusicColors
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -157,63 +159,55 @@ fun MusicMiniPlayerBar(
 ) {
     val track = playerState.currentTrack ?: return
     val kuro = LocalKuroColors.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     val bc = rememberKuroMusicColors(isDark = kuro.isDark)
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val dragOffsetX = remember { Animatable(0f) }
 
+    val pillShape = RoundedCornerShape(if (liquidGlassActive) 22.dp else 14.dp)
     val pillBg = if (bc.isDark) Color(0xFF17171B).copy(alpha = 0.94f) else Color(0xFFFBFBFD).copy(alpha = 0.96f)
     val rimColor = if (bc.isDark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.08f)
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-            .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
-            .shadow(
-                elevation = if (bc.isDark) 14.dp else 8.dp,
-                shape = RoundedCornerShape(14.dp),
-                ambientColor = Color.Black.copy(alpha = 0.4f),
-                spotColor = Color.Black.copy(alpha = 0.4f)
-            )
-            .clip(RoundedCornerShape(14.dp))
-            .background(pillBg)
-            .border(0.75.dp, rimColor, RoundedCornerShape(14.dp))
-            .pointerInput(track.id) {
-                var totalDrag = 0f
-                detectHorizontalDragGestures(
-                    onDragStart = { totalDrag = 0f },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        totalDrag += dragAmount
-                        scope.launch {
-                            dragOffsetX.snapTo((dragOffsetX.value + dragAmount * 0.45f).coerceIn(-120f, 120f))
+    val miniContent: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(track.id) {
+                    var totalDrag = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { totalDrag = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            totalDrag += dragAmount
+                            scope.launch {
+                                dragOffsetX.snapTo((dragOffsetX.value + dragAmount * 0.45f).coerceIn(-120f, 120f))
+                            }
+                        },
+                        onDragEnd = {
+                            if (abs(totalDrag) > 110f) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (totalDrag < 0f) onNext() else onPrevious()
+                            }
+                            scope.launch {
+                                dragOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch {
+                                dragOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
+                            }
                         }
-                    },
-                    onDragEnd = {
-                        if (abs(totalDrag) > 110f) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (totalDrag < 0f) onNext() else onPrevious()
-                        }
-                        scope.launch {
-                            dragOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
-                        }
-                    },
-                    onDragCancel = {
-                        scope.launch {
-                            dragOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
-                        }
-                    }
-                )
-            }
-            .clickable { onOpenFullPlayer() }
-            .testTag("music_mini_player")
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+                    )
+                }
+                .clickable { onOpenFullPlayer() }
+                .testTag("music_mini_player")
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             MusicCoverThumbnail(
                 coverPath = track.coverPath,
                 thumbnailUrl = track.thumbnailUrl,
@@ -318,6 +312,50 @@ fun MusicMiniPlayerBar(
                     }
                 }
             }
+        }
+        }
+    }
+
+    if (liquidGlassActive) {
+        LiquidGlassBox(
+            shape = pillShape,
+            cornerRadius = 22.dp,
+            tintColor = if (bc.isDark) Color(0xFF17171B) else Color(0xFFFBFBFD),
+            borderHighlight = Color.White,
+            borderLowlight = kuro.accent.copy(alpha = 0.30f),
+            blurRadius = 22.dp,
+            refractionPx = 18f,
+            dispersionPx = 2.6f,
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
+                .shadow(
+                    elevation = if (bc.isDark) 16.dp else 8.dp,
+                    shape = pillShape,
+                    ambientColor = Color.Black.copy(alpha = 0.38f),
+                    spotColor = kuro.accent.copy(alpha = 0.20f)
+                )
+        ) {
+            miniContent()
+        }
+    } else {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
+                .shadow(
+                    elevation = if (bc.isDark) 14.dp else 8.dp,
+                    shape = pillShape,
+                    ambientColor = Color.Black.copy(alpha = 0.4f),
+                    spotColor = Color.Black.copy(alpha = 0.4f)
+                )
+                .clip(pillShape)
+                .background(pillBg)
+                .border(0.75.dp, rimColor, pillShape)
+        ) {
+            miniContent()
         }
     }
 }

@@ -118,6 +118,7 @@ import com.example.data.gen.ImageAspectOption
 import com.example.data.gen.ImageProviderKind
 import com.example.data.gen.ImageProviderProfile
 import com.example.ui.components.KuroHairlineChip
+import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import java.text.SimpleDateFormat
@@ -165,14 +166,15 @@ fun AiGeneratorScreen(
     val selectedModelDl = selectedModel?.let { downloadStates[it.id] }
     val readyModelsCount = downloadStates.values.count { it.status == GenDownloadStatus.READY }
 
+    val liquidGlassActive = LocalLiquidGlassActive.current
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(kuro.bgBase)
+            .then(if (liquidGlassActive) Modifier else Modifier.background(kuro.bgBase))
             .testTag("ai_generator_screen")
     ) {
         // Header + Sub-tabs
-        Surface(color = kuro.bgSurface, modifier = Modifier.fillMaxWidth()) {
+        Surface(color = if (liquidGlassActive) Color.Transparent else kuro.bgSurface, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

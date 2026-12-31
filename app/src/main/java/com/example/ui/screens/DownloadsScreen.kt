@@ -76,6 +76,7 @@ import com.example.data.model.KuroFeatureFlags
 import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskStatus
 import com.example.ui.components.KuroEmptyStateCard
+import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.modals.TaskTelemetryCard
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -155,7 +156,7 @@ fun DownloadsScreen(
         contentAlignment = Alignment.TopCenter,
         modifier = Modifier
             .fillMaxSize()
-            .background(kuro.bgBase)
+            .then(if (LocalLiquidGlassActive.current) Modifier else Modifier.background(kuro.bgBase))
     ) {
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),

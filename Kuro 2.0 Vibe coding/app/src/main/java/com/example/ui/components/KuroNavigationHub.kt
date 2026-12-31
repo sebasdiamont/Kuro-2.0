@@ -13,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,9 +57,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -88,12 +91,15 @@ private val VIDEO_GROUP_TABS = setOf(
 
 /**
  * Floating frosted bento navigation dock with animated glowing pill active capsules.
+ * Upgrades to full optical Liquid Glass (live blur + AGSL lens refraction + chromatic rim)
+ * when the Liquid Glass toggle is enabled in Settings.
  */
 @Composable
 fun KuroBottomNavigationBar(
     currentTab: NavTab,
     onSelectTab: (NavTab) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    applyNavigationBarInsets: Boolean = true
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
@@ -125,59 +131,89 @@ fun KuroBottomNavigationBar(
         )
     )
 
+    val dockShape = RoundedCornerShape(28.dp)
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.Transparent, kuro.bgBase.copy(alpha = 0.85f), kuro.bgBase)
+            .then(
+                if (liquidGlassActive) Modifier
+                else Modifier.background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, kuro.bgBase.copy(alpha = 0.85f), kuro.bgBase)
+                    )
                 )
             )
-            .windowInsetsPadding(WindowInsets.navigationBars)
+            .then(if (applyNavigationBarInsets) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        Surface(
-            color =if (liquidGlassActive) Color.Transparent else  kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.90f else 0.96f),
-            shape = RoundedCornerShape(28.dp),
-            shadowElevation = 16.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .let { m ->
-if (liquidGlassActive) {
-m.liquidGlassSurface(active = true, shape = RoundedCornerShape(28.dp), tintColor = kuro.bgSurface, borderHighlight = Color.White, borderLowlight = kuro.border, cornerRadius = 28.dp)
-} else {
-m.border(
-                    width = 1.2.dp,
-                    brush = dockBorderBrush,
-                    shape = RoundedCornerShape(28.dp)
-                )
-}
-                }
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+        if (liquidGlassActive) {
+            LiquidGlassBox(
+                shape = dockShape,
+                cornerRadius = 28.dp,
+                tintColor = kuro.bgSurface,
+                borderHighlight = Color.White,
+                borderLowlight = kuro.border,
+                blurRadius = 24.dp,
+                refractionPx = 22f,
+                dispersionPx = 3.2f,
+                rimWidthDp = 28.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 7.dp)
-            ) {
-                primaryItems.forEach { (tab, label, icon) ->
-                    val selected = when (tab) {
-                        NavTab.LIBRARY -> currentTab in LIBRARY_GROUP_TABS
-                        NavTab.MULTIMEDIA -> currentTab in VIDEO_GROUP_TABS
-                        else -> currentTab == tab
-                    }
-                    DockNavItem(
-                        selected = selected,
-                        label = label,
-                        icon = icon,
-                        onClick = { onSelectTab(tab) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("nav_tab_${tab.name.lowercase()}")
+                    .shadow(
+                        elevation = if (kuro.isDark) 22.dp else 12.dp,
+                        shape = dockShape,
+                        ambientColor = Color.Black.copy(alpha = 0.50f),
+                        spotColor = kuro.accent.copy(alpha = 0.32f)
                     )
-                }
+            ) {
+                VibeDockItemsRow(primaryItems, currentTab, onSelectTab, liquidGlassActive = true)
             }
+        } else {
+            Surface(
+                color = kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.90f else 0.96f),
+                shape = dockShape,
+                shadowElevation = 16.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(width = 1.2.dp, brush = dockBorderBrush, shape = dockShape)
+            ) {
+                VibeDockItemsRow(primaryItems, currentTab, onSelectTab, liquidGlassActive = false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun VibeDockItemsRow(
+    primaryItems: List<Triple<NavTab, String, ImageVector>>,
+    currentTab: NavTab,
+    onSelectTab: (NavTab) -> Unit,
+    liquidGlassActive: Boolean
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 7.dp)
+    ) {
+        primaryItems.forEach { (tab, label, icon) ->
+            val selected = when (tab) {
+                NavTab.LIBRARY -> currentTab in LIBRARY_GROUP_TABS
+                NavTab.MULTIMEDIA -> currentTab in VIDEO_GROUP_TABS
+                else -> currentTab == tab
+            }
+            DockNavItem(
+                selected = selected,
+                label = label,
+                icon = icon,
+                liquidGlassActive = liquidGlassActive,
+                onClick = { onSelectTab(tab) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("nav_tab_${tab.name.lowercase()}")
+            )
         }
     }
 }
@@ -187,12 +223,14 @@ private fun DockNavItem(
     selected: Boolean,
     label: String,
     icon: ImageVector,
+    liquidGlassActive: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val interactionSource = remember { MutableInteractionSource() }
     val contentColor by animateColorAsState(
-        targetValue = if (selected) (if (kuro.isDark) Color.White else kuro.accent) else kuro.textMuted.copy(alpha = 0.72f),
+        targetValue = if (selected) (if (kuro.isDark) Color.White else kuro.accent) else kuro.textMuted.copy(alpha = 0.78f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "dock_fg"
     )
@@ -224,28 +262,49 @@ private fun DockNavItem(
     } else {
         Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
     }
+    val itemShape = RoundedCornerShape(21.dp)
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
             .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(pillBrush)
+            .liquidGlassPressScale(interactionSource, active = liquidGlassActive, pressedScale = 0.92f)
             .then(
-                if (selected) {
-                    Modifier.border(
-                        width = 0.9.dp,
-                        brush = Brush.horizontalGradient(
-                            listOf(kuro.accent.copy(alpha = 0.65f), kuro.infoAccent.copy(alpha = 0.50f))
-                        ),
-                        shape = RoundedCornerShape(20.dp)
+                if (liquidGlassActive && selected) {
+                    Modifier.liquidGlassSurface(
+                        active = true,
+                        shape = itemShape,
+                        tintColor = kuro.accent.copy(alpha = if (kuro.isDark) 0.44f else 0.24f),
+                        borderHighlight = Color.White,
+                        borderLowlight = kuro.accent,
+                        cornerRadius = 21.dp,
+                        accentGlow = kuro.infoAccent,
+                        isDark = kuro.isDark,
+                        elevated = true
                     )
                 } else {
                     Modifier
+                        .clip(itemShape)
+                        .background(if (liquidGlassActive) Color.Transparent else pillBrush)
+                        .then(
+                            if (selected && !liquidGlassActive) {
+                                Modifier.border(
+                                    width = 0.9.dp,
+                                    brush = Brush.horizontalGradient(
+                                        listOf(kuro.accent.copy(alpha = 0.65f), kuro.infoAccent.copy(alpha = 0.50f))
+                                    ),
+                                    shape = itemShape
+                                )
+                            } else Modifier
+                        )
                 }
             )
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 4.dp, vertical = 6.dp)
     ) {
         Icon(
@@ -295,25 +354,9 @@ fun KuroNavigationRail(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
 
-    Surface(
-        color = kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.90f else 0.96f),
-        shape = RoundedCornerShape(28.dp),
-        shadowElevation = 10.dp,
-        modifier = modifier
-            .padding(horizontal = 8.dp, vertical = 10.dp)
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    listOf(
-                        kuro.glassHighlight,
-                        kuro.border.copy(alpha = 0.5f),
-                        kuro.infoAccent.copy(alpha = 0.25f)
-                    )
-                ),
-                shape = RoundedCornerShape(28.dp)
-            )
-    ) {
+    val railBody: @Composable () -> Unit = {
         Row {
             NavigationRail(
                 containerColor = Color.Transparent,
@@ -323,14 +366,21 @@ fun KuroNavigationRail(
                         modifier = Modifier
                             .padding(top = 14.dp, bottom = 12.dp)
                             .size(42.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(kuro.accentSubtle)
-                            .border(0.75.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .liquidGlassSurface(
+                                active = liquidGlassActive,
+                                shape = RoundedCornerShape(14.dp),
+                                tintColor = kuro.accentSubtle,
+                                borderHighlight = Color.White,
+                                borderLowlight = kuro.accent.copy(alpha = 0.35f),
+                                cornerRadius = 14.dp,
+                                accentGlow = kuro.infoAccent,
+                                isDark = kuro.isDark
+                            )
                             .clickable { onSelectTab(NavTab.HOME) }
                     ) {
                         Text(
                             text = "讀",
-                            color = kuro.accent,
+                            color = if (liquidGlassActive && kuro.isDark) Color.White else kuro.accent,
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp
                         )
@@ -374,7 +424,7 @@ fun KuroNavigationRail(
                     tag = "rail_tab_ai_generator"
                 )
                 HorizontalDivider(
-                    color = kuro.border.copy(alpha = 0.55f),
+                    color = if (liquidGlassActive) Color.White.copy(alpha = 0.22f) else kuro.border.copy(alpha = 0.55f),
                     thickness = 0.75.dp,
                     modifier = Modifier
                         .width(40.dp)
@@ -418,7 +468,7 @@ fun KuroNavigationRail(
                     )
                 }
                 HorizontalDivider(
-                    color = kuro.border.copy(alpha = 0.55f),
+                    color = if (liquidGlassActive) Color.White.copy(alpha = 0.22f) else kuro.border.copy(alpha = 0.55f),
                     thickness = 0.75.dp,
                     modifier = Modifier
                         .width(40.dp)
@@ -442,9 +492,9 @@ fun KuroNavigationRail(
                     },
                     label = { Text(s.tabDownloads, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     colors = NavigationRailItemDefaults.colors(
-                        selectedIconColor = kuro.accent,
-                        selectedTextColor = kuro.accent,
-                        indicatorColor = kuro.accentSubtle,
+                        selectedIconColor = if (liquidGlassActive && kuro.isDark) Color.White else kuro.accent,
+                        selectedTextColor = if (liquidGlassActive && kuro.isDark) Color.White else kuro.accent,
+                        indicatorColor = if (liquidGlassActive) kuro.accent.copy(alpha = 0.34f) else kuro.accentSubtle,
                         unselectedIconColor = kuro.textMuted,
                         unselectedTextColor = kuro.textMuted
                     ),
@@ -458,11 +508,50 @@ fun KuroNavigationRail(
                     tag = "rail_tab_settings"
                 )
             }
-            Box(
-                modifier = Modifier
-                    .width(0.75.dp)
-                    .background(kuro.border.copy(alpha = 0.75f))
-            )
+            if (!liquidGlassActive) {
+                Box(
+                    modifier = Modifier
+                        .width(0.75.dp)
+                        .background(kuro.border.copy(alpha = 0.75f))
+                )
+            }
+        }
+    }
+
+    if (liquidGlassActive) {
+        LiquidGlassBox(
+            shape = RoundedCornerShape(28.dp),
+            cornerRadius = 28.dp,
+            tintColor = kuro.bgSurface,
+            borderHighlight = Color.White,
+            borderLowlight = kuro.border,
+            blurRadius = 24.dp,
+            refractionPx = 18f,
+            dispersionPx = 2.6f,
+            modifier = modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+        ) {
+            railBody()
+        }
+    } else {
+        Surface(
+            color = kuro.bgSurface.copy(alpha = if (kuro.isDark) 0.90f else 0.96f),
+            shape = RoundedCornerShape(28.dp),
+            shadowElevation = 10.dp,
+            modifier = modifier
+                .padding(horizontal = 8.dp, vertical = 10.dp)
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            kuro.glassHighlight,
+                            kuro.border.copy(alpha = 0.5f),
+                            kuro.infoAccent.copy(alpha = 0.25f)
+                        )
+                    ),
+                    shape = RoundedCornerShape(28.dp)
+                )
+        ) {
+            railBody()
         }
     }
 }
@@ -476,6 +565,7 @@ private fun RailItem(
     tag: String
 ) {
     val kuro = LocalKuroColors.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
     NavigationRailItem(
         selected = selected,
         onClick = onClick,
@@ -489,9 +579,9 @@ private fun RailItem(
             )
         },
         colors = NavigationRailItemDefaults.colors(
-            selectedIconColor = kuro.accent,
-            selectedTextColor = kuro.accent,
-            indicatorColor = kuro.accentSubtle,
+            selectedIconColor = if (liquidGlassActive && kuro.isDark) Color.White else kuro.accent,
+            selectedTextColor = if (liquidGlassActive && kuro.isDark) Color.White else kuro.accent,
+            indicatorColor = if (liquidGlassActive) kuro.accent.copy(alpha = 0.34f) else kuro.accentSubtle,
             unselectedIconColor = kuro.textMuted,
             unselectedTextColor = kuro.textMuted
         ),

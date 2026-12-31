@@ -155,6 +155,7 @@ import com.example.data.aichat.AiChatProviderFormat
 import com.example.data.aichat.AiChatTextParser
 import com.example.data.aichat.AiChatThinkingLevel
 import com.example.data.model.TranslationProviderProfile
+import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.gen.GenViewModel
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -258,10 +259,11 @@ fun AiChatScreen(
         drawerOpen = false
     }
 
+    val liquidGlassActive = LocalLiquidGlassActive.current
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(kuro.bgBase)
+            .then(if (liquidGlassActive) Modifier else Modifier.background(kuro.bgBase))
     ) {
         // Optional user background image behind the conversation
         val bgPath = appearance.backgroundImagePath
@@ -301,7 +303,11 @@ fun AiChatScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             // Strict structured header: (1) Drawer -> (2) Avatar -> (3) Name -> (4) Status -> (5) Chat Settings -> (6) Overflow Menu
             Surface(
-                color = kuro.bgBase.copy(alpha = if (hasBg) 0.84f else 0.98f),
+                color = if (liquidGlassActive) {
+                    kuro.bgBase.copy(alpha = if (hasBg) 0.42f else 0.24f)
+                } else {
+                    kuro.bgBase.copy(alpha = if (hasBg) 0.84f else 0.98f)
+                },
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
@@ -807,7 +813,13 @@ fun AiChatScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(kuro.bgBase.copy(alpha = if (hasBg) 0.78f else 0.96f))
+                        .background(
+                            if (liquidGlassActive) {
+                                kuro.bgBase.copy(alpha = if (hasBg) 0.38f else 0.20f)
+                            } else {
+                                kuro.bgBase.copy(alpha = if (hasBg) 0.78f else 0.96f)
+                            }
+                        )
                         .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)
                 ) {
                     if (liveInspection?.exceedsLimit == true) {
