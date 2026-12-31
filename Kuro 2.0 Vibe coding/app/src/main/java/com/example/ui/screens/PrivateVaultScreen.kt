@@ -69,6 +69,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import com.example.ui.components.KuroHairlineChip
+import com.example.ui.components.LocalFloatingGlassDockBottomPadding
 import com.example.ui.components.LocalLiquidGlassActive
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -538,7 +539,12 @@ fun PrivateVaultScreen(
                 } else {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(164.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 8.dp,
+                            bottom = 96.dp + LocalFloatingGlassDockBottomPadding.current
+                        ),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
@@ -721,7 +727,12 @@ fun PrivateVaultScreen(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(16.dp)
+                        .padding(
+                            start = 16.dp,
+                            top = 16.dp,
+                            end = 16.dp,
+                            bottom = 16.dp + LocalFloatingGlassDockBottomPadding.current
+                        )
                         .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
                         .testTag("vault_fab_import")
                 ) {

@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -197,6 +198,7 @@ fun ChromeExtensionsManagerSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 18.dp)
+                .navigationBarsPadding()
                 .testTag("chrome_extensions_sheet")
         ) {
             // Atmospheric Vibe Header
@@ -430,12 +432,23 @@ fun ChromeExtensionsManagerSheet(
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = installError.orEmpty(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.danger,
-                                modifier = Modifier.padding(10.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                            ) {
+                                Text(
+                                    text = installError.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.danger,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { installError = null },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = s.close, tint = kuro.danger, modifier = Modifier.size(16.dp))
+                                }
+                            }
                         }
                     }
 
@@ -1003,6 +1016,21 @@ fun ChromeExtensionWebModalDialog(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
+                            text = s.t("Recargar", "Reload"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.danger,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    lastErrorMsg = null
+                                    loadProgress = 10
+                                    reloadSeq += 1
+                                    webViewRef.value?.loadUrl(targetUrl)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                        Text(
                             text = s.t("Abrir en pestaña", "Open in tab"),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
@@ -1146,7 +1174,7 @@ fun ChromeExtensionWebModalDialog(
                             }
                         },
                         update = { wv ->
-                            if (wv.url.isNullOrBlank() && reloadSeq >= 0) {
+                            if ((wv.url.isNullOrBlank() || wv.url != targetUrl) && reloadSeq >= 0) {
                                 wv.loadUrl(targetUrl)
                             }
                         },

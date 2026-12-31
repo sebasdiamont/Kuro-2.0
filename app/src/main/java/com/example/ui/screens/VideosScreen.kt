@@ -118,6 +118,7 @@ import com.example.ui.components.KuroEmptyStateCard
 import com.example.ui.components.KuroHairlineChip
 import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.components.liquidGlassSurface
+import com.example.ui.components.LocalFloatingGlassDockBottomPadding
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.KuroStrings
 import com.example.ui.theme.LocalKuroColors
@@ -588,7 +589,7 @@ fun VideosScreen(
                 val columns = (maxWidth / 210.dp).toInt().coerceIn(1, 4)
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp + LocalFloatingGlassDockBottomPadding.current),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()

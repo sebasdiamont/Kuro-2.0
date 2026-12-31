@@ -126,7 +126,7 @@ fun HeaderAndFilters(
     }
 
     val subtitleText = when {
-        currentTab == NavTab.HOME -> if (s.isEnglish) "$totalCount ITEMS · V3.9" else "$totalCount TÍTULOS · V3.9"
+        currentTab == NavTab.HOME -> if (s.isEnglish) "$totalCount ITEMS · V3.9.1" else "$totalCount TÍTULOS · V3.9.1"
         currentTab == NavTab.LIBRARY -> "$totalCount ${if (totalCount == 1) s.titleSingular.uppercase() else s.titlePlural.uppercase()}"
         currentTab == NavTab.DOWNLOADS -> if (s.isEnglish) "QUEUE & EXTRACTORS" else "COLA Y EXTRACTORES"
         currentTab == NavTab.SETTINGS -> if (s.isEnglish) "PREFERENCES & VAULT" else "SISTEMA Y PRIVACIDAD"

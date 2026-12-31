@@ -118,6 +118,7 @@ import com.example.data.gen.ImageAspectOption
 import com.example.data.gen.ImageProviderKind
 import com.example.data.gen.ImageProviderProfile
 import com.example.ui.components.KuroHairlineChip
+import com.example.ui.components.LocalFloatingGlassDockBottomPadding
 import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -562,7 +563,7 @@ private fun CreateSection(
     val missingRequiredKey = activeProvider.requiresApiKey && keyHint.isBlank()
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + LocalFloatingGlassDockBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
@@ -1279,7 +1280,7 @@ private fun ModelsAndDeviceSection(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + LocalFloatingGlassDockBottomPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
@@ -1963,7 +1964,7 @@ private fun HistoryGallerySection(
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 165.dp),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + LocalFloatingGlassDockBottomPadding.current),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize()

@@ -155,6 +155,7 @@ import com.example.data.aichat.AiChatProviderFormat
 import com.example.data.aichat.AiChatTextParser
 import com.example.data.aichat.AiChatThinkingLevel
 import com.example.data.model.TranslationProviderProfile
+import com.example.ui.components.LocalFloatingGlassDockBottomPadding
 import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.gen.GenViewModel
 import com.example.ui.theme.KuroMonoFont
@@ -820,7 +821,12 @@ fun AiChatScreen(
                                 kuro.bgBase.copy(alpha = if (hasBg) 0.78f else 0.96f)
                             }
                         )
-                        .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)
+                        .padding(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = 6.dp,
+                            bottom = 10.dp + LocalFloatingGlassDockBottomPadding.current
+                        )
                 ) {
                     if (liveInspection?.exceedsLimit == true) {
                         Text(

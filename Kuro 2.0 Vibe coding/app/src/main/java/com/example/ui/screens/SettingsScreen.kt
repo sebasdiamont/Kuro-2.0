@@ -195,6 +195,7 @@ import com.example.ui.components.LiquidGlassSupport
 import com.example.ui.components.LiquidGlassTier
 import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.components.liquidGlassSurface
+import com.example.ui.components.LocalFloatingGlassDockBottomPadding
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -552,7 +553,7 @@ fun SettingsScreen(
                 }
                 Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 16.dp + LocalFloatingGlassDockBottomPadding.current),
                         verticalArrangement = Arrangement.spacedBy(18.dp),
                         modifier = Modifier
                             .widthIn(max = 720.dp)

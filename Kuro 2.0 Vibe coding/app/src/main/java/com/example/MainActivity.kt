@@ -19,6 +19,7 @@ import com.example.ui.components.VibeAmbientBackdrop
 import androidx.compose.runtime.CompositionLocalProvider
 import com.example.ui.components.LiquidGlassBox
 import com.example.ui.components.LocalInsideLiquidGlassBackdrop
+import com.example.ui.components.LocalFloatingGlassDockBottomPadding
 import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.components.LocalLiquidGlassBackdrop
 import com.example.ui.components.liquidGlassBackdropSource
@@ -31,6 +32,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -78,6 +81,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -87,7 +91,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -616,12 +622,22 @@ fun KuroLibraryApp(
             !uiState.showMusicPlayerSheet &&
             uiState.activeVideo == null &&
             (activeReader == null || uiState.isReaderMinimized)
+        val density = LocalDensity.current
+        val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        var measuredDockHeightPx by remember { mutableIntStateOf(0) }
+        val fallbackDockHeightDp = (if (showMusicMiniPlayer) 152.dp else 88.dp) + navBarBottomDp
+        val floatingDockBottomPad = if (useFloatingGlassDock) {
+            if (measuredDockHeightPx > 0) with(density) { measuredDockHeightPx.toDp() } else fallbackDockHeightDp
+        } else {
+            0.dp
+        }
         LaunchedEffect(glassSceneActive) {
             glassBackdropState.canSample = glassSceneActive
         }
         CompositionLocalProvider(
             LocalLiquidGlassActive provides liquidGlassActive,
-            LocalLiquidGlassBackdrop provides (if (glassSceneActive) glassBackdropState else null)
+            LocalLiquidGlassBackdrop provides (if (glassSceneActive) glassBackdropState else null),
+            LocalFloatingGlassDockBottomPadding provides floatingDockBottomPad
         ) {
         Box(
             modifier = Modifier
@@ -645,7 +661,7 @@ fun KuroLibraryApp(
                 snackbarHost = {
                     SnackbarHost(
                         hostState = snackbarHostState,
-                        modifier = Modifier.padding(bottom = if (useFloatingGlassDock) 94.dp else 0.dp)
+                        modifier = Modifier.padding(bottom = if (useFloatingGlassDock) floatingDockBottomPad + 8.dp else 0.dp)
                     ) { data ->
                         if (liquidGlassActive) {
                             LiquidGlassBox(
@@ -1506,6 +1522,7 @@ fun KuroLibraryApp(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .zIndex(3f)
+                        .onSizeChanged { measuredDockHeightPx = it.height }
                 ) {
                     if (showMusicMiniPlayer) {
                         MusicMiniPlayerBar(

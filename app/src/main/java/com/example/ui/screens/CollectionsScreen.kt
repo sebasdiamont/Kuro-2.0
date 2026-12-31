@@ -65,6 +65,7 @@ import com.example.ui.components.KuroEmptyStateCard
 import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.components.MangaCard
 import com.example.ui.components.MangaCoverImage
+import com.example.ui.components.LocalFloatingGlassDockBottomPadding
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -240,7 +241,7 @@ fun CollectionsScreen(
                     val columns = (maxWidth / 164.dp).toInt().coerceIn(2, 6)
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + LocalFloatingGlassDockBottomPadding.current),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.fillMaxSize()
@@ -349,7 +350,7 @@ fun CollectionsScreen(
                 val columns = (maxWidth / 228.dp).toInt().coerceIn(1, 3)
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp + LocalFloatingGlassDockBottomPadding.current),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()

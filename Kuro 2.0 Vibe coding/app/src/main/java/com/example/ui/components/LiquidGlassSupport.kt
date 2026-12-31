@@ -68,6 +68,7 @@ import kotlin.math.sin
 val LocalLiquidGlassActive = staticCompositionLocalOf { false }
 val LocalLiquidGlassBackdrop = staticCompositionLocalOf<LiquidGlassBackdropState?> { null }
 val LocalInsideLiquidGlassBackdrop = staticCompositionLocalOf { false }
+val LocalFloatingGlassDockBottomPadding = androidx.compose.runtime.compositionLocalOf<Dp> { 0.dp }
 
 /**
  * AGSL shader simulating iOS-style Liquid Glass optics:
@@ -549,31 +550,31 @@ fun Modifier.liquidGlassSurface(
     }
 
     val baseAlpha = when {
-        elevated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (isDark) 0.54f else 0.68f
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (isDark) 0.46f else 0.62f
-        else -> if (isDark) 0.64f else 0.78f
+        tintColor.alpha < 0.9f -> tintColor.alpha.coerceIn(0.10f, 0.56f)
+        elevated && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (isDark) 0.36f else 0.54f
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (isDark) 0.28f else 0.48f
+        else -> if (isDark) 0.44f else 0.64f
     }
 
     val secondaryTint = accentGlow ?: Color(0xFF67E8F9)
     val lensFill = Brush.verticalGradient(
-        0f to borderHighlight.copy(alpha = if (isDark) 0.16f else 0.52f),
-        0.24f to tintColor.copy(alpha = (baseAlpha - 0.04f).coerceAtLeast(0.24f)),
-        0.78f to tintColor.copy(alpha = (baseAlpha + 0.06f).coerceAtMost(0.86f)),
-        1f to secondaryTint.copy(alpha = if (isDark) 0.11f else 0.08f)
+        0f to borderHighlight.copy(alpha = if (isDark) (if (elevated) 0.22f else 0.14f) else 0.50f),
+        0.26f to tintColor.copy(alpha = (baseAlpha * 0.85f).coerceAtLeast(0.10f)),
+        0.78f to tintColor.copy(alpha = (baseAlpha * 1.08f).coerceAtMost(0.58f)),
+        1f to secondaryTint.copy(alpha = if (isDark) 0.12f else 0.08f)
     )
 
     val outerBorder = Brush.linearGradient(
         colors = listOf(
-            borderHighlight.copy(alpha = if (isDark) 0.66f else 0.92f),
+            borderHighlight.copy(alpha = if (isDark) 0.68f else 0.92f),
             (accentGlow ?: borderHighlight).copy(alpha = if (isDark) 0.28f else 0.24f),
-            borderLowlight.copy(alpha = if (isDark) 0.22f else 0.26f),
+            borderLowlight.copy(alpha = if (isDark) 0.24f else 0.26f),
             secondaryTint.copy(alpha = if (isDark) 0.42f else 0.30f)
         )
     )
 
     return this
         .clip(shape)
-        .background(color = tintColor.copy(alpha = baseAlpha * 0.75f), shape = shape)
         .background(brush = lensFill, shape = shape)
         .drawWithContent {
             drawContent()

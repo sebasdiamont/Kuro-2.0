@@ -459,7 +459,7 @@ fun KuroMusicPillSegmentedControl(
                             Modifier.liquidGlassSurface(
                                 active = true,
                                 shape = segShape,
-                                tintColor = colors.accent.copy(alpha = 0.42f),
+                                tintColor = colors.accent.copy(alpha = 0.28f),
                                 borderHighlight = Color.White,
                                 borderLowlight = colors.accent.copy(alpha = 0.65f),
                                 cornerRadius = 999.dp,
@@ -544,7 +544,7 @@ fun KuroMusicFloatingTabBar(
                             Modifier.liquidGlassSurface(
                                 active = true,
                                 shape = RoundedCornerShape(22.dp),
-                                tintColor = colors.accent.copy(alpha = 0.28f),
+                                tintColor = colors.accent.copy(alpha = 0.24f),
                                 borderHighlight = Color.White,
                                 borderLowlight = colors.accent.copy(alpha = 0.55f),
                                 cornerRadius = 22.dp,

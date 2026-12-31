@@ -1470,6 +1470,9 @@ object ChromeExtensionEngine {
                     else -> activeTabWebViewRef?.get()
                 }
                 if (senderWv != null && msgId.isNotBlank()) {
+                    if (pendingReplies.size > 64) {
+                        pendingReplies.entries.removeIf { it.value.first.get() == null }
+                    }
                     pendingReplies[msgId] = WeakReference(senderWv) to extId
                 }
                 val dispatchJs = "window.__kuroDispatchExtMessage && window.__kuroDispatchExtMessage(" +
@@ -1495,6 +1498,9 @@ object ChromeExtensionEngine {
                     registeredPopups[extId]?.get()
                 }
                 if (senderWv != null && msgId.isNotBlank()) {
+                    if (pendingReplies.size > 64) {
+                        pendingReplies.entries.removeIf { it.value.first.get() == null }
+                    }
                     pendingReplies[msgId] = WeakReference(senderWv) to extId
                 }
                 val dispatchJs = "window.__kuroDispatchExtMessage && window.__kuroDispatchExtMessage(" +

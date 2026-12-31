@@ -97,6 +97,7 @@ import com.example.ui.components.KuroSectionHeader
 import com.example.ui.components.KuroStatMetricTile
 import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.components.MangaCoverImage
+import com.example.ui.components.LocalFloatingGlassDockBottomPadding
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -231,7 +232,7 @@ fun HomeScreen(
 
     if (mangas.isEmpty()) {
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 24.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 24.dp, bottom = 24.dp + LocalFloatingGlassDockBottomPadding.current),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(22.dp),
             modifier = modifier
@@ -280,7 +281,7 @@ fun HomeScreen(
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = "KURO LIBRARY · V3.9",
+                                text = "KURO LIBRARY · V3.9.1",
                                 fontFamily = KuroMonoFont,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -395,7 +396,7 @@ fun HomeScreen(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 28.dp, top = 12.dp),
+        contentPadding = PaddingValues(bottom = 28.dp + LocalFloatingGlassDockBottomPadding.current, top = 12.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),
         modifier = modifier
             .fillMaxSize()

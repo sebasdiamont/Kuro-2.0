@@ -160,6 +160,8 @@ import com.example.ui.components.KuroMusicAccentRed
 import com.example.ui.components.KuroMusicColors
 import com.example.ui.components.KuroMusicFloatingTabBar
 import com.example.ui.components.KuroMusicPillSegmentedControl
+import com.example.ui.components.LocalFloatingGlassDockBottomPadding
+import com.example.ui.components.LocalLiquidGlassActive
 import com.example.ui.components.rememberKuroMusicColors
 import com.example.ui.components.rememberKuroMusicDetailPalette
 import com.example.ui.modals.MusicCoverThumbnail
@@ -342,12 +344,14 @@ fun MusicScreen(
         }
     }
 
-    val bottomScrollPad = if (playerState.currentTrack != null) 144.dp else 86.dp
+    val dockBottomPad = LocalFloatingGlassDockBottomPadding.current
+    val liquidGlassActive = LocalLiquidGlassActive.current
+    val bottomScrollPad = (if (playerState.currentTrack != null) 144.dp else 86.dp) + dockBottomPad
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(bc.background)
+            .then(if (liquidGlassActive) Modifier else Modifier.background(bc.background))
             .testTag("music_screen_root")
     ) {
         when {
@@ -679,7 +683,7 @@ fun MusicScreen(
             colors = bc,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 10.dp)
+                .padding(bottom = dockBottomPad + 8.dp)
         )
     }
 
@@ -1714,7 +1718,34 @@ private fun KuroMusicSearchTab(
                 }
             } else if (!error.isNullOrBlank()) {
                 item {
-                    Text(error, color = KuroMusicAccentRed, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                    Surface(
+                        color = KuroMusicAccentRed.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(0.75.dp, KuroMusicAccentRed.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = error,
+                                color = KuroMusicAccentRed,
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onSubmit) {
+                                Text(
+                                    text = s.t("Reintentar", "Retry"),
+                                    color = KuroMusicAccentRed,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
                 }
             } else if (results.isEmpty() && query.isBlank()) {
                 if (searchHistory.isNotEmpty()) {

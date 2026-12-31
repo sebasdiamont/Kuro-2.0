@@ -86,6 +86,7 @@ import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.ViewMode
 import com.example.ui.components.KuroEmptyStateCard
 import com.example.ui.components.MangaCard
+import com.example.ui.components.LocalFloatingGlassDockBottomPadding
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -481,7 +482,7 @@ fun LibraryScreen(
         ) { mode ->
             if (mode == ViewMode.LIST) {
                 LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp + LocalFloatingGlassDockBottomPadding.current),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
@@ -516,7 +517,7 @@ fun LibraryScreen(
                     val columns = (maxWidth / minCardWidth).toInt().coerceIn(2, 6)
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp + LocalFloatingGlassDockBottomPadding.current),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()

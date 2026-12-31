@@ -101,6 +101,7 @@ import com.example.ui.components.VibeGlowBadge
 import com.example.ui.components.VibePageEntrance
 import com.example.ui.components.VibePulseOrbIcon
 import com.example.ui.components.VibeShimmerProgressBar
+import com.example.ui.components.LocalFloatingGlassDockBottomPadding
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -235,7 +236,7 @@ fun HomeScreen(
 
     if (mangas.isEmpty()) {
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 24.dp),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 24.dp, bottom = 24.dp + LocalFloatingGlassDockBottomPadding.current),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(22.dp),
             modifier = modifier
@@ -261,7 +262,7 @@ fun HomeScreen(
                                 secondaryAccent = kuro.infoAccent,
                                 icon = Icons.AutoMirrored.Filled.MenuBook
                             )
-                            VibeGlowBadge(label = "KURO VIBE · V4.1")
+                            VibeGlowBadge(label = "KURO VIBE · V4.1.1")
                             Text(
                                 text = if (s.isEnglish) "Welcome to Kuro Vibe" else "Tu santuario IA de lectura",
                                 style = MaterialTheme.typography.headlineMedium,
@@ -372,7 +373,7 @@ fun HomeScreen(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(bottom = 28.dp, top = 12.dp),
+        contentPadding = PaddingValues(bottom = 28.dp + LocalFloatingGlassDockBottomPadding.current, top = 12.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),
         modifier = modifier
             .fillMaxSize()

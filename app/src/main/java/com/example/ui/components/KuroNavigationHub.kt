@@ -242,7 +242,7 @@ private fun DockNavItem(
                     Modifier.liquidGlassSurface(
                         active = true,
                         shape = itemShape,
-                        tintColor = kuro.accent.copy(alpha = if (kuro.isDark) 0.42f else 0.24f),
+                        tintColor = kuro.accent.copy(alpha = if (kuro.isDark) 0.28f else 0.20f),
                         borderHighlight = Color.White,
                         borderLowlight = kuro.accent,
                         cornerRadius = 21.dp,
