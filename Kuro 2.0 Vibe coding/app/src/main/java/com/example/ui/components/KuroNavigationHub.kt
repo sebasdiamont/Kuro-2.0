@@ -286,7 +286,9 @@ private fun DockNavItem(
                 } else {
                     Modifier
                         .clip(itemShape)
-                        .background(if (liquidGlassActive) Color.Transparent else pillBrush)
+                        .then(
+                            if (liquidGlassActive) Modifier else Modifier.background(pillBrush)
+                        )
                         .then(
                             if (selected && !liquidGlassActive) {
                                 Modifier.border(

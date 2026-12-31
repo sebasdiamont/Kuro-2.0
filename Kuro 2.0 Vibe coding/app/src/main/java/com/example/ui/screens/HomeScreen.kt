@@ -261,7 +261,7 @@ fun HomeScreen(
                                 secondaryAccent = kuro.infoAccent,
                                 icon = Icons.AutoMirrored.Filled.MenuBook
                             )
-                            VibeGlowBadge(label = "KURO VIBE · V4.0")
+                            VibeGlowBadge(label = "KURO VIBE · V4.1")
                             Text(
                                 text = if (s.isEnglish) "Welcome to Kuro Vibe" else "Tu santuario IA de lectura",
                                 style = MaterialTheme.typography.headlineMedium,
